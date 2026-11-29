@@ -102,19 +102,32 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 4. SMART FORCE DARK MODE (DARKEN WEBSITES WITHOUT NATIVE DARK MODE)
+  // 4. TRUE COLOR-PRESERVING AMOLED DARKEN MODE (ZERO INVERT FILTER!)
+  //    - Darkens ONLY white/light-neutral backgrounds -> #000000 / #0c0c0c / #141414
+  //    - Lightens ONLY black/dark-neutral text -> #ededed / #a8a8ad
+  //    - Preserves ALL original colors on buttons, badges, headers, links,
+  //      images, videos, SVGs & brand elements!
   // ---------------------------------------------------------------------------
-  function parseColorRgba(colorStr) {
-    if (!colorStr || colorStr === 'transparent') return null;
-    const m = colorStr.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
-    if (!m) return null;
-    const a = m[4] !== undefined ? parseFloat(m[4]) : 1;
-    if (isNaN(a) || a < 0.15) return null;
-    return { r: parseFloat(m[1]), g: parseFloat(m[2]), b: parseFloat(m[3]), a: a };
-  }
+  const SKIP_TAGS = new Set([
+    'SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'HEAD', 'TITLE',
+    'IMG', 'VIDEO', 'AUDIO', 'PICTURE', 'SOURCE', 'CANVAS', 'SVG',
+    'PATH', 'CIRCLE', 'RECT', 'POLYGON', 'LINE', 'G', 'DEFS', 'IFRAME', 'EMBED', 'OBJECT'
+  ]);
 
-  function colorLuminance(rgb) {
-    return 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
+  const CANVAS_TAGS = new Set(['HTML', 'BODY', 'MAIN', 'ARTICLE', 'SECTION']);
+
+  function parseRgba(str) {
+    if (!str || str === 'transparent') return null;
+    const m = str.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) return null;
+    const r = parseFloat(m[1]);
+    const g = parseFloat(m[2]);
+    const b = parseFloat(m[3]);
+    const a = m[4] !== undefined ? parseFloat(m[4]) : 1;
+    if (isNaN(a) || a < 0.12) return null;
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+    return { r: r, g: g, b: b, a: a, lum: lum, chroma: chroma };
   }
 
   function isPageAlreadyDark() {
@@ -124,42 +137,197 @@
         const content = (metaCs.getAttribute('content') || '').toLowerCase().trim();
         if (content === 'dark' || content === 'only dark') return true;
       }
-
       const checkEls = [];
       if (document.body) checkEls.push(document.body);
       if (document.documentElement) checkEls.push(document.documentElement);
-
       const mainEl = document.querySelector('main, #app, #root, [role="main"], .app, .wrapper');
       if (mainEl) checkEls.push(mainEl);
 
       for (let i = 0; i < checkEls.length; i++) {
-        const el = checkEls[i];
-        const bg = parseColorRgba(getComputedStyle(el).backgroundColor);
-        if (bg) {
-          return colorLuminance(bg) < 118;
-        }
+        const bg = parseRgba(getComputedStyle(checkEls[i]).backgroundColor);
+        if (bg) return bg.lum < 110;
       }
-
-      // Check text color fallback: if body text is very bright, background is likely dark via image/gradient
       if (document.body) {
-        const fg = parseColorRgba(getComputedStyle(document.body).color);
-        if (fg && colorLuminance(fg) > 195) {
-          return true;
-        }
+        const fg = parseRgba(getComputedStyle(document.body).color);
+        if (fg && fg.lum > 195) return true;
       }
     } catch (e) {}
     return false;
   }
 
-  const FORCE_DARK_CSS =
-    'html { color-scheme: dark !important; background-color: #ffffff !important; filter: invert(0.92) hue-rotate(180deg) contrast(0.96) !important; }' +
-    'body { background-color: transparent; }' +
-    'img, video, canvas, iframe, embed, object, svg image, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }' +
-    '[style*="background-image"] img, [style*="background-image"] video, [style*="background-image"] canvas, [style*="background-image"] [style*="background-image"] { filter: none !important; }' +
-    '#__hud_picker_bar, #__hud_picker_box, #__hud_trans_btn, #__hud_trans_card, #__hud_reader_overlay, #__hud_autofill_btn { filter: invert(1) hue-rotate(180deg) !important; }';
+  function isHudOwnEl(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.id && el.id.startsWith('__hud_')) return true;
+    return Boolean(el.closest && el.closest('[id^="__hud_"]'));
+  }
+
+  function saveOrigProp(el, prop, attrName) {
+    if (!el.hasAttribute(attrName)) {
+      el.setAttribute(attrName, el.style.getPropertyValue(prop) || '');
+    }
+  }
+
+  function darkenNode(el, insideColoredAncestor) {
+    if (!el || el.nodeType !== 1) return insideColoredAncestor;
+    if (SKIP_TAGS.has(el.tagName) || isHudOwnEl(el)) return insideColoredAncestor;
+
+    let cs;
+    try {
+      cs = getComputedStyle(el);
+    } catch (e) {
+      return insideColoredAncestor;
+    }
+
+    let isColoredBg = insideColoredAncestor;
+
+    // 1. Background processing
+    const bgImg = cs.backgroundImage || '';
+    const hasRealBgImage = bgImg && bgImg !== 'none' && /url\(/i.test(bgImg);
+    const bg = parseRgba(cs.backgroundColor);
+
+    if (bg && !hasRealBgImage) {
+      if (bg.chroma >= 36) {
+        // Intentional brand/accent color (red, blue, green, yellow, orange, etc.)
+        // Keep its background AND inner text colors 100% original!
+        isColoredBg = true;
+        el.setAttribute('data-hud-cbg', '1');
+      } else if (bg.lum > 140) {
+        // Light neutral background (white, off-white, light gray) -> AMOLED dark!
+        isColoredBg = false;
+        el.removeAttribute('data-hud-cbg');
+        saveOrigProp(el, 'background-color', 'data-hud-obg');
+        let darkBg = '#0c0c0c';
+        if (CANVAS_TAGS.has(el.tagName) && bg.lum >= 225) {
+          darkBg = '#000000';
+        } else if (bg.lum < 232) {
+          darkBg = '#141414';
+        }
+        el.style.setProperty('background-color', darkBg, 'important');
+      } else if (bg.lum < 60) {
+        // Already dark neutral background -> keep original
+        isColoredBg = false;
+      }
+    } else if (hasRealBgImage) {
+      // Background photo / banner -> keep everything inside original!
+      isColoredBg = true;
+      el.setAttribute('data-hud-cbg', '1');
+    }
+
+    // 2. Text color processing (ONLY when NOT on a colored/photo background)
+    if (!isColoredBg) {
+      const fg = parseRgba(cs.color);
+      if (fg && fg.chroma < 38 && fg.lum < 150) {
+        // Neutral black / charcoal / dark-gray text -> crisp readable white / light gray
+        saveOrigProp(el, 'color', 'data-hud-ofg');
+        const lightFg = fg.lum < 75 ? '#ededed' : '#a8a8ad';
+        el.style.setProperty('color', lightFg, 'important');
+      }
+      // All colored text (chroma >= 38) remains 100% original!
+    }
+
+    // 3. Bright white/light-gray hairline borders -> subtle dark-gray border
+    if (!isColoredBg) {
+      const bTopW = parseFloat(cs.borderTopWidth) || 0;
+      const bBotW = parseFloat(cs.borderBottomWidth) || 0;
+      const bLeftW = parseFloat(cs.borderLeftWidth) || 0;
+      const bRightW = parseFloat(cs.borderRightWidth) || 0;
+      if (bTopW > 0 || bBotW > 0 || bLeftW > 0 || bRightW > 0) {
+        const bc = parseRgba(cs.borderTopColor) || parseRgba(cs.borderBottomColor) || parseRgba(cs.borderLeftColor);
+        if (bc && bc.chroma < 28 && bc.lum > 180) {
+          saveOrigProp(el, 'border-color', 'data-hud-obd');
+          el.style.setProperty('border-color', '#262626', 'important');
+        }
+      }
+    }
+
+    return isColoredBg;
+  }
+
+  function walkAndDarken(rootEl, inheritedColored) {
+    if (!rootEl || rootEl.nodeType !== 1) return;
+    if (SKIP_TAGS.has(rootEl.tagName) || isHudOwnEl(rootEl)) return;
+    const isColored = darkenNode(rootEl, inheritedColored);
+    const children = rootEl.children;
+    for (let i = 0; i < children.length; i++) {
+      walkAndDarken(children[i], isColored);
+    }
+  }
+
+  function restoreAllDarkenedNodes() {
+    document.querySelectorAll('[data-hud-obg]').forEach(el => {
+      const orig = el.getAttribute('data-hud-obg');
+      if (orig) el.style.setProperty('background-color', orig);
+      else el.style.removeProperty('background-color');
+      el.removeAttribute('data-hud-obg');
+    });
+    document.querySelectorAll('[data-hud-ofg]').forEach(el => {
+      const orig = el.getAttribute('data-hud-ofg');
+      if (orig) el.style.setProperty('color', orig);
+      else el.style.removeProperty('color');
+      el.removeAttribute('data-hud-ofg');
+    });
+    document.querySelectorAll('[data-hud-obd]').forEach(el => {
+      const orig = el.getAttribute('data-hud-obd');
+      if (orig) el.style.setProperty('border-color', orig);
+      else el.style.removeProperty('border-color');
+      el.removeAttribute('data-hud-obd');
+    });
+    document.querySelectorAll('[data-hud-cbg]').forEach(el => el.removeAttribute('data-hud-cbg'));
+  }
+
+  const BASE_AMOLED_CSS =
+    'html, body { background-color: #000000 !important; color-scheme: dark !important; }' +
+    'input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]), textarea, select { background-color: #121212 !important; color: #f0f0f0 !important; border-color: #333333 !important; }' +
+    '::placeholder { color: #8e8e93 !important; }';
 
   let hudDarkDesired = false;
   let hudDarkSmart = true;
+  let hudDarkApplied = false;
+  let darkObserver = null;
+  let darkPendingNodes = new Set();
+  let darkRafScheduled = false;
+
+  function flushDarkPending() {
+    darkRafScheduled = false;
+    if (!hudDarkApplied) {
+      darkPendingNodes.clear();
+      return;
+    }
+    const batch = Array.from(darkPendingNodes);
+    darkPendingNodes.clear();
+    for (let i = 0; i < batch.length; i++) {
+      const node = batch[i];
+      if (!node || !node.isConnected) continue;
+      const inColored = Boolean(node.parentElement && node.parentElement.closest && node.parentElement.closest('[data-hud-cbg="1"]'));
+      walkAndDarken(node, inColored);
+    }
+  }
+
+  function startDarkObserver() {
+    if (darkObserver || !document.body) return;
+    darkObserver = new MutationObserver(function(mutations) {
+      if (!hudDarkApplied) return;
+      for (let i = 0; i < mutations.length; i++) {
+        const added = mutations[i].addedNodes;
+        for (let j = 0; j < added.length; j++) {
+          if (added[j].nodeType === 1) darkPendingNodes.add(added[j]);
+        }
+      }
+      if (darkPendingNodes.size > 0 && !darkRafScheduled) {
+        darkRafScheduled = true;
+        requestAnimationFrame(flushDarkPending);
+      }
+    });
+    darkObserver.observe(document.body, { childList: true, subtree: true });
+  }
+
+  function stopDarkObserver() {
+    if (darkObserver) {
+      darkObserver.disconnect();
+      darkObserver = null;
+    }
+    darkPendingNodes.clear();
+  }
 
   window.__hudSetForceDark = function(enabled, smartMode) {
     hudDarkDesired = Boolean(enabled);
@@ -167,9 +335,19 @@
 
     const existing = document.getElementById('__hud_force_dark');
     if (existing) existing.remove();
+    stopDarkObserver();
 
     if (!hudDarkDesired || isInternal) {
+      if (hudDarkApplied) {
+        restoreAllDarkenedNodes();
+        hudDarkApplied = false;
+      }
       return 'off';
+    }
+
+    if (hudDarkApplied) {
+      restoreAllDarkenedNodes();
+      hudDarkApplied = false;
     }
 
     if (hudDarkSmart && isPageAlreadyDark()) {
@@ -178,24 +356,24 @@
 
     const st = document.createElement('style');
     st.id = '__hud_force_dark';
-    st.textContent = FORCE_DARK_CSS;
+    st.textContent = BASE_AMOLED_CSS;
     (document.head || document.documentElement).appendChild(st);
+
+    hudDarkApplied = true;
+    if (document.body) {
+      walkAndDarken(document.body, false);
+      startDarkObserver();
+    }
     return 'darkened';
   };
 
   if (cfg.forceDark && !isInternal) {
     window.__hudSetForceDark(true, cfg.forceDarkSmart !== false);
-    // Re-evaluate once after SPA/JS hydration in case the site applies its own dark class slightly later
     setTimeout(function() {
-      if (hudDarkDesired && hudDarkSmart) {
-        window.__hudSetForceDark(true, true);
+      if (hudDarkDesired && hudDarkApplied && document.body) {
+        walkAndDarken(document.body, false);
       }
-    }, 700);
-    setTimeout(function() {
-      if (hudDarkDesired && hudDarkSmart) {
-        window.__hudSetForceDark(true, true);
-      }
-    }, 1800);
+    }, 900);
   }
 
   // ---------------------------------------------------------------------------
@@ -302,9 +480,9 @@
       autofillBtn.textContent = label;
       autofillBtn.style.cssText =
         'position:fixed;left:14px;bottom:14px;z-index:2147483647;' +
-        'height:36px;padding:0 14px;border-radius:999px;border:1px solid #38bdf8;' +
-        'background:#0b1117;color:#38bdf8;font-family:-apple-system,Roboto,sans-serif;' +
-        'font-size:12px;font-weight:900;box-shadow:0 8px 24px rgba(0,0,0,0.7);';
+        'height:36px;padding:0 14px;border-radius:999px;border:1px solid #ffffff;' +
+        'background:#000000;color:#ffffff;font-family:-apple-system,Roboto,sans-serif;' +
+        'font-size:12px;font-weight:800;box-shadow:0 8px 24px rgba(0,0,0,0.85);';
       autofillBtn.onclick = function(ev) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -335,7 +513,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 6. INTERACTIVE SELECTIVE ELEMENT BLOCKER (ELEMENT PICKER)
+  // 6. INTERACTIVE SELECTIVE ELEMENT BLOCKER (AMOLED WIREFRAME UI)
   // ---------------------------------------------------------------------------
   let pickerActive = false;
   let pickedEl = null;
@@ -428,26 +606,26 @@
     pickerBox.id = '__hud_picker_box';
     pickerBox.style.cssText =
       'position:fixed;z-index:2147483646;pointer-events:none;display:none;' +
-      'border:2px solid #ff4d2d;background:rgba(255,77,45,0.22);border-radius:4px;box-sizing:border-box;';
+      'border:2px solid #ffffff;background:rgba(255,255,255,0.18);border-radius:4px;box-sizing:border-box;';
     document.documentElement.appendChild(pickerBox);
 
     pickerBar = document.createElement('div');
     pickerBar.id = '__hud_picker_bar';
     pickerBar.style.cssText =
       'position:fixed;top:8px;left:8px;right:8px;z-index:2147483647;' +
-      'background:#0b1117;border:1px solid #34d399;border-radius:14px;padding:10px;' +
-      'font-family:-apple-system,Roboto,sans-serif;color:#fff;box-shadow:0 10px 30px rgba(0,0,0,0.75);';
+      'background:#000000;border:1px solid #ffffff;border-radius:14px;padding:10px;' +
+      'font-family:-apple-system,Roboto,sans-serif;color:#fff;box-shadow:0 10px 30px rgba(0,0,0,0.9);';
 
     pickerBar.innerHTML =
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">' +
-        '<span style="font-size:12px;font-weight:900;color:#34d399;">ELEMENT BLOCKER</span>' +
-        '<span id="__hud_picker_info" style="font-size:10px;color:#8a99ad;font-family:monospace;">Dodirni element za sakrivanje</span>' +
+        '<span style="font-size:12px;font-weight:900;color:#ffffff;letter-spacing:0.08em;">ELEMENT BLOCKER</span>' +
+        '<span id="__hud_picker_info" style="font-size:10px;color:#8e8e93;font-family:monospace;">Dodirni element za sakrivanje</span>' +
       '</div>' +
       '<div style="display:grid;grid-template-columns:1fr 1.2fr 1fr 1fr;gap:6px;">' +
-        '<button id="__hp_parent" style="height:32px;border-radius:999px;border:1px solid rgba(56,189,248,0.45);background:#121c24;color:#38bdf8;font-size:11px;font-weight:800;">Šire ↑</button>' +
-        '<button id="__hp_block" style="height:32px;border-radius:999px;border:none;background:#ff4d2d;color:#fff;font-size:11px;font-weight:900;">Blokiraj</button>' +
-        '<button id="__hp_undo" style="height:32px;border-radius:999px;border:1px solid rgba(255,255,255,0.2);background:#121c24;color:#cbd5e1;font-size:11px;font-weight:800;">Undo</button>' +
-        '<button id="__hp_done" style="height:32px;border-radius:999px;border:none;background:#34d399;color:#04130d;font-size:11px;font-weight:900;">Gotovo</button>' +
+        '<button id="__hp_parent" style="height:32px;border-radius:999px;border:1px solid #525252;background:#121212;color:#ffffff;font-size:11px;font-weight:800;">Šire ↑</button>' +
+        '<button id="__hp_block" style="height:32px;border-radius:999px;border:none;background:#ef4444;color:#fff;font-size:11px;font-weight:900;">Blokiraj</button>' +
+        '<button id="__hp_undo" style="height:32px;border-radius:999px;border:1px solid #525252;background:#121212;color:#d4d4d8;font-size:11px;font-weight:800;">Undo</button>' +
+        '<button id="__hp_done" style="height:32px;border-radius:999px;border:none;background:#ffffff;color:#000000;font-size:11px;font-weight:900;">Gotovo</button>' +
       '</div>';
 
     document.documentElement.appendChild(pickerBar);
@@ -495,7 +673,7 @@
   };
 
   // ---------------------------------------------------------------------------
-  // 7. POP-UP SELECTION TRANSLATOR (CORS-free via Native Android Bridge)
+  // 7. POP-UP SELECTION TRANSLATOR (AMOLED WIREFRAME UI)
   // ---------------------------------------------------------------------------
   let transBtn = null;
   let transCard = null;
@@ -515,19 +693,19 @@
       transCard.id = '__hud_trans_card';
       transCard.style.cssText =
         'position:fixed;left:12px;right:12px;bottom:14px;z-index:2147483647;' +
-        'background:#0b1117;border:1px solid #34d399;border-radius:16px;padding:12px 14px;' +
-        'color:#fff;font-family:-apple-system,Roboto,sans-serif;box-shadow:0 12px 32px rgba(0,0,0,0.8);';
+        'background:#000000;border:1px solid #ffffff;border-radius:16px;padding:12px 14px;' +
+        'color:#fff;font-family:-apple-system,Roboto,sans-serif;box-shadow:0 12px 32px rgba(0,0,0,0.9);';
       document.documentElement.appendChild(transCard);
     }
     transCard.innerHTML =
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
-        '<span style="font-size:11px;font-weight:900;color:#34d399;letter-spacing:0.08em;">GOOGLE PRIJEVOD</span>' +
+        '<span style="font-size:11px;font-weight:900;color:#ffffff;letter-spacing:0.08em;">GOOGLE PRIJEVOD</span>' +
         '<div style="display:flex;gap:8px;">' +
-          '<button id="__ht_copy" style="border:1px solid rgba(56,189,248,0.4);background:#121c24;color:#38bdf8;border-radius:999px;padding:3px 10px;font-size:11px;font-weight:800;">Kopiraj</button>' +
-          '<button id="__ht_close" style="border:none;background:#1e293b;color:#fff;border-radius:999px;width:24px;height:24px;font-size:13px;font-weight:900;">×</button>' +
+          '<button id="__ht_copy" style="border:1px solid #525252;background:#121212;color:#ffffff;border-radius:999px;padding:3px 10px;font-size:11px;font-weight:800;">Kopiraj</button>' +
+          '<button id="__ht_close" style="border:1px solid #525252;background:#121212;color:#fff;border-radius:999px;width:24px;height:24px;font-size:13px;font-weight:900;">×</button>' +
         '</div>' +
       '</div>' +
-      '<div id="__ht_body" style="font-size:14px;line-height:1.45;color:#f1f5f9;max-height:38vh;overflow-y:auto;"></div>';
+      '<div id="__ht_body" style="font-size:14px;line-height:1.45;color:#e5e5e5;max-height:38vh;overflow-y:auto;"></div>';
     document.getElementById('__ht_body').textContent = resultText || 'Prijevod nije dostupan.';
     document.getElementById('__ht_close').onclick = removeTransUi;
     document.getElementById('__ht_copy').onclick = function() {
@@ -555,9 +733,9 @@
           transBtn.textContent = '🌐 Prevedi označeno';
           transBtn.style.cssText =
             'position:fixed;right:14px;bottom:14px;z-index:2147483647;' +
-            'height:36px;padding:0 14px;border-radius:999px;border:1px solid #34d399;' +
-            'background:#0b1117;color:#34d399;font-family:-apple-system,Roboto,sans-serif;' +
-            'font-size:12px;font-weight:900;box-shadow:0 8px 24px rgba(0,0,0,0.7);';
+            'height:36px;padding:0 14px;border-radius:999px;border:1px solid #ffffff;' +
+            'background:#000000;color:#ffffff;font-family:-apple-system,Roboto,sans-serif;' +
+            'font-size:12px;font-weight:800;box-shadow:0 8px 24px rgba(0,0,0,0.85);';
           document.documentElement.appendChild(transBtn);
         }
         transBtn.onclick = function(ev) {
@@ -576,7 +754,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 8. READER MODE
+  // 8. READER MODE (AMOLED BLACK & CRISP WHITE)
   // ---------------------------------------------------------------------------
   let readerFontSize = 18;
   window.__hudToggleReader = function() {
@@ -610,20 +788,20 @@
     const overlay = document.createElement('div');
     overlay.id = '__hud_reader_overlay';
     overlay.style.cssText =
-      'position:fixed;inset:0;z-index:2147483645;background:#070a0f;color:#e2e8f0;' +
+      'position:fixed;inset:0;z-index:2147483645;background:#000000;color:#e5e5e5;' +
       'overflow-y:auto;padding:16px 18px 80px;font-family:Georgia,serif;';
 
     const bar = document.createElement('div');
     bar.style.cssText =
       'position:sticky;top:0;display:flex;justify-content:space-between;align-items:center;' +
-      'background:rgba(11,17,23,0.95);border:1px solid rgba(52,211,153,0.35);border-radius:999px;' +
+      'background:rgba(0,0,0,0.96);border:1px solid rgba(255,255,255,0.4);border-radius:999px;' +
       'padding:6px 10px;margin-bottom:18px;font-family:-apple-system,Roboto,sans-serif;';
     bar.innerHTML =
-      '<span style="font-size:11px;font-weight:900;color:#34d399;padding-left:6px;">READER MODE</span>' +
+      '<span style="font-size:11px;font-weight:900;color:#ffffff;letter-spacing:0.08em;padding-left:6px;">READER MODE</span>' +
       '<div style="display:flex;gap:6px;">' +
-        '<button id="__hr_dec" style="border:1px solid #334155;background:#121c24;color:#fff;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:800;">A-</button>' +
-        '<button id="__hr_inc" style="border:1px solid #334155;background:#121c24;color:#fff;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:800;">A+</button>' +
-        '<button id="__hr_exit" style="border:none;background:#34d399;color:#04130d;border-radius:999px;padding:4px 12px;font-size:12px;font-weight:900;">Zatvori</button>' +
+        '<button id="__hr_dec" style="border:1px solid #525252;background:#121212;color:#fff;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:800;">A-</button>' +
+        '<button id="__hr_inc" style="border:1px solid #525252;background:#121212;color:#fff;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:800;">A+</button>' +
+        '<button id="__hr_exit" style="border:none;background:#ffffff;color:#000000;border-radius:999px;padding:4px 12px;font-size:12px;font-weight:900;">Zatvori</button>' +
       '</div>';
 
     const content = document.createElement('div');
@@ -645,14 +823,14 @@
         node.textContent = (b.tag === 'li' ? '• ' : '') + b.text;
         node.style.marginBottom = '14px';
         if (b.tag === 'h2' || b.tag === 'h3') {
-          node.style.color = '#34d399';
+          node.style.color = '#ffffff';
           node.style.fontFamily = '-apple-system,Roboto,sans-serif';
           node.style.marginTop = '20px';
         }
         if (b.tag === 'blockquote') {
-          node.style.borderLeft = '3px solid #38bdf8';
+          node.style.borderLeft = '2px solid #8e8e93';
           node.style.paddingLeft = '12px';
-          node.style.color = '#94a3b8';
+          node.style.color = '#a1a1aa';
         }
         content.appendChild(node);
       });

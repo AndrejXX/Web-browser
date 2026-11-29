@@ -83,6 +83,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -113,6 +115,7 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout rootLayout;
     private FrameLayout webContainer;
     private TextView gestureIndicator;
+    private TextView pullRefreshIndicator;
     private ProgressBar progressBar;
     private View bottomDivider;
     private LinearLayout bottomBar;
@@ -139,6 +142,12 @@ public class MainActivity extends AppCompatActivity {
     private float edgeStartY = 0f;
     private int edgeSide = 0; // -1 = left (Back), 1 = right (Forward)
     private boolean edgeDragging = false;
+
+    // Pull-to-Refresh gesture state
+    private float pullStartX = 0f;
+    private float pullStartY = 0f;
+    private boolean pullEligible = false;
+    private boolean pullDragging = false;
 
     // Global Browser Preferences
     private boolean isDarkTheme = true;
@@ -181,18 +190,18 @@ public class MainActivity extends AppCompatActivity {
         String originalUrlBeforeTranslate = null;
     }
 
-    // Dynamic Dark/Light Palette Helpers
-    private int cBg() { return isDarkTheme ? Color.parseColor("#05070b") : Color.parseColor("#f1f5f9"); }
-    private int cSurface() { return isDarkTheme ? Color.parseColor("#0b1117") : Color.parseColor("#ffffff"); }
-    private int cSurfaceAlt() { return isDarkTheme ? Color.parseColor("#121c24") : Color.parseColor("#e2e8f0"); }
-    private int cBorder() { return isDarkTheme ? Color.parseColor("#243442") : Color.parseColor("#cbd5e1"); }
-    private int cPrimary() { return isDarkTheme ? Color.parseColor("#34d399") : Color.parseColor("#059669"); }
-    private int cOnPrimary() { return isDarkTheme ? Color.parseColor("#04130d") : Color.parseColor("#ffffff"); }
-    private int cSecondary() { return isDarkTheme ? Color.parseColor("#38bdf8") : Color.parseColor("#0284c7"); }
-    private int cIncognito() { return Color.parseColor("#a855f7"); }
+    // Dynamic AMOLED Wireframe (Dark) / Clean Light Palette Helpers
+    private int cBg() { return isDarkTheme ? Color.parseColor("#000000") : Color.parseColor("#f8fafc"); }
+    private int cSurface() { return isDarkTheme ? Color.parseColor("#050505") : Color.parseColor("#ffffff"); }
+    private int cSurfaceAlt() { return isDarkTheme ? Color.parseColor("#121212") : Color.parseColor("#e2e8f0"); }
+    private int cBorder() { return isDarkTheme ? Color.parseColor("#383838") : Color.parseColor("#cbd5e1"); }
+    private int cPrimary() { return isDarkTheme ? Color.parseColor("#ffffff") : Color.parseColor("#0f172a"); }
+    private int cOnPrimary() { return isDarkTheme ? Color.parseColor("#000000") : Color.parseColor("#ffffff"); }
+    private int cSecondary() { return isDarkTheme ? Color.parseColor("#d4d4d8") : Color.parseColor("#334155"); }
+    private int cIncognito() { return isDarkTheme ? Color.parseColor("#a1a1aa") : Color.parseColor("#475569"); }
     private int cDanger() { return Color.parseColor("#ef4444"); }
     private int cText() { return isDarkTheme ? Color.parseColor("#ffffff") : Color.parseColor("#0f172a"); }
-    private int cMuted() { return isDarkTheme ? Color.parseColor("#8a99ad") : Color.parseColor("#64748b"); }
+    private int cMuted() { return isDarkTheme ? Color.parseColor("#8e8e93") : Color.parseColor("#64748b"); }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -302,16 +311,20 @@ public class MainActivity extends AppCompatActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ));
 
-        // 1. Edge-Swipe Container wrapping WebView container + floating visual pill
+        // 1. Gesture Container wrapping WebView (Edge-Swipe Back/Forward + Pull-to-Refresh)
         FrameLayout swipeWrapper = new FrameLayout(this) {
             @Override
             public boolean onInterceptTouchEvent(MotionEvent ev) {
-                return handleEdgeSwipe(ev, true);
+                if (handleEdgeSwipe(ev, true)) return true;
+                return handlePullToRefresh(ev, true);
             }
 
             @Override
             public boolean onTouchEvent(MotionEvent ev) {
-                return handleEdgeSwipe(ev, false);
+                if (edgeDragging || edgeSide != 0) {
+                    if (handleEdgeSwipe(ev, false)) return true;
+                }
+                return handlePullToRefresh(ev, false);
             }
         };
 
@@ -330,6 +343,18 @@ public class MainActivity extends AppCompatActivity {
         );
         gLp.gravity = Gravity.CENTER_VERTICAL | Gravity.START;
         swipeWrapper.addView(gestureIndicator, gLp);
+
+        pullRefreshIndicator = new TextView(this);
+        pullRefreshIndicator.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        pullRefreshIndicator.setTypeface(Typeface.DEFAULT_BOLD);
+        pullRefreshIndicator.setPadding(dp(16), dp(8), dp(16), dp(8));
+        pullRefreshIndicator.setVisibility(View.GONE);
+        FrameLayout.LayoutParams pLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        pLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        pLp.topMargin = dp(12);
+        swipeWrapper.addView(pullRefreshIndicator, pLp);
 
         rootLayout.addView(swipeWrapper, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
@@ -605,6 +630,92 @@ public class MainActivity extends AppCompatActivity {
         gestureIndicator.setTextColor(ready ? cOnPrimary() : cText());
         gestureIndicator.setBackground(pillBg(ready ? cPrimary() : cSurface(), cPrimary(), 1, 20));
         gestureIndicator.setVisibility(View.VISIBLE);
+    }
+
+    // Pull-to-Refresh Gesture Handler (pull downward from top when scrollY == 0)
+    private boolean handlePullToRefresh(MotionEvent ev, boolean intercept) {
+        int triggerDist = dp(86);
+
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                pullStartX = ev.getX();
+                pullStartY = ev.getY();
+                pullDragging = false;
+                BrowserTab tDown = getCurrentTab();
+                pullEligible = (edgeSide == 0 && tDown != null && tDown.webView != null
+                        && tDown.webView.getScrollY() == 0
+                        && !tDown.webView.canScrollVertically(-1));
+                return false;
+
+            case MotionEvent.ACTION_MOVE:
+                if (!pullEligible || edgeDragging) return false;
+                float dy = ev.getY() - pullStartY;
+                float dx = ev.getX() - pullStartX;
+                if (!pullDragging) {
+                    if (dy > dp(26) && dy > Math.abs(dx) * 1.6f) {
+                        BrowserTab tMove = getCurrentTab();
+                        if (tMove != null && tMove.webView != null
+                                && tMove.webView.getScrollY() == 0
+                                && !tMove.webView.canScrollVertically(-1)) {
+                            pullDragging = true;
+                            showPullRefreshIndicator(dy, triggerDist);
+                            return true;
+                        } else {
+                            pullEligible = false;
+                            return false;
+                        }
+                    }
+                    if (dy < -dp(12) || Math.abs(dx) > dp(26)) {
+                        pullEligible = false;
+                    }
+                    return false;
+                } else {
+                    if (dy <= dp(8)) {
+                        pullRefreshIndicator.setVisibility(View.GONE);
+                    } else {
+                        showPullRefreshIndicator(dy, triggerDist);
+                    }
+                    return true;
+                }
+
+            case MotionEvent.ACTION_UP:
+                if (pullDragging) {
+                    float finalDy = ev.getY() - pullStartY;
+                    pullRefreshIndicator.setVisibility(View.GONE);
+                    pullDragging = false;
+                    pullEligible = false;
+                    if (finalDy >= triggerDist) {
+                        BrowserTab tUp = getCurrentTab();
+                        if (tUp != null && tUp.webView != null) {
+                            tUp.webView.reload();
+                            Toast.makeText(this, "↻ Osvježavanje...", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                    return true;
+                }
+                pullEligible = false;
+                return false;
+
+            case MotionEvent.ACTION_CANCEL:
+                pullRefreshIndicator.setVisibility(View.GONE);
+                pullDragging = false;
+                pullEligible = false;
+                return false;
+
+            default:
+                return false;
+        }
+    }
+
+    private void showPullRefreshIndicator(float dy, int triggerDist) {
+        boolean ready = dy >= triggerDist;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) pullRefreshIndicator.getLayoutParams();
+        lp.topMargin = Math.min(dp(56), Math.max(dp(10), (int) (dy * 0.35f)));
+        pullRefreshIndicator.setLayoutParams(lp);
+        pullRefreshIndicator.setText(ready ? "↻ Pusti za osvježenje" : "↓ Povuci za osvježenje");
+        pullRefreshIndicator.setTextColor(ready ? cOnPrimary() : cText());
+        pullRefreshIndicator.setBackground(pillBg(ready ? cPrimary() : cSurface(), cPrimary(), 1, 20));
+        pullRefreshIndicator.setVisibility(View.VISIBLE);
     }
 
     private void triggerBackAction() {
@@ -1977,7 +2088,27 @@ public class MainActivity extends AppCompatActivity {
                 while ((line = br.readLine()) != null) sb.append(line).append('\n');
             }
 
-            JSONObject data = new JSONObject(sb.toString());
+            String rawContent = sb.toString().trim();
+            if (rawContent.startsWith("\uFEFF")) rawContent = rawContent.substring(1).trim();
+            boolean startsJson = !rawContent.isEmpty() && rawContent.charAt(0) == 123;
+
+            // 1. Detect Netscape / Soul / Chrome HTML Bookmarks export
+            if (!startsJson && (rawContent.toLowerCase(Locale.ROOT).contains("<a ")
+                    || rawContent.toLowerCase(Locale.ROOT).contains("netscape-bookmark"))) {
+                int importedBm = importHtmlBookmarks(rawContent);
+                Toast.makeText(this, "Uvezeno " + importedBm + " novih bookmarka iz HTML datoteke", Toast.LENGTH_LONG).show();
+                return;
+            }
+
+            // 2. Detect Chrome / Edge / Soul CSV Passwords export
+            if (!startsJson && rawContent.contains(",")
+                    && rawContent.toLowerCase(Locale.ROOT).contains("password")) {
+                int importedPw = importCsvPasswords(rawContent);
+                Toast.makeText(this, "Uvezeno " + importedPw + " lozinki iz CSV datoteke", Toast.LENGTH_LONG).show();
+                return;
+            }
+
+            JSONObject data = new JSONObject(rawContent);
             int pCount = 0;
             int bCount = 0;
             int hCount = 0;
@@ -2084,8 +2215,99 @@ public class MainActivity extends AppCompatActivity {
                     "Backup uvezen (" + pCount + " lozinki, " + bCount + " novih bookmarka, " + hCount + " povijesti)",
                     Toast.LENGTH_LONG).show();
         } catch (Exception e) {
-            Toast.makeText(this, "Neispravna backup datoteka", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Neispravna ili šifrirana datoteka (podržani: JSON, HTML bookmarks, CSV lozinke)", Toast.LENGTH_LONG).show();
         }
+    }
+
+    private int importHtmlBookmarks(String html) {
+        JSONArray curB = getBookmarksArray();
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < curB.length(); i++) {
+            JSONObject o = curB.optJSONObject(i);
+            if (o != null) seen.add(o.optString("url"));
+        }
+        Pattern p = Pattern.compile("<a\\s+[^>]*href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+        Matcher m = p.matcher(html);
+        int added = 0;
+        while (m.find()) {
+            String url = m.group(1) != null ? m.group(1).trim() : "";
+            String title = m.group(2) != null ? m.group(2).replaceAll("<[^>]+>", "").trim() : "";
+            title = title.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+                    .replace("&quot;", "\"").replace("&#39;", "'");
+            if ((url.startsWith("http://") || url.startsWith("https://")) && !seen.contains(url)) {
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("title", TextUtils.isEmpty(title) ? extractHost(url) : title);
+                    o.put("url", url);
+                    o.put("addedAt", System.currentTimeMillis());
+                    curB.put(o);
+                    seen.add(url);
+                    added++;
+                } catch (Exception ignored) {}
+            }
+        }
+        saveBookmarksArray(curB);
+        return added;
+    }
+
+    private List<String> parseCsvLine(String line) {
+        List<String> cols = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        boolean inQuotes = false;
+        for (int i = 0; i < line.length(); i++) {
+            char ch = line.charAt(i);
+            if (ch == '"') {
+                if (inQuotes && i + 1 < line.length() && line.charAt(i + 1) == '"') {
+                    cur.append('"');
+                    i++;
+                } else {
+                    inQuotes = !inQuotes;
+                }
+            } else if (ch == ',' && !inQuotes) {
+                cols.add(cur.toString().trim());
+                cur.setLength(0);
+            } else {
+                cur.append(ch);
+            }
+        }
+        cols.add(cur.toString().trim());
+        return cols;
+    }
+
+    private int importCsvPasswords(String csv) {
+        String[] lines = csv.split("\r?\n");
+        if (lines.length < 2) return 0;
+        List<String> hdr = parseCsvLine(lines[0]);
+        int urlIdx = -1, userIdx = -1, passIdx = -1, nameIdx = -1;
+        for (int i = 0; i < hdr.size(); i++) {
+            String h = hdr.get(i).toLowerCase(Locale.ROOT);
+            if (h.contains("url") || h.contains("origin") || h.contains("site") || h.contains("domain")) urlIdx = i;
+            else if (h.contains("user") || h.contains("login") || h.contains("email")) userIdx = i;
+            else if (h.contains("pass")) passIdx = i;
+            else if (h.contains("name") || h.contains("title")) nameIdx = i;
+        }
+        if (passIdx < 0) return 0;
+        int added = 0;
+        for (int r = 1; r < lines.length; r++) {
+            String ln = lines[r].trim();
+            if (ln.isEmpty()) continue;
+            List<String> cols = parseCsvLine(ln);
+            String pass = passIdx < cols.size() ? cols.get(passIdx) : "";
+            String user = (userIdx >= 0 && userIdx < cols.size()) ? cols.get(userIdx) : "";
+            String rawUrl = (urlIdx >= 0 && urlIdx < cols.size()) ? cols.get(urlIdx) : "";
+            String host = extractHost(rawUrl);
+            if (TextUtils.isEmpty(host) && !TextUtils.isEmpty(rawUrl)) {
+                host = rawUrl.replaceFirst("^https?://", "").split("/")[0].toLowerCase(Locale.ROOT);
+            }
+            if (TextUtils.isEmpty(host) && nameIdx >= 0 && nameIdx < cols.size()) {
+                host = cols.get(nameIdx).toLowerCase(Locale.ROOT);
+            }
+            if (!TextUtils.isEmpty(host) && !TextUtils.isEmpty(pass)) {
+                upsertPassword(host, user, pass);
+                added++;
+            }
+        }
+        return added;
     }
 
     // =========================================================================
@@ -2248,7 +2470,8 @@ public class MainActivity extends AppCompatActivity {
         nLp.setMargins(0, 0, dp(6), 0);
         actions.addView(btnNew, nLp);
 
-        Button btnIncog = makePillActionButton("🕵️ Incognito", cIncognito(), Color.WHITE);
+        Button btnIncog = makePillActionButton("🕵️ Incognito", cSurfaceAlt(), cText());
+        btnIncog.setBackground(pillBg(cSurfaceAlt(), cPrimary(), 1, 20));
         btnIncog.setOnClickListener(v -> {
             dialog.dismiss();
             createNewTab(HOME_URL, true, true);
@@ -2280,7 +2503,7 @@ public class MainActivity extends AppCompatActivity {
 
         // Header
         TextView title = new TextView(this);
-        title.setText(hasHost ? (host + "  •  Blokirano oglasa: " + tab.blockedAds) : "HUD BROWSER v2");
+        title.setText(hasHost ? (host + "  •  Blokirano oglasa: " + tab.blockedAds) : "HUD BROWSER // AMOLED");
         title.setTextColor(cPrimary());
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
@@ -2361,8 +2584,8 @@ public class MainActivity extends AppCompatActivity {
         });
         box.addView(dataRow);
 
-        // Single-File Backup Export / Import Row
-        addSectionDivider(box, "BACKUP (LOZINKE, BOOKMARKS, HISTORY — 1 FILE)");
+        // Single-File Backup Export / Universal Import Row (JSON, HTML Bookmarks, CSV Passwords)
+        addSectionDivider(box, "BACKUP (JSON / HTML BOOKMARKS / CSV LOZINKE)");
         LinearLayout backupRow = new LinearLayout(this);
         backupRow.setOrientation(LinearLayout.HORIZONTAL);
         backupRow.setPadding(0, 0, 0, dp(8));
@@ -2376,7 +2599,8 @@ public class MainActivity extends AppCompatActivity {
         exLp.setMargins(0, 0, dp(6), 0);
         backupRow.addView(btnExport, exLp);
 
-        Button btnImport = makePillActionButton("⬆ Import JSON", cSecondary(), Color.WHITE);
+        Button btnImport = makePillActionButton("⬆ Import File", cSurfaceAlt(), cText());
+        btnImport.setBackground(pillBg(cSurfaceAlt(), cPrimary(), 1, 20));
         btnImport.setOnClickListener(v -> {
             dialog.dismiss();
             startImportBackup();
