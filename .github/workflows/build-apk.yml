@@ -211,10 +211,10 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <style name="Theme.HUDBrowser" parent="Theme.AppCompat.NoActionBar">
-                  <item name="android:windowBackground">#05070b</item>
-                  <item name="android:statusBarColor">#05070b</item>
-                  <item name="android:navigationBarColor">#0b1117</item>
-                  <item name="colorAccent">#34d399</item>
+                  <item name="android:windowBackground">#000000</item>
+                  <item name="android:statusBarColor">#000000</item>
+                  <item name="android:navigationBarColor">#050505</item>
+                  <item name="colorAccent">#ffffff</item>
               </style>
           </resources>
           EOF
@@ -264,27 +264,27 @@ jobs:
 
           cat << 'EOF' > /tmp/hud_browser_full.svg
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-            <rect width="512" height="512" fill="#05070b"/>
-            <circle cx="256" cy="256" r="184" fill="none" stroke="#34d399" stroke-width="20"/>
-            <circle cx="256" cy="256" r="134" fill="none" stroke="#38bdf8" stroke-width="10" stroke-dasharray="22 14"/>
-            <line x1="72" y1="256" x2="440" y2="256" stroke="#34d399" stroke-opacity="0.35" stroke-width="8"/>
-            <line x1="256" y1="72" x2="256" y2="440" stroke="#34d399" stroke-opacity="0.35" stroke-width="8"/>
-            <polygon points="256,126 306,256 256,386 206,256" fill="#0b1117" stroke="#34d399" stroke-width="14"/>
-            <polygon points="256,144 292,256 256,256" fill="#34d399"/>
-            <polygon points="256,368 220,256 256,256" fill="#38bdf8"/>
-            <circle cx="256" cy="256" r="20" fill="#ffffff"/>
+            <rect width="512" height="512" fill="#000000"/>
+            <circle cx="256" cy="256" r="184" fill="none" stroke="#ffffff" stroke-width="18"/>
+            <circle cx="256" cy="256" r="134" fill="none" stroke="#8e8e93" stroke-width="9" stroke-dasharray="22 14"/>
+            <line x1="72" y1="256" x2="440" y2="256" stroke="#ffffff" stroke-opacity="0.28" stroke-width="6"/>
+            <line x1="256" y1="72" x2="256" y2="440" stroke="#ffffff" stroke-opacity="0.28" stroke-width="6"/>
+            <polygon points="256,126 306,256 256,386 206,256" fill="#000000" stroke="#ffffff" stroke-width="14"/>
+            <polygon points="256,144 292,256 256,256" fill="#ffffff"/>
+            <polygon points="256,368 220,256 256,256" fill="#71717a"/>
+            <circle cx="256" cy="256" r="18" fill="#ffffff"/>
           </svg>
           EOF
 
           cat << 'EOF' > /tmp/hud_browser_fg.svg
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
             <g transform="translate(256,256) scale(0.68) translate(-256,-256)">
-              <circle cx="256" cy="256" r="184" fill="none" stroke="#34d399" stroke-width="22"/>
-              <circle cx="256" cy="256" r="134" fill="none" stroke="#38bdf8" stroke-width="11" stroke-dasharray="22 14"/>
-              <polygon points="256,126 306,256 256,386 206,256" fill="#0b1117" stroke="#34d399" stroke-width="14"/>
-              <polygon points="256,144 292,256 256,256" fill="#34d399"/>
-              <polygon points="256,368 220,256 256,256" fill="#38bdf8"/>
-              <circle cx="256" cy="256" r="20" fill="#ffffff"/>
+              <circle cx="256" cy="256" r="184" fill="none" stroke="#ffffff" stroke-width="20"/>
+              <circle cx="256" cy="256" r="134" fill="none" stroke="#8e8e93" stroke-width="10" stroke-dasharray="22 14"/>
+              <polygon points="256,126 306,256 256,386 206,256" fill="#000000" stroke="#ffffff" stroke-width="14"/>
+              <polygon points="256,144 292,256 256,256" fill="#ffffff"/>
+              <polygon points="256,368 220,256 256,256" fill="#71717a"/>
+              <circle cx="256" cy="256" r="18" fill="#ffffff"/>
             </g>
           </svg>
           EOF
@@ -306,7 +306,7 @@ jobs:
           rsvg-convert -w 324 -h 324 /tmp/hud_browser_fg.svg -o "$RES_DIR/mipmap-xxhdpi/ic_launcher_foreground.png"
           rsvg-convert -w 432 -h 432 /tmp/hud_browser_fg.svg -o "$RES_DIR/mipmap-xxxhdpi/ic_launcher_foreground.png"
 
-          printf '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#05070b</color>\n</resources>\n' > "$RES_DIR/values/ic_launcher_background.xml"
+          printf '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#000000</color>\n</resources>\n' > "$RES_DIR/values/ic_launcher_background.xml"
           printf '<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/ic_launcher_background"/>\n    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n    <monochrome android:drawable="@mipmap/ic_launcher_foreground"/>\n</adaptive-icon>\n' > "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml"
           cp "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml" "$RES_DIR/mipmap-anydpi-v26/ic_launcher_round.xml"
 
@@ -316,6 +316,6 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HUD-Browser-v2-APK
+          name: HUD-Browser-AMOLED-APK
           path: app/build/outputs/apk/release/app-release.apk
           retention-days: 30
