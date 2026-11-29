@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build-browser-apk:
-    name: Build Web Browser v7 APK (In-Place Updatable)
+    name: Build Web Browser v8 APK (In-Place Updatable)
     runs-on: ubuntu-latest
 
     steps:
@@ -170,7 +170,7 @@ jobs:
                   minSdk 26
                   targetSdk 34
                   versionCode computedVersionCode
-                  versionName "7.${runNumber}"
+                  versionName "8.${runNumber}"
               }
 
               signingConfigs {
@@ -338,6 +338,6 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Web-Browser-v7-APK
+          name: Web-Browser-v8-APK
           path: app/build/outputs/apk/release/app-release.apk
           retention-days: 30
