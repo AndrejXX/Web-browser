@@ -45,6 +45,7 @@ import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.MimeTypeMap;
 import android.webkit.URLUtil;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -65,6 +66,7 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.app.AppCompatDelegate;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
@@ -169,9 +171,16 @@ public class MainActivity extends AppCompatActivity {
             new AdFilterDef("tracking", "Tracking Protection filter", "https://filters.adtidy.org/android/filters/3_optimized.txt", false, "AG")
     };
 
+    private static final Set<String> ANTI_ADBLOCK_SAFELIST = new HashSet<>(Arrays.asList(
+            "html-load.com", "error-report.com", "ad-shield.io", "ad-shield.team", "btloader.com"
+    ));
+
     private SharedPreferences prefs;
     private final Set<String> builtinAdblockHosts = new HashSet<>();
     private volatile Set<String> activeBlockedHosts = Collections.emptySet();
+    private volatile Set<String> activeThirdPartyBlockedHosts = Collections.emptySet();
+    private volatile Map<String, Set<String>> activeScopedBlockedHosts = Collections.emptyMap();
+    private volatile Set<String> activeUserBlockedHosts = Collections.emptySet();
     private volatile Set<String> activeExceptionHosts = Collections.emptySet();
     private volatile Map<String, List<String>> activeDomainCss = Collections.emptyMap();
     private volatile boolean isUpdatingFilters = false;
@@ -252,6 +261,8 @@ public class MainActivity extends AppCompatActivity {
 
     private ActivityResultLauncher<Intent> exportBackupLauncher;
     private ActivityResultLauncher<Intent> importBackupLauncher;
+    private ActivityResultLauncher<Intent> fileChooserLauncher;
+    private ValueCallback<Uri[]> fileUploadCallback;
 
     private static class HudWebView extends WebView {
         boolean backgroundPlayEnabled = true;
@@ -304,6 +315,10 @@ public class MainActivity extends AppCompatActivity {
 
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         isDarkTheme = prefs.getBoolean("ui_dark_theme", true);
+        int targetNight = isDarkTheme ? AppCompatDelegate.MODE_NIGHT_YES : AppCompatDelegate.MODE_NIGHT_NO;
+        if (AppCompatDelegate.getDefaultNightMode() != targetNight) {
+            AppCompatDelegate.setDefaultNightMode(targetNight);
+        }
         globalForceDark = prefs.getBoolean("global_force_dark", true);
         globalAdblockEnabled = prefs.getBoolean("global_adblock", true);
         adblockAutoUpdate = prefs.getBoolean("adblock_auto_update", true);
@@ -354,6 +369,33 @@ public class MainActivity extends AppCompatActivity {
                     if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null && result.getData().getData() != null) {
                         readBackupFromUri(result.getData().getData());
                     }
+                }
+        );
+
+        fileChooserLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                    if (fileUploadCallback == null) return;
+                    Uri[] uris = null;
+                    if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
+                        Intent data = result.getData();
+                        if (data.getClipData() != null) {
+                            ClipData clip = data.getClipData();
+                            int count = clip.getItemCount();
+                            if (count > 0) {
+                                uris = new Uri[count];
+                                for (int i = 0; i < count; i++) {
+                                    uris[i] = clip.getItemAt(i).getUri();
+                                }
+                            }
+                        } else if (data.getData() != null) {
+                            uris = new Uri[]{ data.getData() };
+                        }
+                    }
+                    try {
+                        fileUploadCallback.onReceiveValue(uris);
+                    } catch (Exception ignored) {}
+                    fileUploadCallback = null;
                 }
         );
     }
@@ -1217,6 +1259,10 @@ public class MainActivity extends AppCompatActivity {
     // THEME, ADBLOCK & FORCE DARK TOGGLES
     // =========================================================================
     private void applyUiTheme() {
+        int desiredNight = isDarkTheme ? AppCompatDelegate.MODE_NIGHT_YES : AppCompatDelegate.MODE_NIGHT_NO;
+        if (AppCompatDelegate.getDefaultNightMode() != desiredNight) {
+            AppCompatDelegate.setDefaultNightMode(desiredNight);
+        }
         Window window = getWindow();
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         window.setStatusBarColor(cBg());
@@ -1414,7 +1460,7 @@ public class MainActivity extends AppCompatActivity {
                     if (reqUri != null && reqUri.getHost() != null) {
                         String reqHost = reqUri.getHost().toLowerCase(Locale.ROOT);
                         String pageHost = extractHost(tab.url);
-                        if (globalAdblockEnabled && isSiteAdblockEnabled(pageHost) && isAdHostBlocked(reqHost)) {
+                        if (globalAdblockEnabled && isSiteAdblockEnabled(pageHost) && isAdHostBlocked(reqHost, pageHost)) {
                             tab.blockedAds++;
                             return new WebResourceResponse(
                                     "text/plain", "utf-8", new ByteArrayInputStream(new byte[0])
@@ -1547,6 +1593,30 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onHideCustomView() {
                 exitVideoFullscreen();
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+                if (fileUploadCallback != null) {
+                    try { fileUploadCallback.onReceiveValue(null); } catch (Exception ignored) {}
+                    fileUploadCallback = null;
+                }
+                fileUploadCallback = filePathCallback;
+                try {
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                    if (fileChooserParams != null && fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    }
+                    fileChooserLauncher.launch(intent);
+                    return true;
+                } catch (Exception e) {
+                    try { fileUploadCallback.onReceiveValue(null); } catch (Exception ignored) {}
+                    fileUploadCallback = null;
+                    Toast.makeText(MainActivity.this, "Nije moguće otvoriti odabir datoteka", Toast.LENGTH_SHORT).show();
+                    return false;
+                }
             }
         });
 
@@ -1982,6 +2052,104 @@ public class MainActivity extends AppCompatActivity {
         Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show();
     }
 
+    private void showBlockedElementsDialog(BrowserTab tab, String host) {
+        JSONArray arr = getSiteBlockedSelectors(host);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        TextView hdr = new TextView(this);
+        hdr.setText("🚫 BLOKIRANI ELEMENTI: " + host.toUpperCase(Locale.ROOT) + " (" + arr.length() + ")");
+        hdr.setTextColor(cPrimary());
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        hdr.setPadding(0, 0, 0, dp(10));
+        box.addView(hdr);
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        if (arr.length() == 0) {
+            TextView empty = new TextView(this);
+            empty.setText("Nema blokiranih elemenata na ovoj domeni.");
+            empty.setTextColor(cMuted());
+            empty.setPadding(dp(6), dp(16), dp(6), dp(16));
+            list.addView(empty);
+        } else {
+            for (int i = arr.length() - 1; i >= 0; i--) {
+                final int idx = i;
+                String selector = arr.optString(i, "");
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(10), dp(9), dp(8), dp(9));
+                row.setBackground(pillBg(cBg(), cBorder(), 1, 10));
+
+                TextView tvSel = new TextView(this);
+                tvSel.setText((i + 1) + ". " + selector);
+                tvSel.setTextColor(cText());
+                tvSel.setTypeface(Typeface.MONOSPACE);
+                tvSel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                tvSel.setMaxLines(2);
+                tvSel.setEllipsize(TextUtils.TruncateAt.END);
+                row.addView(tvSel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView delBtn = makeBarButton("×", 19, cDanger());
+                delBtn.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 9));
+                delBtn.setOnClickListener(v -> {
+                    JSONArray updated = new JSONArray();
+                    for (int k = 0; k < arr.length(); k++) {
+                        if (k != idx) updated.put(arr.optString(k));
+                    }
+                    saveSiteBlockedSelectors(host, updated);
+                    if (tab != null && tab.webView != null) {
+                        tab.webView.evaluateJavascript("if(window.__hudApplySelectors){window.__hudApplySelectors(" + updated.toString() + ");}", null);
+                    }
+                    dialog.dismiss();
+                    Toast.makeText(this, "Unos obrisan — element vraćen", Toast.LENGTH_SHORT).show();
+                    if (updated.length() > 0) showBlockedElementsDialog(tab, host);
+                });
+                LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+                dLp.setMargins(dp(8), 0, 0, 0);
+                row.addView(delBtn, dLp);
+
+                list.addView(row, marginBottom(dp(6)));
+            }
+        }
+
+        scroll.addView(list);
+        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(290)));
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setPadding(0, dp(10), 0, 0);
+
+        Button btnResetAll = makePillActionButton("Resetiraj sve", cDanger(), Color.WHITE);
+        btnResetAll.setOnClickListener(v -> {
+            saveSiteBlockedSelectors(host, new JSONArray());
+            if (tab != null && tab.webView != null) {
+                tab.webView.evaluateJavascript("if(window.__hudApplySelectors){window.__hudApplySelectors([]);}", null);
+            }
+            dialog.dismiss();
+            Toast.makeText(this, "Sva pravila za " + host + " resetirana", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        rLp.setMargins(0, 0, dp(6), 0);
+        footer.addView(btnResetAll, rLp);
+
+        Button btnClose = makePillActionButton("Zatvori", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> dialog.dismiss());
+        footer.addView(btnClose, new LinearLayout.LayoutParams(0, dp(38), 1f));
+
+        box.addView(footer);
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private void showQuickPreviewDialog(String targetUrl, boolean isImageOnly) {
         LinearLayout box = new LinearLayout(this);
@@ -2272,15 +2440,18 @@ public class MainActivity extends AppCompatActivity {
 
     private void rebuildAdFilterIndexSync() {
         Set<String> blocked = new HashSet<>(builtinAdblockHosts);
+        Set<String> thirdPartyBlocked = new HashSet<>();
+        Map<String, Set<String>> scopedBlocked = new HashMap<>();
+        Set<String> userBlocked = new HashSet<>();
         Set<String> exceptions = new HashSet<>();
         Map<String, List<String>> cssMap = new HashMap<>();
 
-        // 1. Parse User filter rules
+        // 1. Parse User filter rules (highest priority)
         if (isAdFilterEnabled("user")) {
             JSONArray userRules = getUserFilterRules();
             for (int i = 0; i < userRules.length(); i++) {
                 String line = userRules.optString(i, "").trim();
-                parseAdblockLine(line, blocked, exceptions, cssMap, true);
+                parseAdblockLine(line, userBlocked, thirdPartyBlocked, scopedBlocked, exceptions, cssMap, true);
             }
         }
 
@@ -2293,12 +2464,15 @@ public class MainActivity extends AppCompatActivity {
             try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = br.readLine()) != null) {
-                    parseAdblockLine(line, blocked, exceptions, cssMap, false);
+                    parseAdblockLine(line, blocked, thirdPartyBlocked, scopedBlocked, exceptions, cssMap, false);
                 }
             } catch (Exception ignored) {}
         }
 
         activeBlockedHosts = blocked;
+        activeThirdPartyBlockedHosts = thirdPartyBlocked;
+        activeScopedBlockedHosts = scopedBlocked;
+        activeUserBlockedHosts = userBlocked;
         activeExceptionHosts = exceptions;
         activeDomainCss = cssMap;
     }
@@ -2306,9 +2480,11 @@ public class MainActivity extends AppCompatActivity {
     private void parseAdblockLine(
             String raw,
             Set<String> blocked,
+            Set<String> thirdPartyBlocked,
+            Map<String, Set<String>> scopedBlocked,
             Set<String> exceptions,
             Map<String, List<String>> cssMap,
-            boolean allowPlainDomain
+            boolean isUserFilter
     ) {
         if (raw == null) return;
         String line = raw.trim();
@@ -2316,10 +2492,11 @@ public class MainActivity extends AppCompatActivity {
 
         // Domain-specific cosmetic rule: domain1.com,domain2.com##.selector
         int cssIdx = line.indexOf("##");
-        if (cssIdx > 0 && line.indexOf("#@#") < 0 && line.indexOf("#?#") < 0) {
+        if (cssIdx > 0 && line.indexOf("#@#") < 0 && line.indexOf("#?#") < 0 && line.indexOf("#%#") < 0) {
             String domainsPart = line.substring(0, cssIdx).trim();
             String selector = line.substring(cssIdx + 2).trim();
-            if (!selector.isEmpty() && selector.length() <= 140 && !selector.contains(":has(") && !selector.contains(":-abp-")) {
+            if (!selector.isEmpty() && selector.length() <= 140
+                    && !selector.contains(":has(") && !selector.contains(":-abp-") && !selector.contains("+js(")) {
                 String[] doms = domainsPart.split(",");
                 for (String d : doms) {
                     d = d.trim().toLowerCase(Locale.ROOT);
@@ -2336,24 +2513,82 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        // Exception rule: @@||domain.com^
-        if (line.startsWith("@@||")) {
-            String dom = extractPureDomainRule(line.substring(4));
-            if (dom != null) exceptions.add(dom);
+        // Split rule into pattern and $options
+        int dollarIdx = line.indexOf('$');
+        String patternPart = dollarIdx >= 0 ? line.substring(0, dollarIdx) : line;
+        String optionsPart = dollarIdx >= 0 ? line.substring(dollarIdx + 1).toLowerCase(Locale.ROOT) : "";
+
+        boolean isException = patternPart.startsWith("@@");
+        String core = isException ? patternPart.substring(2) : patternPart;
+
+        // Inspect modifiers to prevent overblocking and anti-adblock breakage
+        boolean thirdPartyOnly = false;
+        List<String> includeDomains = null;
+        if (!optionsPart.isEmpty()) {
+            String[] opts = optionsPart.split(",");
+            for (String opt : opts) {
+                opt = opt.trim();
+                if (opt.isEmpty()) continue;
+                if (opt.equals("badfilter") || opt.startsWith("csp=") || opt.startsWith("removeparam")
+                        || opt.startsWith("redirect") || opt.startsWith("replace=") || opt.equals("popup")
+                        || opt.equals("generichide") || opt.equals("elemhide") || opt.equals("document")
+                        || opt.equals("websocket") || opt.equals("stealth") || opt.startsWith("denyallow=")) {
+                    return;
+                }
+                if (opt.equals("third-party") || opt.equals("3p")) {
+                    thirdPartyOnly = true;
+                } else if (opt.startsWith("domain=")) {
+                    String domSpec = opt.substring(7);
+                    String[] dItems = domSpec.split("\\|");
+                    boolean hasPositive = false;
+                    List<String> posList = new ArrayList<>();
+                    for (String di : dItems) {
+                        di = di.trim();
+                        if (di.isEmpty() || di.startsWith("~")) continue;
+                        if (di.startsWith("www.")) di = di.substring(4);
+                        if (di.contains(".")) {
+                            posList.add(di);
+                            hasPositive = true;
+                        }
+                    }
+                    if (hasPositive) {
+                        includeDomains = posList;
+                    } else if (!isUserFilter) {
+                        return;
+                    }
+                }
+            }
+        }
+
+        if (isException) {
+            if (core.startsWith("||")) {
+                String dom = extractPureDomainRule(core.substring(2));
+                if (dom != null && includeDomains == null) exceptions.add(dom);
+            }
             return;
         }
 
-        // Domain block rule: ||domain.com^ (optionally with $third-party etc.)
-        if (line.startsWith("||")) {
-            String dom = extractPureDomainRule(line.substring(2));
-            if (dom != null) blocked.add(dom);
-            return;
+        String dom = null;
+        if (core.startsWith("||")) {
+            dom = extractPureDomainRule(core.substring(2));
+        } else if (isUserFilter && !core.contains("/") && !core.contains(" ") && core.contains(".")) {
+            dom = core.toLowerCase(Locale.ROOT).replaceFirst("^www\\.", "");
         }
+        if (dom == null) return;
 
-        // Plain domain rule in User filter
-        if (allowPlainDomain && !line.contains("/") && !line.contains(" ") && line.contains(".")) {
-            String d = line.toLowerCase(Locale.ROOT).replaceFirst("^www\\.", "");
-            blocked.add(d);
+        if (includeDomains != null && !includeDomains.isEmpty()) {
+            for (String siteDom : includeDomains) {
+                Set<String> set = scopedBlocked.get(siteDom);
+                if (set == null) {
+                    set = new HashSet<>();
+                    scopedBlocked.put(siteDom, set);
+                }
+                set.add(dom);
+            }
+        } else if (thirdPartyOnly && !isUserFilter) {
+            thirdPartyBlocked.add(dom);
+        } else {
+            blocked.add(dom);
         }
     }
 
@@ -2361,29 +2596,66 @@ public class MainActivity extends AppCompatActivity {
         int end = afterPipes.length();
         for (int i = 0; i < afterPipes.length(); i++) {
             char c = afterPipes.charAt(i);
-            if (c == '^' || c == '$' || c == '/') {
-                if (c == '/') return null; // path-specific rule, skip pure domain blocking to avoid overblocking
+            if (c == '^' || c == '/') {
+                if (c == '/') return null;
                 end = i;
                 break;
             }
-            if (c == '*' || c == '|' || c == ' ') return null;
+            if (c == '*' || c == '|' || c == ' ' || c == '$') return null;
         }
         String dom = afterPipes.substring(0, end).toLowerCase(Locale.ROOT);
         if (dom.length() < 4 || !dom.contains(".") || dom.startsWith(".") || dom.endsWith(".")) return null;
         return dom;
     }
 
-    private boolean isAdHostBlocked(String host) {
-        if (TextUtils.isEmpty(host)) return false;
-        Set<String> ex = activeExceptionHosts;
-        Set<String> bl = activeBlockedHosts;
+    private boolean hostSetContains(Set<String> set, String host) {
+        if (set == null || set.isEmpty() || TextUtils.isEmpty(host)) return false;
         String cur = host;
         while (true) {
-            if (ex.contains(cur)) return false;
-            if (bl.contains(cur)) return true;
+            if (set.contains(cur)) return true;
             int dot = cur.indexOf('.');
             if (dot < 0 || dot == cur.length() - 1) break;
             cur = cur.substring(dot + 1);
+        }
+        return false;
+    }
+
+    private boolean isSameSite(String reqHost, String pageHost) {
+        if (TextUtils.isEmpty(reqHost) || TextUtils.isEmpty(pageHost)) return false;
+        if (reqHost.equals(pageHost) || reqHost.endsWith("." + pageHost) || pageHost.endsWith("." + reqHost)) {
+            return true;
+        }
+        String[] rp = reqHost.split("\\.");
+        String[] pp = pageHost.split("\\.");
+        if (rp.length >= 2 && pp.length >= 2) {
+            return rp[rp.length - 1].equals(pp[pp.length - 1])
+                    && rp[rp.length - 2].equals(pp[pp.length - 2]);
+        }
+        return false;
+    }
+
+    private boolean isAdHostBlocked(String reqHost, String pageHost) {
+        if (TextUtils.isEmpty(reqHost)) return false;
+        // 1. Explicit exceptions (User filter @@||... & unblocking search ads)
+        if (hostSetContains(activeExceptionHosts, reqHost)) return false;
+        // 2. Explicit User filter blocks override built-in safelist
+        if (hostSetContains(activeUserBlockedHosts, reqHost)) return true;
+        // 3. Anti-adblock canary/verification domains (e.g. Ad-Shield html-load.com on index.hr)
+        if (hostSetContains(ANTI_ADBLOCK_SAFELIST, reqHost)) return false;
+        // 4. Global blocked hosts
+        if (hostSetContains(activeBlockedHosts, reqHost)) return true;
+        // 5. Third-party-only rules
+        if (!isSameSite(reqHost, pageHost) && hostSetContains(activeThirdPartyBlockedHosts, reqHost)) return true;
+        // 6. Page-domain scoped rules ($domain=...)
+        if (!TextUtils.isEmpty(pageHost) && !activeScopedBlockedHosts.isEmpty()) {
+            String curPage = pageHost;
+            while (true) {
+                Set<String> scoped = activeScopedBlockedHosts.get(curPage);
+                if (scoped != null && hostSetContains(scoped, reqHost)) return true;
+                int dot = curPage.indexOf('.');
+                if (dot < 0 || dot == curPage.length() - 1) break;
+                curPage = curPage.substring(dot + 1);
+            }
         }
         return false;
     }
@@ -3011,16 +3283,35 @@ public class MainActivity extends AppCompatActivity {
                 });
                 row.addView(btnRight, new LinearLayout.LayoutParams(dp(30), dp(28)));
 
+                boolean locked = "url".equals(id) || "menu".equals(id);
+                if (!locked) {
+                    TextView btnHide = makeBarButton("×", 16, cDanger());
+                    btnHide.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
+                    btnHide.setOnClickListener(v -> {
+                        toolbarOrder.remove(id);
+                        saveToolbarOrder();
+                        rebuildBottomBarOrder();
+                        refreshHolder[0].run();
+                    });
+                    LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(dp(30), dp(28));
+                    hLp.setMargins(dp(4), 0, 0, 0);
+                    row.addView(btnHide, hLp);
+                }
+
                 list.addView(row, marginBottom(dp(5)));
             }
 
-            addSectionDivider(list, "DODATNE IKONE NA DONJOJ TRACI");
-            addOptionalToolbarSwitch(list, "Prikaži ikonu ⌂ Početna", "home", 0, refreshHolder);
-            addOptionalToolbarSwitch(list, "Prikaži ikonu ★ Bookmarks", "bookmarks", -1, refreshHolder);
-            addOptionalToolbarSwitch(list, "Prikaži ikonu 🕒 History", "history", -1, refreshHolder);
-            addOptionalToolbarSwitch(list, "Prikaži ikonu ◐ Force Dark (web)", "darken", -1, refreshHolder);
-            addOptionalToolbarSwitch(list, "Prikaži ikonu ⛶ Full Screen", "fullscreen", -1, refreshHolder);
-            addOptionalToolbarSwitch(list, "Prikaži ikonu ✋ One Hand", "onehand", -1, refreshHolder);
+            addSectionDivider(list, "PRIKAZ / SKRIVANJE IKONA U DONJOJ TRACI");
+            addOptionalToolbarSwitch(list, "‹ Natrag / Naprijed", "back", 0, refreshHolder);
+            addOptionalToolbarSwitch(list, "⌂ Početna (Home)", "home", 0, refreshHolder);
+            addOptionalToolbarSwitch(list, "★ Bookmarks", "bookmarks", -1, refreshHolder);
+            addOptionalToolbarSwitch(list, "🕒 History (Povijest)", "history", -1, refreshHolder);
+            addOptionalToolbarSwitch(list, "Aあ Google Translate", "translate", -1, refreshHolder);
+            addOptionalToolbarSwitch(list, "🛡 AdBlocker prekidač", "adblock", -1, refreshHolder);
+            addOptionalToolbarSwitch(list, "◐ Force Dark (web)", "darken", -1, refreshHolder);
+            addOptionalToolbarSwitch(list, "⛶ Full Screen", "fullscreen", -1, refreshHolder);
+            addOptionalToolbarSwitch(list, "✋ One Hand način", "onehand", -1, refreshHolder);
+            addOptionalToolbarSwitch(list, "❏ Broj tabova", "tabs", -1, refreshHolder);
         };
 
         refreshHolder[0].run();
@@ -4467,11 +4758,9 @@ public class MainActivity extends AppCompatActivity {
 
         int customBlockedCount = hasHost ? getSiteBlockedSelectors(host).length() : 0;
         if (customBlockedCount > 0) {
-            addMenuActionRow(box, "↩ Resetiraj blokirane elemente (" + customBlockedCount + ")", cSecondary(), v -> {
+            addMenuActionRow(box, "🚫 Blokirani elementi (" + customBlockedCount + ") — briši pojedinačno", cSecondary(), v -> {
                 dialog.dismiss();
-                saveSiteBlockedSelectors(host, new JSONArray());
-                tab.webView.evaluateJavascript("if(window.__hudApplySelectors){window.__hudApplySelectors([]);}", null);
-                Toast.makeText(this, "Pravila za " + host + " resetirana", Toast.LENGTH_SHORT).show();
+                showBlockedElementsDialog(tab, host);
             });
         }
 

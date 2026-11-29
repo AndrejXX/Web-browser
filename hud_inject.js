@@ -131,7 +131,11 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 4. TRUE COLOR-PRESERVING AMOLED DARKEN MODE (ZERO WHITE FLASH, ZERO INVERT)
+  // 4. TRUE COLOR-PRESERVING AMOLED DARKEN MODE (v4)
+  //    - Preserves alpha on semi-transparent overlays (fixes Google black screen!)
+  //    - Preserves hue while lifting luminance of dark colored text (fixes navy blue
+  //      headings on plavakamenica.hr & links on google.com!)
+  //    - Only treats real sized photo containers as bg-image shields
   // ---------------------------------------------------------------------------
   const SKIP_TAGS = new Set([
     'SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'HEAD', 'TITLE',
@@ -149,10 +153,49 @@
     const g = parseFloat(m[2]);
     const b = parseFloat(m[3]);
     const a = m[4] !== undefined ? parseFloat(m[4]) : 1;
-    if (isNaN(a) || a < 0.12) return null;
+    if (isNaN(a) || a < 0.08) return null;
     const lum = 0.299 * r + 0.587 * g + 0.114 * b;
     const chroma = Math.max(r, g, b) - Math.min(r, g, b);
     return { r: r, g: g, b: b, a: a, lum: lum, chroma: chroma };
+  }
+
+  function liftDarkColoredText(r, g, b, alpha) {
+    // Convert RGB (0-255) -> HSL, raise lightness so dark colored text
+    // (navy blue, dark green, maroon, dark purple) is crisp on AMOLED black
+    // while keeping its exact original hue!
+    const rn = r / 255, gn = g / 255, bn = b / 255;
+    const max = Math.max(rn, gn, bn);
+    const min = Math.min(rn, gn, bn);
+    let h = 0, s = 0;
+    const l = (max + min) / 2;
+    const d = max - min;
+    if (d > 0) {
+      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
+      else if (max === gn) h = ((bn - rn) / d + 2) / 6;
+      else h = ((rn - gn) / d + 4) / 6;
+    }
+    const targetL = Math.max(0.68, Math.min(0.78, 1 - l * 0.55));
+    const targetS = Math.min(s, 0.78);
+
+    function hue2rgb(p, q, t) {
+      if (t < 0) t += 1;
+      if (t > 1) t -= 1;
+      if (t < 1 / 6) return p + (q - p) * 6 * t;
+      if (t < 1 / 2) return q;
+      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+      return p;
+    }
+
+    const q = targetL < 0.5 ? targetL * (1 + targetS) : targetL + targetS - targetL * targetS;
+    const p = 2 * targetL - q;
+    const nr = Math.round(hue2rgb(p, q, h + 1 / 3) * 255);
+    const ng = Math.round(hue2rgb(p, q, h) * 255);
+    const nb = Math.round(hue2rgb(p, q, h - 1 / 3) * 255);
+    if (alpha !== undefined && alpha < 0.99) {
+      return 'rgba(' + nr + ',' + ng + ',' + nb + ',' + alpha.toFixed(2) + ')';
+    }
+    return 'rgb(' + nr + ',' + ng + ',' + nb + ')';
   }
 
   function isPageAlreadyDark() {
@@ -169,21 +212,21 @@
         const checkEls = [];
         if (document.body) checkEls.push(document.body);
         if (document.documentElement) checkEls.push(document.documentElement);
-        const mainEl = document.querySelector('main, #app, #root, [role="main"], .app, .wrapper');
+        const mainEl = document.querySelector('main, #app, #root, #cnt, #search, [role="main"], .app, .wrapper');
         if (mainEl) checkEls.push(mainEl);
 
         let foundBg = false;
         for (let i = 0; i < checkEls.length; i++) {
           const bg = parseRgba(getComputedStyle(checkEls[i]).backgroundColor);
-          if (bg) {
-            dark = bg.lum < 110;
+          if (bg && bg.a >= 0.75) {
+            dark = bg.lum < 115;
             foundBg = true;
             break;
           }
         }
         if (!foundBg && document.body) {
           const fg = parseRgba(getComputedStyle(document.body).color);
-          if (fg && fg.lum > 195) dark = true;
+          if (fg && fg.lum > 190) dark = true;
         }
       }
     } catch (e) {}
@@ -203,6 +246,19 @@
     }
   }
 
+  function isPhotoBgElement(el, bgImg) {
+    if (!bgImg || bgImg === 'none' || !/url\(/i.test(bgImg)) return false;
+    if (CANVAS_TAGS.has(el.tagName)) return false;
+    try {
+      const r = el.getBoundingClientRect();
+      // Ignore tiny icons/sprites and full-viewport wrapper gradients
+      if (r.width < 56 || r.height < 36) return false;
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
   function darkenNode(el, insideColoredAncestor) {
     if (!el || el.nodeType !== 1) return insideColoredAncestor;
     if (SKIP_TAGS.has(el.tagName) || isHudOwnEl(el)) return insideColoredAncestor;
@@ -217,41 +273,63 @@
     let isColoredBg = insideColoredAncestor;
 
     const bgImg = cs.backgroundImage || '';
-    const hasRealBgImage = bgImg && bgImg !== 'none' && /url\(/i.test(bgImg);
+    const hasPhotoBg = isPhotoBgElement(el, bgImg);
     const bg = parseRgba(cs.backgroundColor);
 
-    if (bg && !hasRealBgImage) {
-      if (bg.chroma >= 36) {
+    if (hasPhotoBg) {
+      // Genuine background photo/banner: keep it and overlay text intact
+      isColoredBg = true;
+      el.setAttribute('data-hud-cbg', '1');
+    } else if (bg) {
+      if (bg.chroma >= 36 && bg.a >= 0.72) {
+        // Intentional brand/accent color button, badge or header bar: preserve 100%!
         isColoredBg = true;
         el.setAttribute('data-hud-cbg', '1');
       } else if (bg.lum > 140) {
+        if (bg.a >= 0.82) {
+          // Solid light neutral background -> AMOLED dark
+          isColoredBg = false;
+          el.removeAttribute('data-hud-cbg');
+          saveOrigProp(el, 'background-color', 'data-hud-obg');
+          let darkBg = '#0c0c0c';
+          if (CANVAS_TAGS.has(el.tagName) && bg.lum >= 225) {
+            darkBg = '#000000';
+          } else if (bg.lum < 232) {
+            darkBg = '#141414';
+          }
+          el.style.setProperty('background-color', darkBg, 'important');
+        } else if (bg.a >= 0.42) {
+          // Semi-transparent light layer -> keep exact alpha so it never blocks underlying content!
+          saveOrigProp(el, 'background-color', 'data-hud-obg');
+          el.style.setProperty('background-color', 'rgba(14,14,14,' + bg.a.toFixed(2) + ')', 'important');
+        }
+        // Very faint white tints (a < 0.42) are left untouched so overlays never black out the screen!
+      } else if (bg.lum < 60 && bg.a >= 0.85) {
+        // Already solid dark background
         isColoredBg = false;
         el.removeAttribute('data-hud-cbg');
-        saveOrigProp(el, 'background-color', 'data-hud-obg');
-        let darkBg = '#0c0c0c';
-        if (CANVAS_TAGS.has(el.tagName) && bg.lum >= 225) {
-          darkBg = '#000000';
-        } else if (bg.lum < 232) {
-          darkBg = '#141414';
-        }
-        el.style.setProperty('background-color', darkBg, 'important');
-      } else if (bg.lum < 60) {
-        isColoredBg = false;
       }
-    } else if (hasRealBgImage) {
-      isColoredBg = true;
-      el.setAttribute('data-hud-cbg', '1');
     }
 
+    // Text color adaptation (ONLY when NOT on a colored/photo background)
     if (!isColoredBg) {
       const fg = parseRgba(cs.color);
-      if (fg && fg.chroma < 38 && fg.lum < 150) {
-        saveOrigProp(el, 'color', 'data-hud-ofg');
-        const lightFg = fg.lum < 75 ? '#c8ccd0' : '#9aa0a6';
-        el.style.setProperty('color', lightFg, 'important');
+      if (fg) {
+        if (fg.chroma < 38 && fg.lum < 155) {
+          // Neutral black / charcoal / dark-gray text -> light gray
+          saveOrigProp(el, 'color', 'data-hud-ofg');
+          const lightFg = fg.lum < 80 ? '#c8ccd0' : '#9aa0a6';
+          el.style.setProperty('color', lightFg, 'important');
+        } else if (fg.chroma >= 38 && fg.lum < 135) {
+          // Dark colored text (navy blue on plavakamenica.hr, dark blue links on google.com,
+          // dark green, maroon): preserve hue, lift lightness for crisp readability on black!
+          saveOrigProp(el, 'color', 'data-hud-ofg');
+          el.style.setProperty('color', liftDarkColoredText(fg.r, fg.g, fg.b, fg.a), 'important');
+        }
       }
     }
 
+    // Borders: soften bright white/light-gray borders & lift near-black navy borders
     if (!isColoredBg) {
       const bTopW = parseFloat(cs.borderTopWidth) || 0;
       const bBotW = parseFloat(cs.borderBottomWidth) || 0;
@@ -259,9 +337,14 @@
       const bRightW = parseFloat(cs.borderRightWidth) || 0;
       if (bTopW > 0 || bBotW > 0 || bLeftW > 0 || bRightW > 0) {
         const bc = parseRgba(cs.borderTopColor) || parseRgba(cs.borderBottomColor) || parseRgba(cs.borderLeftColor);
-        if (bc && bc.chroma < 28 && bc.lum > 180) {
-          saveOrigProp(el, 'border-color', 'data-hud-obd');
-          el.style.setProperty('border-color', '#2c2f34', 'important');
+        if (bc) {
+          if (bc.chroma < 28 && bc.lum > 180) {
+            saveOrigProp(el, 'border-color', 'data-hud-obd');
+            el.style.setProperty('border-color', '#2c2f34', 'important');
+          } else if (bc.chroma >= 28 && bc.lum < 70) {
+            saveOrigProp(el, 'border-color', 'data-hud-obd');
+            el.style.setProperty('border-color', liftDarkColoredText(bc.r, bc.g, bc.b, bc.a), 'important');
+          }
         }
       }
     }
@@ -401,9 +484,11 @@
   };
 
   window.__hudRefreshDark = function() {
-    if (hudDarkDesired && hudDarkApplied && document.body) {
+    if (!hudDarkDesired || isInternal || !document.body) return;
+    if (hudDarkSmart && !hudDarkApplied && isPageAlreadyDark()) return;
+    if (hudDarkApplied) {
       walkAndDarken(document.body, false);
-    } else if (hudDarkDesired && !hudDarkApplied && document.body) {
+    } else {
       window.__hudSetForceDark(true, hudDarkSmart);
     }
   };
@@ -845,7 +930,6 @@
       if (!pickedEl) return;
       const sel = buildCssSelector(pickedEl);
       if (!sel) return;
-      pickedEl.style.setProperty('display', 'none', 'important');
       if (window.HudBridge && typeof window.HudBridge.addBlockedSelector === 'function') {
         try {
           const updated = JSON.parse(window.HudBridge.addBlockedSelector(host, sel));
