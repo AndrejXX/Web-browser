@@ -1,5 +1,10 @@
 (function() {
-  if (window.__hudInjected) return;
+  if (window.__hudInjected) {
+    if (typeof window.__hudRefreshDark === 'function') {
+      window.__hudRefreshDark();
+    }
+    return;
+  }
   window.__hudInjected = true;
 
   const host = (location.hostname || '').replace(/^www\./, '');
@@ -17,7 +22,8 @@
       forceDarkSmart: true,
       backgroundPlay: true,
       targetLang: 'hr',
-      blockedSelectors: []
+      blockedSelectors: [],
+      adFilterCss: []
     };
   }
 
@@ -37,7 +43,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 2. CUSTOM BLOCKED ELEMENTS (Per-Domain Persistent CSS Rules)
+  // 2. CUSTOM BLOCKED ELEMENTS + AD FILTER COSMETIC CSS (PER-DOMAIN)
   // ---------------------------------------------------------------------------
   function applyBlockedSelectors(selectors) {
     let st = document.getElementById('__hud_block_style');
@@ -56,10 +62,33 @@
     st.textContent = rules.join('\n');
   }
 
+  function applyAdFilterCss(selectors) {
+    let st = document.getElementById('__hud_adfilter_css');
+    if (!st) {
+      st = document.createElement('style');
+      st.id = '__hud_adfilter_css';
+      (document.head || document.documentElement).appendChild(st);
+    }
+    if (!Array.isArray(selectors) || selectors.length === 0) {
+      st.textContent = '';
+      return;
+    }
+    const chunks = [];
+    const clean = selectors.filter(s => typeof s === 'string' && s.trim().length > 0 && s.indexOf(String.fromCharCode(123)) === -1);
+    for (let i = 0; i < clean.length; i += 25) {
+      chunks.push(clean.slice(i, i + 25).join(', ') + ' { display: none !important; }');
+    }
+    st.textContent = chunks.join('\n');
+  }
+
   if (!isInternal && cfg.blockedSelectors && cfg.blockedSelectors.length > 0) {
     applyBlockedSelectors(cfg.blockedSelectors);
   }
+  if (!isInternal && cfg.adFilterCss && cfg.adFilterCss.length > 0) {
+    applyAdFilterCss(cfg.adFilterCss);
+  }
   window.__hudApplySelectors = applyBlockedSelectors;
+  window.__hudApplyAdFilterCss = applyAdFilterCss;
 
   // ---------------------------------------------------------------------------
   // 3. AUTO COOKIE-BANNER KILLER
@@ -102,11 +131,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 4. TRUE COLOR-PRESERVING AMOLED DARKEN MODE (ZERO INVERT FILTER!)
-  //    - Darkens ONLY white/light-neutral backgrounds -> #000000 / #0c0c0c / #141414
-  //    - Lightens ONLY black/dark-neutral text -> #ededed / #a8a8ad
-  //    - Preserves ALL original colors on buttons, badges, headers, links,
-  //      images, videos, SVGs & brand elements!
+  // 4. TRUE COLOR-PRESERVING AMOLED DARKEN MODE (ZERO WHITE FLASH, ZERO INVERT)
   // ---------------------------------------------------------------------------
   const SKIP_TAGS = new Set([
     'SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'HEAD', 'TITLE',
@@ -131,28 +156,39 @@
   }
 
   function isPageAlreadyDark() {
+    const pre = document.getElementById('__hud_pre_dark');
+    if (pre) pre.disabled = true;
+    let dark = false;
     try {
       const metaCs = document.querySelector('meta[name="color-scheme"]');
       if (metaCs) {
         const content = (metaCs.getAttribute('content') || '').toLowerCase().trim();
-        if (content === 'dark' || content === 'only dark') return true;
+        if (content === 'dark' || content === 'only dark') dark = true;
       }
-      const checkEls = [];
-      if (document.body) checkEls.push(document.body);
-      if (document.documentElement) checkEls.push(document.documentElement);
-      const mainEl = document.querySelector('main, #app, #root, [role="main"], .app, .wrapper');
-      if (mainEl) checkEls.push(mainEl);
+      if (!dark) {
+        const checkEls = [];
+        if (document.body) checkEls.push(document.body);
+        if (document.documentElement) checkEls.push(document.documentElement);
+        const mainEl = document.querySelector('main, #app, #root, [role="main"], .app, .wrapper');
+        if (mainEl) checkEls.push(mainEl);
 
-      for (let i = 0; i < checkEls.length; i++) {
-        const bg = parseRgba(getComputedStyle(checkEls[i]).backgroundColor);
-        if (bg) return bg.lum < 110;
-      }
-      if (document.body) {
-        const fg = parseRgba(getComputedStyle(document.body).color);
-        if (fg && fg.lum > 195) return true;
+        let foundBg = false;
+        for (let i = 0; i < checkEls.length; i++) {
+          const bg = parseRgba(getComputedStyle(checkEls[i]).backgroundColor);
+          if (bg) {
+            dark = bg.lum < 110;
+            foundBg = true;
+            break;
+          }
+        }
+        if (!foundBg && document.body) {
+          const fg = parseRgba(getComputedStyle(document.body).color);
+          if (fg && fg.lum > 195) dark = true;
+        }
       }
     } catch (e) {}
-    return false;
+    if (pre) pre.disabled = false;
+    return dark;
   }
 
   function isHudOwnEl(el) {
@@ -180,19 +216,15 @@
 
     let isColoredBg = insideColoredAncestor;
 
-    // 1. Background processing
     const bgImg = cs.backgroundImage || '';
     const hasRealBgImage = bgImg && bgImg !== 'none' && /url\(/i.test(bgImg);
     const bg = parseRgba(cs.backgroundColor);
 
     if (bg && !hasRealBgImage) {
       if (bg.chroma >= 36) {
-        // Intentional brand/accent color (red, blue, green, yellow, orange, etc.)
-        // Keep its background AND inner text colors 100% original!
         isColoredBg = true;
         el.setAttribute('data-hud-cbg', '1');
       } else if (bg.lum > 140) {
-        // Light neutral background (white, off-white, light gray) -> AMOLED dark!
         isColoredBg = false;
         el.removeAttribute('data-hud-cbg');
         saveOrigProp(el, 'background-color', 'data-hud-obg');
@@ -204,28 +236,22 @@
         }
         el.style.setProperty('background-color', darkBg, 'important');
       } else if (bg.lum < 60) {
-        // Already dark neutral background -> keep original
         isColoredBg = false;
       }
     } else if (hasRealBgImage) {
-      // Background photo / banner -> keep everything inside original!
       isColoredBg = true;
       el.setAttribute('data-hud-cbg', '1');
     }
 
-    // 2. Text color processing (ONLY when NOT on a colored/photo background)
     if (!isColoredBg) {
       const fg = parseRgba(cs.color);
       if (fg && fg.chroma < 38 && fg.lum < 150) {
-        // Neutral black / charcoal / dark-gray text -> crisp readable white / light gray
         saveOrigProp(el, 'color', 'data-hud-ofg');
-        const lightFg = fg.lum < 75 ? '#ededed' : '#a8a8ad';
+        const lightFg = fg.lum < 75 ? '#c8ccd0' : '#9aa0a6';
         el.style.setProperty('color', lightFg, 'important');
       }
-      // All colored text (chroma >= 38) remains 100% original!
     }
 
-    // 3. Bright white/light-gray hairline borders -> subtle dark-gray border
     if (!isColoredBg) {
       const bTopW = parseFloat(cs.borderTopWidth) || 0;
       const bBotW = parseFloat(cs.borderBottomWidth) || 0;
@@ -235,7 +261,7 @@
         const bc = parseRgba(cs.borderTopColor) || parseRgba(cs.borderBottomColor) || parseRgba(cs.borderLeftColor);
         if (bc && bc.chroma < 28 && bc.lum > 180) {
           saveOrigProp(el, 'border-color', 'data-hud-obd');
-          el.style.setProperty('border-color', '#262626', 'important');
+          el.style.setProperty('border-color', '#2c2f34', 'important');
         }
       }
     }
@@ -277,8 +303,8 @@
 
   const BASE_AMOLED_CSS =
     'html, body { background-color: #000000 !important; color-scheme: dark !important; }' +
-    'input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]), textarea, select { background-color: #121212 !important; color: #f0f0f0 !important; border-color: #333333 !important; }' +
-    '::placeholder { color: #8e8e93 !important; }';
+    'input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]), textarea, select { background-color: #141414 !important; color: #c8ccd0 !important; border-color: #34373c !important; }' +
+    '::placeholder { color: #787d85 !important; }';
 
   let hudDarkDesired = false;
   let hudDarkSmart = true;
@@ -338,6 +364,8 @@
     stopDarkObserver();
 
     if (!hudDarkDesired || isInternal) {
+      const preOff = document.getElementById('__hud_pre_dark');
+      if (preOff) preOff.remove();
       if (hudDarkApplied) {
         restoreAllDarkenedNodes();
         hudDarkApplied = false;
@@ -351,6 +379,8 @@
     }
 
     if (hudDarkSmart && isPageAlreadyDark()) {
+      const preNative = document.getElementById('__hud_pre_dark');
+      if (preNative) preNative.remove();
       return 'skipped_native_dark';
     }
 
@@ -358,6 +388,9 @@
     st.id = '__hud_force_dark';
     st.textContent = BASE_AMOLED_CSS;
     (document.head || document.documentElement).appendChild(st);
+
+    const preDone = document.getElementById('__hud_pre_dark');
+    if (preDone) preDone.remove();
 
     hudDarkApplied = true;
     if (document.body) {
@@ -367,17 +400,222 @@
     return 'darkened';
   };
 
+  window.__hudRefreshDark = function() {
+    if (hudDarkDesired && hudDarkApplied && document.body) {
+      walkAndDarken(document.body, false);
+    } else if (hudDarkDesired && !hudDarkApplied && document.body) {
+      window.__hudSetForceDark(true, hudDarkSmart);
+    }
+  };
+
   if (cfg.forceDark && !isInternal) {
     window.__hudSetForceDark(true, cfg.forceDarkSmart !== false);
-    setTimeout(function() {
-      if (hudDarkDesired && hudDarkApplied && document.body) {
-        walkAndDarken(document.body, false);
-      }
-    }, 900);
+    setTimeout(window.__hudRefreshDark, 600);
+    setTimeout(window.__hudRefreshDark, 1500);
+  } else {
+    const preCleanup = document.getElementById('__hud_pre_dark');
+    if (preCleanup) preCleanup.remove();
   }
 
   // ---------------------------------------------------------------------------
-  // 5. BUILT-IN PASSWORD MANAGER (AUTO-DETECT SAVE + ONE-TAP AUTOFILL)
+  // 5. BLOB & DATA URL DOWNLOAD SUPPORT
+  // ---------------------------------------------------------------------------
+  window.__hudFetchBlobDownload = function(blobUrl, filenameHint) {
+    try {
+      fetch(blobUrl)
+        .then(function(resp) { return resp.blob(); })
+        .then(function(blob) {
+          const reader = new FileReader();
+          reader.onloadend = function() {
+            if (typeof reader.result === 'string' && window.HudBridge && typeof window.HudBridge.saveBase64Download === 'function') {
+              window.HudBridge.saveBase64Download(reader.result, filenameHint || 'download');
+            }
+          };
+          reader.readAsDataURL(blob);
+        })
+        .catch(function() {
+          if (window.HudBridge && typeof window.HudBridge.showToast === 'function') {
+            window.HudBridge.showToast('Neuspješno preuzimanje blob datoteke');
+          }
+        });
+    } catch (e) {}
+  };
+
+  if (!isInternal) {
+    document.addEventListener('click', function(e) {
+      const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+      if (!a) return;
+      const href = a.getAttribute('href') || '';
+      if (href.startsWith('blob:')) {
+        e.preventDefault();
+        window.__hudFetchBlobDownload(href, a.getAttribute('download') || 'download');
+      } else if (href.startsWith('data:') && a.hasAttribute('download')) {
+        e.preventDefault();
+        if (window.HudBridge && typeof window.HudBridge.saveBase64Download === 'function') {
+          window.HudBridge.saveBase64Download(href, a.getAttribute('download') || 'download');
+        }
+      }
+    }, true);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6. CSS SELECTOR BUILDER + LONG-PRESS ELEMENT INSPECTOR + ALL IMAGES
+  // ---------------------------------------------------------------------------
+  function buildCssSelector(el) {
+    if (!el || el === document.body || el === document.documentElement) return '';
+    if (el.id && /^[a-zA-Z][\w-]{1,50}$/.test(el.id)) {
+      return '#' + CSS.escape(el.id);
+    }
+    const parts = [];
+    let cur = el;
+    let depth = 0;
+    while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement && depth < 4) {
+      let part = cur.tagName.toLowerCase();
+      if (cur.id && /^[a-zA-Z][\w-]{1,50}$/.test(cur.id)) {
+        parts.unshift('#' + CSS.escape(cur.id));
+        break;
+      }
+      if (cur.classList && cur.classList.length > 0) {
+        const cls = Array.from(cur.classList)
+          .filter(c => c.length > 1 && c.length < 36 && !/^(active|open|show|visible|selected)$/i.test(c))
+          .slice(0, 2);
+        if (cls.length > 0) {
+          part += '.' + cls.map(c => CSS.escape(c)).join('.');
+        }
+      }
+      if (cur.parentElement) {
+        const sameTag = Array.from(cur.parentElement.children).filter(ch => ch.tagName === cur.tagName);
+        if (sameTag.length > 1) {
+          const idx = sameTag.indexOf(cur) + 1;
+          part += ':nth-of-type(' + idx + ')';
+        }
+      }
+      parts.unshift(part);
+      cur = cur.parentElement;
+      depth++;
+    }
+    return parts.join(' > ');
+  }
+
+  function findEnclosingArea(baseEl) {
+    if (!baseEl) return null;
+    const vh = window.innerHeight || 800;
+    let cur = baseEl.parentElement;
+    let best = baseEl;
+    let steps = 0;
+    while (cur && cur !== document.body && cur !== document.documentElement && steps < 5) {
+      const r = cur.getBoundingClientRect();
+      if (r.height > vh * 0.72) break;
+      const tag = cur.tagName;
+      if (tag === 'ARTICLE' || tag === 'LI' || tag === 'SECTION' || tag === 'FIGURE' || steps === 1) {
+        best = cur;
+        if (tag === 'ARTICLE' || tag === 'LI') break;
+      }
+      cur = cur.parentElement;
+      steps++;
+    }
+    return best;
+  }
+
+  function extractBgImgUrl(el) {
+    try {
+      const bg = getComputedStyle(el).backgroundImage || '';
+      const m = bg.match(/url\(\s*["']?(https?:\/\/[^"')]+)["']?\s*\)/i);
+      return m ? m[1] : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  window.__hudInspectPoint = function(cssX, cssY) {
+    try {
+      const el = document.elementFromPoint(cssX, cssY);
+      if (!el || isHudOwnEl(el)) return JSON.stringify({});
+
+      const linkEl = el.closest ? el.closest('a[href]') : null;
+      let imgEl = el.tagName === 'IMG' ? el : (el.closest ? el.closest('img') : null);
+      if (!imgEl && el.querySelector) {
+        const innerImg = el.querySelector('img');
+        if (innerImg) {
+          const ir = innerImg.getBoundingClientRect();
+          if (cssX >= ir.left - 8 && cssX <= ir.right + 8 && cssY >= ir.top - 8 && cssY <= ir.bottom + 8) {
+            imgEl = innerImg;
+          }
+        }
+      }
+
+      let linkUrl = '';
+      let linkText = '';
+      let linkSelector = '';
+      if (linkEl) {
+        linkUrl = linkEl.href || '';
+        linkText = (linkEl.innerText || linkEl.getAttribute('title') || linkEl.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ');
+        linkSelector = buildCssSelector(linkEl);
+      }
+
+      let imageUrl = '';
+      let imageAlt = '';
+      let imageSelector = '';
+      if (imgEl) {
+        imageUrl = imgEl.currentSrc || imgEl.src || '';
+        imageAlt = (imgEl.alt || imgEl.title || '').trim();
+        imageSelector = buildCssSelector(imgEl);
+      } else {
+        let cur = el;
+        for (let k = 0; k < 3 && cur && cur !== document.body; k++) {
+          const bgUrl = extractBgImgUrl(cur);
+          if (bgUrl) {
+            imageUrl = bgUrl;
+            imageSelector = buildCssSelector(cur);
+            break;
+          }
+          cur = cur.parentElement;
+        }
+      }
+
+      const anchorForArea = linkEl || imgEl || el;
+      const areaEl = findEnclosingArea(anchorForArea);
+      const areaSelector = areaEl ? buildCssSelector(areaEl) : buildCssSelector(el);
+
+      return JSON.stringify({
+        linkUrl: linkUrl,
+        linkText: linkText,
+        linkSelector: linkSelector,
+        imageUrl: imageUrl,
+        imageAlt: imageAlt,
+        imageSelector: imageSelector,
+        areaSelector: areaSelector
+      });
+    } catch (e) {
+      return JSON.stringify({});
+    }
+  };
+
+  window.__hudGetAllImages = function() {
+    try {
+      const seen = new Set();
+      const out = [];
+      const imgs = document.querySelectorAll('img');
+      for (let i = 0; i < imgs.length && out.length < 40; i++) {
+        const im = imgs[i];
+        const src = im.currentSrc || im.src || '';
+        if (!src || !/^https?:\/\//i.test(src) || seen.has(src)) continue;
+        const nw = im.naturalWidth || 0;
+        const nh = im.naturalHeight || 0;
+        const r = im.getBoundingClientRect();
+        if ((nw >= 120 && nh >= 120) || (r.width >= 100 && r.height >= 100)) {
+          seen.add(src);
+          out.push(src);
+        }
+      }
+      return JSON.stringify(out);
+    } catch (e) {
+      return '[]';
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // 7. BUILT-IN PASSWORD MANAGER (AUTO-DETECT SAVE + ONE-TAP AUTOFILL)
   // ---------------------------------------------------------------------------
   function setNativeInputValue(input, val) {
     if (!input) return;
@@ -480,8 +718,8 @@
       autofillBtn.textContent = label;
       autofillBtn.style.cssText =
         'position:fixed;left:14px;bottom:14px;z-index:2147483647;' +
-        'height:36px;padding:0 14px;border-radius:999px;border:1px solid #ffffff;' +
-        'background:#000000;color:#ffffff;font-family:-apple-system,Roboto,sans-serif;' +
+        'height:36px;padding:0 14px;border-radius:999px;border:1px solid #c8ccd0;' +
+        'background:#0a0a0a;color:#c8ccd0;font-family:-apple-system,Roboto,sans-serif;' +
         'font-size:12px;font-weight:800;box-shadow:0 8px 24px rgba(0,0,0,0.85);';
       autofillBtn.onclick = function(ev) {
         ev.preventDefault();
@@ -513,48 +751,12 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 6. INTERACTIVE SELECTIVE ELEMENT BLOCKER (AMOLED WIREFRAME UI)
+  // 8. INTERACTIVE SELECTIVE ELEMENT BLOCKER (AMOLED LIGHT GRAY UI)
   // ---------------------------------------------------------------------------
   let pickerActive = false;
   let pickedEl = null;
   let pickerBox = null;
   let pickerBar = null;
-
-  function buildCssSelector(el) {
-    if (!el || el === document.body || el === document.documentElement) return '';
-    if (el.id && /^[a-zA-Z][\w-]{1,50}$/.test(el.id)) {
-      return '#' + CSS.escape(el.id);
-    }
-    const parts = [];
-    let cur = el;
-    let depth = 0;
-    while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement && depth < 4) {
-      let part = cur.tagName.toLowerCase();
-      if (cur.id && /^[a-zA-Z][\w-]{1,50}$/.test(cur.id)) {
-        parts.unshift('#' + CSS.escape(cur.id));
-        break;
-      }
-      if (cur.classList && cur.classList.length > 0) {
-        const cls = Array.from(cur.classList)
-          .filter(c => c.length > 1 && c.length < 36 && !/^(active|open|show|visible|selected)$/i.test(c))
-          .slice(0, 2);
-        if (cls.length > 0) {
-          part += '.' + cls.map(c => CSS.escape(c)).join('.');
-        }
-      }
-      if (cur.parentElement) {
-        const sameTag = Array.from(cur.parentElement.children).filter(ch => ch.tagName === cur.tagName);
-        if (sameTag.length > 1) {
-          const idx = sameTag.indexOf(cur) + 1;
-          part += ':nth-of-type(' + idx + ')';
-        }
-      }
-      parts.unshift(part);
-      cur = cur.parentElement;
-      depth++;
-    }
-    return parts.join(' > ');
-  }
 
   function updatePickerHighlight() {
     if (!pickerBox) return;
@@ -606,26 +808,26 @@
     pickerBox.id = '__hud_picker_box';
     pickerBox.style.cssText =
       'position:fixed;z-index:2147483646;pointer-events:none;display:none;' +
-      'border:2px solid #ffffff;background:rgba(255,255,255,0.18);border-radius:4px;box-sizing:border-box;';
+      'border:2px solid #c8ccd0;background:rgba(200,204,208,0.18);border-radius:4px;box-sizing:border-box;';
     document.documentElement.appendChild(pickerBox);
 
     pickerBar = document.createElement('div');
     pickerBar.id = '__hud_picker_bar';
     pickerBar.style.cssText =
       'position:fixed;top:8px;left:8px;right:8px;z-index:2147483647;' +
-      'background:#000000;border:1px solid #ffffff;border-radius:14px;padding:10px;' +
-      'font-family:-apple-system,Roboto,sans-serif;color:#fff;box-shadow:0 10px 30px rgba(0,0,0,0.9);';
+      'background:#0a0a0a;border:1px solid #4a4e56;border-radius:14px;padding:10px;' +
+      'font-family:-apple-system,Roboto,sans-serif;color:#c8ccd0;box-shadow:0 10px 30px rgba(0,0,0,0.9);';
 
     pickerBar.innerHTML =
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">' +
-        '<span style="font-size:12px;font-weight:900;color:#ffffff;letter-spacing:0.08em;">ELEMENT BLOCKER</span>' +
-        '<span id="__hud_picker_info" style="font-size:10px;color:#8e8e93;font-family:monospace;">Dodirni element za sakrivanje</span>' +
+        '<span style="font-size:12px;font-weight:900;color:#c8ccd0;letter-spacing:0.08em;">ELEMENT BLOCKER</span>' +
+        '<span id="__hud_picker_info" style="font-size:10px;color:#787d85;font-family:monospace;">Dodirni element za sakrivanje</span>' +
       '</div>' +
       '<div style="display:grid;grid-template-columns:1fr 1.2fr 1fr 1fr;gap:6px;">' +
-        '<button id="__hp_parent" style="height:32px;border-radius:999px;border:1px solid #525252;background:#121212;color:#ffffff;font-size:11px;font-weight:800;">Šire ↑</button>' +
-        '<button id="__hp_block" style="height:32px;border-radius:999px;border:none;background:#ef4444;color:#fff;font-size:11px;font-weight:900;">Blokiraj</button>' +
-        '<button id="__hp_undo" style="height:32px;border-radius:999px;border:1px solid #525252;background:#121212;color:#d4d4d8;font-size:11px;font-weight:800;">Undo</button>' +
-        '<button id="__hp_done" style="height:32px;border-radius:999px;border:none;background:#ffffff;color:#000000;font-size:11px;font-weight:900;">Gotovo</button>' +
+        '<button id="__hp_parent" style="height:32px;border-radius:999px;border:1px solid #4a4e56;background:#161618;color:#c8ccd0;font-size:11px;font-weight:800;">Šire ↑</button>' +
+        '<button id="__hp_block" style="height:32px;border-radius:999px;border:none;background:#e05252;color:#ffffff;font-size:11px;font-weight:900;">Blokiraj</button>' +
+        '<button id="__hp_undo" style="height:32px;border-radius:999px;border:1px solid #4a4e56;background:#161618;color:#a3a8b0;font-size:11px;font-weight:800;">Undo</button>' +
+        '<button id="__hp_done" style="height:32px;border-radius:999px;border:none;background:#c8ccd0;color:#000000;font-size:11px;font-weight:900;">Gotovo</button>' +
       '</div>';
 
     document.documentElement.appendChild(pickerBar);
@@ -673,7 +875,7 @@
   };
 
   // ---------------------------------------------------------------------------
-  // 7. POP-UP SELECTION TRANSLATOR (AMOLED WIREFRAME UI)
+  // 9. POP-UP SELECTION TRANSLATOR (AMOLED LIGHT GRAY UI)
   // ---------------------------------------------------------------------------
   let transBtn = null;
   let transCard = null;
@@ -693,19 +895,19 @@
       transCard.id = '__hud_trans_card';
       transCard.style.cssText =
         'position:fixed;left:12px;right:12px;bottom:14px;z-index:2147483647;' +
-        'background:#000000;border:1px solid #ffffff;border-radius:16px;padding:12px 14px;' +
-        'color:#fff;font-family:-apple-system,Roboto,sans-serif;box-shadow:0 12px 32px rgba(0,0,0,0.9);';
+        'background:#0a0a0a;border:1px solid #4a4e56;border-radius:16px;padding:12px 14px;' +
+        'color:#c8ccd0;font-family:-apple-system,Roboto,sans-serif;box-shadow:0 12px 32px rgba(0,0,0,0.9);';
       document.documentElement.appendChild(transCard);
     }
     transCard.innerHTML =
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
-        '<span style="font-size:11px;font-weight:900;color:#ffffff;letter-spacing:0.08em;">GOOGLE PRIJEVOD</span>' +
+        '<span style="font-size:11px;font-weight:900;color:#c8ccd0;letter-spacing:0.08em;">GOOGLE PRIJEVOD</span>' +
         '<div style="display:flex;gap:8px;">' +
-          '<button id="__ht_copy" style="border:1px solid #525252;background:#121212;color:#ffffff;border-radius:999px;padding:3px 10px;font-size:11px;font-weight:800;">Kopiraj</button>' +
-          '<button id="__ht_close" style="border:1px solid #525252;background:#121212;color:#fff;border-radius:999px;width:24px;height:24px;font-size:13px;font-weight:900;">×</button>' +
+          '<button id="__ht_copy" style="border:1px solid #4a4e56;background:#161618;color:#c8ccd0;border-radius:999px;padding:3px 10px;font-size:11px;font-weight:800;">Kopiraj</button>' +
+          '<button id="__ht_close" style="border:1px solid #4a4e56;background:#161618;color:#c8ccd0;border-radius:999px;width:24px;height:24px;font-size:13px;font-weight:900;">×</button>' +
         '</div>' +
       '</div>' +
-      '<div id="__ht_body" style="font-size:14px;line-height:1.45;color:#e5e5e5;max-height:38vh;overflow-y:auto;"></div>';
+      '<div id="__ht_body" style="font-size:14px;line-height:1.45;color:#c8ccd0;max-height:38vh;overflow-y:auto;"></div>';
     document.getElementById('__ht_body').textContent = resultText || 'Prijevod nije dostupan.';
     document.getElementById('__ht_close').onclick = removeTransUi;
     document.getElementById('__ht_copy').onclick = function() {
@@ -733,8 +935,8 @@
           transBtn.textContent = '🌐 Prevedi označeno';
           transBtn.style.cssText =
             'position:fixed;right:14px;bottom:14px;z-index:2147483647;' +
-            'height:36px;padding:0 14px;border-radius:999px;border:1px solid #ffffff;' +
-            'background:#000000;color:#ffffff;font-family:-apple-system,Roboto,sans-serif;' +
+            'height:36px;padding:0 14px;border-radius:999px;border:1px solid #4a4e56;' +
+            'background:#0a0a0a;color:#c8ccd0;font-family:-apple-system,Roboto,sans-serif;' +
             'font-size:12px;font-weight:800;box-shadow:0 8px 24px rgba(0,0,0,0.85);';
           document.documentElement.appendChild(transBtn);
         }
@@ -754,7 +956,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 8. READER MODE (AMOLED BLACK & CRISP WHITE)
+  // 10. READER MODE (AMOLED BLACK & LIGHT GRAY)
   // ---------------------------------------------------------------------------
   let readerFontSize = 18;
   window.__hudToggleReader = function() {
@@ -788,20 +990,20 @@
     const overlay = document.createElement('div');
     overlay.id = '__hud_reader_overlay';
     overlay.style.cssText =
-      'position:fixed;inset:0;z-index:2147483645;background:#000000;color:#e5e5e5;' +
+      'position:fixed;inset:0;z-index:2147483645;background:#000000;color:#c8ccd0;' +
       'overflow-y:auto;padding:16px 18px 80px;font-family:Georgia,serif;';
 
     const bar = document.createElement('div');
     bar.style.cssText =
       'position:sticky;top:0;display:flex;justify-content:space-between;align-items:center;' +
-      'background:rgba(0,0,0,0.96);border:1px solid rgba(255,255,255,0.4);border-radius:999px;' +
+      'background:rgba(10,10,10,0.96);border:1px solid #4a4e56;border-radius:999px;' +
       'padding:6px 10px;margin-bottom:18px;font-family:-apple-system,Roboto,sans-serif;';
     bar.innerHTML =
-      '<span style="font-size:11px;font-weight:900;color:#ffffff;letter-spacing:0.08em;padding-left:6px;">READER MODE</span>' +
+      '<span style="font-size:11px;font-weight:900;color:#c8ccd0;letter-spacing:0.08em;padding-left:6px;">READER MODE</span>' +
       '<div style="display:flex;gap:6px;">' +
-        '<button id="__hr_dec" style="border:1px solid #525252;background:#121212;color:#fff;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:800;">A-</button>' +
-        '<button id="__hr_inc" style="border:1px solid #525252;background:#121212;color:#fff;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:800;">A+</button>' +
-        '<button id="__hr_exit" style="border:none;background:#ffffff;color:#000000;border-radius:999px;padding:4px 12px;font-size:12px;font-weight:900;">Zatvori</button>' +
+        '<button id="__hr_dec" style="border:1px solid #4a4e56;background:#161618;color:#c8ccd0;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:800;">A-</button>' +
+        '<button id="__hr_inc" style="border:1px solid #4a4e56;background:#161618;color:#c8ccd0;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:800;">A+</button>' +
+        '<button id="__hr_exit" style="border:none;background:#c8ccd0;color:#000000;border-radius:999px;padding:4px 12px;font-size:12px;font-weight:900;">Zatvori</button>' +
       '</div>';
 
     const content = document.createElement('div');
@@ -810,7 +1012,7 @@
 
     const h1 = document.createElement('h1');
     h1.textContent = title;
-    h1.style.cssText = 'font-family:-apple-system,Roboto,sans-serif;font-size:1.45em;line-height:1.25;color:#fff;margin-bottom:16px;';
+    h1.style.cssText = 'font-family:-apple-system,Roboto,sans-serif;font-size:1.45em;line-height:1.25;color:#d6d9dd;margin-bottom:16px;';
     content.appendChild(h1);
 
     if (blocks.length === 0) {
@@ -823,14 +1025,14 @@
         node.textContent = (b.tag === 'li' ? '• ' : '') + b.text;
         node.style.marginBottom = '14px';
         if (b.tag === 'h2' || b.tag === 'h3') {
-          node.style.color = '#ffffff';
+          node.style.color = '#d6d9dd';
           node.style.fontFamily = '-apple-system,Roboto,sans-serif';
           node.style.marginTop = '20px';
         }
         if (b.tag === 'blockquote') {
-          node.style.borderLeft = '2px solid #8e8e93';
+          node.style.borderLeft = '2px solid #787d85';
           node.style.paddingLeft = '12px';
-          node.style.color = '#a1a1aa';
+          node.style.color = '#9aa0a6';
         }
         content.appendChild(node);
       });
