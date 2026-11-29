@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="hr" data-ui-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>HUD Browser</title>
+  <style>
+    :root,
+    [data-ui-theme="dark"] {
+      --bg: #05070b;
+      --bg-glow: rgba(52, 211, 153, 0.12);
+      --grid: rgba(255, 255, 255, 0.025);
+      --surface: #0b1117;
+      --surface-alt: #121c24;
+      --border: rgba(52, 211, 153, 0.24);
+      --border-strong: rgba(52, 211, 153, 0.5);
+      --primary: #34d399;
+      --on-primary: #04130d;
+      --secondary: #38bdf8;
+      --text: #ffffff;
+      --text-soft: #cbd5e1;
+      --muted: #8a99ad;
+      --shadow: rgba(0, 0, 0, 0.45);
+    }
+
+    [data-ui-theme="light"] {
+      --bg: #f1f5f9;
+      --bg-glow: rgba(16, 185, 129, 0.09);
+      --grid: rgba(15, 23, 42, 0.035);
+      --surface: #ffffff;
+      --surface-alt: #e2e8f0;
+      --border: rgba(15, 23, 42, 0.12);
+      --border-strong: rgba(5, 150, 105, 0.45);
+      --primary: #059669;
+      --on-primary: #ffffff;
+      --secondary: #0284c7;
+      --text: #0f172a;
+      --text-soft: #334155;
+      --muted: #64748b;
+      --shadow: rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+
+    body {
+      min-height: 100vh;
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(circle at 50% 15%, var(--bg-glow) 0%, transparent 55%),
+        linear-gradient(to right, var(--grid) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid) 1px, transparent 1px);
+      background-size: 100% 100%, 24px 24px, 24px 24px;
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 24px 16px 32px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      transition: background-color 0.2s ease, color 0.2s ease;
+    }
+
+    .wrap {
+      width: 100%;
+      max-width: 520px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .brand-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      display: grid;
+      place-items: center;
+      color: var(--primary);
+      font-weight: 900;
+      font-size: 18px;
+      box-shadow: 0 4px 16px var(--shadow);
+    }
+
+    .brand-title {
+      font-size: 20px;
+      font-weight: 900;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-sub {
+      font-size: 11px;
+      color: var(--muted);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .shield-badge {
+      font-size: 11px;
+      font-weight: 800;
+      color: var(--primary);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 5px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+
+    .shield-badge.off {
+      color: #ef4444;
+      border-color: rgba(239, 68, 68, 0.45);
+    }
+
+    .search-box {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 999px;
+      padding: 6px 8px 6px 16px;
+      box-shadow: 0 8px 24px var(--shadow);
+    }
+
+    .search-box input {
+      flex: 1;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: var(--text);
+      font-size: 15px;
+      font-weight: 600;
+    }
+
+    .search-box input::placeholder { color: var(--muted); }
+
+    .search-btn {
+      height: 36px;
+      padding: 0 16px;
+      border: none;
+      border-radius: 999px;
+      background: var(--primary);
+      color: var(--on-primary);
+      font-size: 13px;
+      font-weight: 900;
+      cursor: pointer;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+
+    .section-title {
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .add-btn {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--primary);
+      font-size: 11px;
+      font-weight: 800;
+      padding: 4px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+
+    .tile {
+      position: relative;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 12px 6px 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+      transition: transform 0.12s ease, border-color 0.15s ease;
+    }
+
+    .tile:active { transform: scale(0.95); border-color: var(--primary); }
+
+    .tile-avatar {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      background: var(--surface-alt);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      display: grid;
+      place-items: center;
+      font-size: 17px;
+      font-weight: 900;
+      color: var(--primary);
+    }
+
+    .tile-name {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-soft);
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      text-align: center;
+    }
+
+    .tile-del {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      border: none;
+      background: rgba(239, 68, 68, 0.9);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 900;
+      display: none;
+      place-items: center;
+    }
+
+    .tile-move-row {
+      display: none;
+      width: 100%;
+      justify-content: center;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .tile-mv {
+      width: 24px;
+      height: 20px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-size: 10px;
+      font-weight: 900;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+    }
+
+    body.edit-mode .tile-del { display: grid; }
+    body.edit-mode .tile-move-row { display: flex; }
+
+    .tips-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    .tips-card b { color: var(--text); }
+
+    .modal-bg {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 50;
+    }
+
+    .modal-bg.open { display: flex; }
+
+    .modal {
+      width: 100%;
+      max-width: 360px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 18px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .modal h3 { font-size: 15px; font-weight: 800; color: var(--primary); }
+
+    .modal input {
+      width: 100%;
+      height: 38px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      padding: 0 12px;
+      font-size: 14px;
+      outline: none;
+    }
+
+    .modal-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 4px;
+    }
+
+    .m-btn {
+      height: 36px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    .m-cancel { background: var(--surface-alt); border: 1px solid var(--border); color: var(--text-soft); }
+    .m-save { background: var(--primary); border: none; color: var(--on-primary); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="brand">
+      <div class="brand-left">
+        <div class="brand-icon">H</div>
+        <div>
+          <div class="brand-title">HUD Browser</div>
+          <div class="brand-sub">Chromium Tactical v2</div>
+        </div>
+      </div>
+      <button type="button" class="shield-badge" id="shieldBadge" onclick="toggleAdblockFromHome()">AdBlock ON</button>
+    </div>
+
+    <form class="search-box" onsubmit="goSearch(event)">
+      <input type="text" id="qInput" placeholder="Pretraži Google ili upiši URL..." autocomplete="off" />
+      <button type="submit" class="search-btn">Idi</button>
+    </form>
+
+    <div>
+      <div class="section-head">
+        <span class="section-title">Speed Dial</span>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="add-btn" onclick="toggleEditMode()" id="editBtn">Uredi / Razmjesti</button>
+          <button type="button" class="add-btn" onclick="openAddModal()">+ Dodaj</button>
+        </div>
+      </div>
+      <div class="grid" id="dialGrid"></div>
+    </div>
+
+    <div class="tips-card">
+      <div><b>Geste i brze funkcije:</b></div>
+      <div>• Povuci prstom od <b>lijevog/desnog ruba</b> ekrana za <b>Natrag / Naprijed</b>.</div>
+      <div>• Povuci <b>lijevo / desno</b> po donjoj traci za brzi switch tabova, a <b>gore</b> za popis tabova.</div>
+      <div>• U izborniku (<b>⋮</b>): <b>Backup Export/Import</b>, <b>Password Manager</b>, <b>User-Agent (Chrome/Googlebot/Desktop)</b>, <b>Razmještaj ikona</b> i <b>Dark/Light</b>.</div>
+    </div>
+  </div>
+
+  <div class="modal-bg" id="addModal">
+    <div class="modal">
+      <h3>Dodaj u Speed Dial</h3>
+      <input type="text" id="siteTitle" placeholder="Naziv (npr. Njuškalo)" />
+      <input type="text" id="siteUrl" placeholder="URL (npr. njuskalo.hr)" />
+      <div class="modal-actions">
+        <button type="button" class="m-btn m-cancel" onclick="closeAddModal()">Odustani</button>
+        <button type="button" class="m-btn m-save" onclick="saveShortcut()">Spremi</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const DEFAULT_DIALS = [
+      { title: 'Google', url: 'https://www.google.com' },
+      { title: 'YouTube', url: 'https://m.youtube.com' },
+      { title: 'Translate', url: 'https://translate.google.com' },
+      { title: 'Index', url: 'https://www.index.hr' },
+      { title: 'Jutarnji', url: 'https://www.jutarnji.hr' },
+      { title: 'Njuškalo', url: 'https://www.njuskalo.hr' },
+      { title: 'GitHub', url: 'https://github.com' },
+      { title: 'Wikipedia', url: 'https://hr.wikipedia.org' }
+    ];
+
+    window.__hudSetUiTheme = function(isDark) {
+      document.documentElement.setAttribute('data-ui-theme', isDark ? 'dark' : 'light');
+    };
+
+    window.__hudSetAdblockBadge = function(enabled) {
+      const b = document.getElementById('shieldBadge');
+      if (!b) return;
+      b.textContent = enabled ? '🛡 AdBlock ON' : '🛡 AdBlock OFF';
+      b.classList.toggle('off', !enabled);
+    };
+
+    function syncHomeState() {
+      try {
+        if (window.HudBridge && typeof window.HudBridge.getUiState === 'function') {
+          const st = JSON.parse(window.HudBridge.getUiState());
+          window.__hudSetUiTheme(Boolean(st.darkTheme));
+          window.__hudSetAdblockBadge(Boolean(st.globalAdblock));
+        }
+      } catch (e) {}
+    }
+
+    function toggleAdblockFromHome() {
+      if (window.HudBridge && typeof window.HudBridge.toggleGlobalAdblock === 'function') {
+        const next = window.HudBridge.toggleGlobalAdblock();
+        window.__hudSetAdblockBadge(Boolean(next));
+      }
+    }
+
+    function loadDials() {
+      try {
+        if (window.HudBridge && typeof window.HudBridge.getSpeedDial === 'function') {
+          const raw = window.HudBridge.getSpeedDial();
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+          }
+        }
+      } catch (e) {}
+      return DEFAULT_DIALS;
+    }
+
+    function saveDials(items) {
+      if (window.HudBridge && typeof window.HudBridge.saveSpeedDialJson === 'function') {
+        window.HudBridge.saveSpeedDialJson(JSON.stringify(items));
+      }
+    }
+
+    function navigateTo(url) {
+      if (window.HudBridge && typeof window.HudBridge.openUrl === 'function') {
+        window.HudBridge.openUrl(url);
+      } else {
+        window.location.href = url;
+      }
+    }
+
+    function goSearch(e) {
+      e.preventDefault();
+      const val = document.getElementById('qInput').value.trim();
+      if (!val) return;
+      navigateTo(val);
+    }
+
+    function toggleEditMode() {
+      document.body.classList.toggle('edit-mode');
+      document.getElementById('editBtn').textContent =
+        document.body.classList.contains('edit-mode') ? 'Gotovo' : 'Uredi / Razmjesti';
+    }
+
+    function openAddModal() {
+      document.getElementById('siteTitle').value = '';
+      document.getElementById('siteUrl').value = '';
+      document.getElementById('addModal').classList.add('open');
+    }
+
+    function closeAddModal() {
+      document.getElementById('addModal').classList.remove('open');
+    }
+
+    function saveShortcut() {
+      const title = document.getElementById('siteTitle').value.trim();
+      let url = document.getElementById('siteUrl').value.trim();
+      if (!url) return;
+      if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+      const finalTitle = title || url.replace(/^https?:\/\/(www\.)?/i, '').split('/')[0];
+      if (window.HudBridge && typeof window.HudBridge.addSpeedDial === 'function') {
+        window.HudBridge.addSpeedDial(finalTitle, url);
+      }
+      closeAddModal();
+      renderDials();
+    }
+
+    function deleteShortcut(e, url) {
+      e.stopPropagation();
+      if (window.HudBridge && typeof window.HudBridge.removeSpeedDial === 'function') {
+        window.HudBridge.removeSpeedDial(url);
+      }
+      renderDials();
+    }
+
+    function moveShortcut(e, index, delta) {
+      e.stopPropagation();
+      const items = loadDials();
+      const target = index + delta;
+      if (target < 0 || target >= items.length) return;
+      const tmp = items[index];
+      items[index] = items[target];
+      items[target] = tmp;
+      saveDials(items);
+      renderDials();
+    }
+
+    function renderDials() {
+      const grid = document.getElementById('dialGrid');
+      const items = loadDials();
+      grid.innerHTML = '';
+      items.forEach((item, idx) => {
+        const div = document.createElement('div');
+        div.className = 'tile';
+        div.onclick = () => {
+          if (!document.body.classList.contains('edit-mode')) navigateTo(item.url);
+        };
+        const letter = (item.title || '?').trim().charAt(0).toUpperCase();
+        div.innerHTML =
+          '<button type="button" class="tile-del">×</button>' +
+          '<div class="tile-avatar">' + letter + '</div>' +
+          '<div class="tile-name"></div>' +
+          '<div class="tile-move-row">' +
+            '<button type="button" class="tile-mv mv-left">◀</button>' +
+            '<button type="button" class="tile-mv mv-right">▶</button>' +
+          '</div>';
+        div.querySelector('.tile-name').textContent = item.title;
+        div.querySelector('.tile-del').onclick = (ev) => deleteShortcut(ev, item.url);
+        div.querySelector('.mv-left').onclick = (ev) => moveShortcut(ev, idx, -1);
+        div.querySelector('.mv-right').onclick = (ev) => moveShortcut(ev, idx, 1);
+        grid.appendChild(div);
+      });
+    }
+
+    syncHomeState();
+    renderDials();
+  </script>
+</body>
+</html>
