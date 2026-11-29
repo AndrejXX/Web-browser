@@ -1,24 +1,41 @@
 <!DOCTYPE html>
-<html lang="hr" data-ui-theme="dark">
+<html lang="hr" data-ui-theme="dark" data-dark-style="black">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Web Browser</title>
   <style>
     :root,
-    [data-ui-theme="dark"] {
+    [data-ui-theme="dark"][data-dark-style="black"] {
       --bg: #000000;
       --grid: rgba(200, 204, 208, 0.04);
       --surface: #0a0a0a;
       --surface-alt: #161618;
       --border: #2c2f34;
       --border-strong: #4a4e56;
-      --primary: #c8ccd0;
+      --primary: #d4d8dc;
       --on-primary: #000000;
+      --accent-mint: #34d399;
       --secondary: #9ca3af;
-      --text: #c8ccd0;
+      --text: #d4d8dc;
       --text-soft: #a3a8b0;
       --muted: #727780;
+    }
+
+    [data-ui-theme="dark"][data-dark-style="gray"] {
+      --bg: #16181c;
+      --grid: rgba(212, 216, 220, 0.035);
+      --surface: #1f2228;
+      --surface-alt: #282c34;
+      --border: #363b45;
+      --border-strong: #525866;
+      --primary: #dde1e6;
+      --on-primary: #111317;
+      --accent-mint: #34d399;
+      --secondary: #a8aeb8;
+      --text: #dde1e6;
+      --text-soft: #b6bcc6;
+      --muted: #8b929e;
     }
 
     [data-ui-theme="light"] {
@@ -30,6 +47,7 @@
       --border-strong: rgba(15, 23, 42, 0.4);
       --primary: #1f2328;
       --on-primary: #ffffff;
+      --accent-mint: #059669;
       --secondary: #4b5563;
       --text: #1f2328;
       --text-soft: #374151;
@@ -47,7 +65,7 @@
       background-size: 28px 28px;
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      padding: 24px 16px 32px;
+      padding: 20px 16px 32px;
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -59,7 +77,7 @@
       max-width: 520px;
       display: flex;
       flex-direction: column;
-      gap: 18px;
+      gap: 16px;
     }
 
     .brand {
@@ -75,8 +93,8 @@
     }
 
     .brand-icon {
-      width: 38px;
-      height: 38px;
+      width: 36px;
+      height: 36px;
       border-radius: 10px;
       background: var(--surface);
       border: 1px solid var(--border-strong);
@@ -84,11 +102,11 @@
       place-items: center;
       color: var(--primary);
       font-weight: 900;
-      font-size: 17px;
+      font-size: 16px;
     }
 
     .brand-title {
-      font-size: 19px;
+      font-size: 18px;
       font-weight: 800;
       letter-spacing: -0.02em;
       color: var(--text);
@@ -104,7 +122,7 @@
     .shield-badge {
       font-size: 11px;
       font-weight: 700;
-      color: var(--text);
+      color: var(--accent-mint);
       background: var(--surface);
       border: 1px solid var(--border-strong);
       padding: 5px 11px;
@@ -118,38 +136,124 @@
       opacity: 0.65;
     }
 
-    .search-box {
+    /* Weather Widget (HRT vrijeme-i-promet.hrt.hr) */
+    .weather-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 13px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .weather-top {
       display: flex;
       align-items: center;
-      gap: 8px;
-      background: var(--surface);
-      border: 1px solid var(--border-strong);
-      border-radius: 999px;
-      padding: 5px 7px 5px 16px;
+      justify-content: space-between;
+      gap: 10px;
     }
 
-    .search-box input {
-      flex: 1;
-      background: transparent;
-      border: none;
-      outline: none;
-      color: var(--text);
-      font-size: 14.5px;
-      font-weight: 500;
+    .weather-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
     }
 
-    .search-box input::placeholder { color: var(--muted); }
+    .weather-temp {
+      font-size: 30px;
+      font-weight: 900;
+      letter-spacing: -0.03em;
+      color: var(--primary);
+      line-height: 1;
+      white-space: nowrap;
+    }
 
-    .search-btn {
-      height: 34px;
-      padding: 0 16px;
-      border: none;
-      border-radius: 999px;
-      background: var(--primary);
-      color: var(--on-primary);
-      font-size: 12.5px;
+    .weather-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+
+    .weather-city-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .weather-city {
+      font-size: 14px;
       font-weight: 800;
+      color: var(--text);
       cursor: pointer;
+    }
+
+    .city-change-btn {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      color: var(--text-soft);
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+
+    .weather-cond {
+      font-size: 12px;
+      color: var(--text-soft);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .weather-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .w-icon-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+    }
+
+    .weather-forecast {
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.45;
+      border-top: 1px solid var(--border);
+      padding-top: 7px;
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .weather-src {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    .weather-src a {
+      color: var(--text-soft);
+      text-decoration: none;
+      font-weight: 700;
     }
 
     .section-head {
@@ -227,13 +331,8 @@
       line-height: 1;
     }
 
-    .tile-avatar.fallback .tile-letter {
-      display: block;
-    }
-
-    .tile-avatar.fallback img {
-      display: none;
-    }
+    .tile-avatar.fallback .tile-letter { display: block; }
+    .tile-avatar.fallback img { display: none; }
 
     .tile-name {
       font-size: 11px;
@@ -287,21 +386,6 @@
     body.edit-mode .tile-del { display: grid; }
     body.edit-mode .tile-move-row { display: flex; }
 
-    .tips-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 12px 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-      font-size: 11.5px;
-      color: var(--muted);
-      line-height: 1.45;
-    }
-
-    .tips-card b { color: var(--text); }
-
     .modal-bg {
       position: fixed;
       inset: 0;
@@ -325,6 +409,7 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
+      max-height: 80vh;
     }
 
     .modal h3 { font-size: 15px; font-weight: 800; color: var(--primary); }
@@ -339,6 +424,33 @@
       padding: 0 12px;
       font-size: 14px;
       outline: none;
+    }
+
+    .city-list {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+      overflow-y: auto;
+      max-height: 46vh;
+      padding-right: 2px;
+    }
+
+    .city-item {
+      padding: 9px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 700;
+      text-align: center;
+      cursor: pointer;
+    }
+
+    .city-item.active {
+      border-color: var(--accent-mint);
+      color: var(--accent-mint);
+      background: var(--surface-alt);
     }
 
     .modal-actions {
@@ -373,10 +485,29 @@
       <button type="button" class="shield-badge" id="shieldBadge" onclick="toggleAdblockFromHome()">🛡 AdBlock ON</button>
     </div>
 
-    <form class="search-box" onsubmit="goSearch(event)">
-      <input type="text" id="qInput" placeholder="Pretraži Google ili upiši URL..." autocomplete="off" />
-      <button type="submit" class="search-btn">Idi</button>
-    </form>
+    <!-- Weather Card (HRT vrijeme-i-promet.hrt.hr) -->
+    <div class="weather-card" id="weatherCard">
+      <div class="weather-top">
+        <div class="weather-left">
+          <div class="weather-temp" id="wTemp">--°C</div>
+          <div class="weather-meta">
+            <div class="weather-city-row">
+              <span class="weather-city" id="wCity" onclick="openCityModal()">Zagreb</span>
+              <button type="button" class="city-change-btn" onclick="openCityModal()">Promijeni</button>
+            </div>
+            <div class="weather-cond" id="wCond">Učitavanje prognoze...</div>
+          </div>
+        </div>
+        <div class="weather-actions">
+          <button type="button" class="w-icon-btn" onclick="refreshWeather(true)" title="Osvježi">↻</button>
+        </div>
+      </div>
+      <div class="weather-forecast" id="wForecast" style="display:none;"></div>
+      <div class="weather-src">
+        <span id="wUpdated">Izvor: HRT Vrijeme i promet</span>
+        <a href="javascript:void(0)" onclick="navigateTo('https://vrijeme-i-promet.hrt.hr')">vrijeme-i-promet.hrt.hr ↗</a>
+      </div>
+    </div>
 
     <div>
       <div class="section-head">
@@ -388,15 +519,9 @@
       </div>
       <div class="grid" id="dialGrid"></div>
     </div>
-
-    <div class="tips-card">
-      <div><b>Brze geste i alati:</b></div>
-      <div>• <b>Dugi pritisak</b> na link ili sliku otvara kontekstni izbornik (Link / Image).</div>
-      <div>• Povuci <b>dolje</b> na vrhu stranice za <b>osvježenje</b>, a s <b>rubova</b> za <b>Natrag / Naprijed</b>.</div>
-      <div>• Povuci <b>lijevo / desno</b> po donjoj traci za tabove, a <b>gore</b> za pregled tabova.</div>
-    </div>
   </div>
 
+  <!-- Add Speed Dial Modal -->
   <div class="modal-bg" id="addModal">
     <div class="modal">
       <h3>Dodaj u Speed Dial</h3>
@@ -405,6 +530,19 @@
       <div class="modal-actions">
         <button type="button" class="m-btn m-cancel" onclick="closeAddModal()">Odustani</button>
         <button type="button" class="m-btn m-save" onclick="saveShortcut()">Spremi</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- City Selector Modal -->
+  <div class="modal-bg" id="cityModal">
+    <div class="modal">
+      <h3>Odaberi grad (HRT prognoza)</h3>
+      <div class="city-list" id="cityList"></div>
+      <input type="text" id="customCityInput" placeholder="Ili upiši drugi grad..." />
+      <div class="modal-actions">
+        <button type="button" class="m-btn m-cancel" onclick="closeCityModal()">Odustani</button>
+        <button type="button" class="m-btn m-save" onclick="saveCustomCity()">Potvrdi</button>
       </div>
     </div>
   </div>
@@ -419,6 +557,12 @@
       { title: 'Njuškalo', url: 'https://www.njuskalo.hr' },
       { title: 'GitHub', url: 'https://github.com' },
       { title: 'Wikipedia', url: 'https://hr.wikipedia.org' }
+    ];
+
+    const HR_CITIES = [
+      'Zagreb', 'Split', 'Rijeka', 'Osijek', 'Zadar', 'Dubrovnik',
+      'Pula', 'Šibenik', 'Varaždin', 'Karlovac', 'Slavonski Brod', 'Sisak',
+      'Bjelovar', 'Vukovar', 'Gospić', 'Knin', 'Makarska', 'Trogir'
     ];
 
     const BRAND_COLORS = {
@@ -445,6 +589,8 @@
       '#3b82f6', '#ef4444', '#10b981', '#f59e0b',
       '#8b5cf6', '#ec4899', '#06b6d4', '#f97316', '#22c55e', '#6366f1'
     ];
+
+    let currentCity = 'Zagreb';
 
     function getHost(url) {
       try {
@@ -478,6 +624,10 @@
       document.documentElement.setAttribute('data-ui-theme', isDark ? 'dark' : 'light');
     };
 
+    window.__hudSetDarkStyle = function(styleName) {
+      document.documentElement.setAttribute('data-dark-style', styleName === 'gray' ? 'gray' : 'black');
+    };
+
     window.__hudSetAdblockBadge = function(enabled) {
       const b = document.getElementById('shieldBadge');
       if (!b) return;
@@ -485,14 +635,87 @@
       b.classList.toggle('off', !enabled);
     };
 
+    window.__hudOnWeatherData = function(payload) {
+      try {
+        const data = typeof payload === 'string' ? JSON.parse(payload) : payload;
+        if (!data) return;
+        if (data.city) {
+          currentCity = data.city;
+          document.getElementById('wCity').textContent = data.city;
+        }
+        document.getElementById('wTemp').textContent = data.temp || '--°C';
+        document.getElementById('wCond').textContent = data.condition || 'HRT Vrijeme i promet';
+        const fcEl = document.getElementById('wForecast');
+        if (data.forecast && data.forecast.trim().length > 0) {
+          fcEl.textContent = data.forecast.trim();
+          fcEl.style.display = 'block';
+        } else {
+          fcEl.style.display = 'none';
+        }
+        if (data.updatedAt) {
+          document.getElementById('wUpdated').textContent = 'Ažurirano: ' + data.updatedAt;
+        }
+      } catch (e) {}
+    };
+
+    function refreshWeather(forceNetwork) {
+      document.getElementById('wCond').textContent = 'Osvježavam prognozu...';
+      if (window.HudBridge && typeof window.HudBridge.requestWeather === 'function') {
+        window.HudBridge.requestWeather(currentCity, Boolean(forceNetwork));
+      }
+    }
+
+    function openCityModal() {
+      const list = document.getElementById('cityList');
+      list.innerHTML = '';
+      HR_CITIES.forEach(c => {
+        const div = document.createElement('div');
+        div.className = 'city-item' + (c.toLowerCase() === currentCity.toLowerCase() ? ' active' : '');
+        div.textContent = c;
+        div.onclick = () => selectCity(c);
+        list.appendChild(div);
+      });
+      document.getElementById('customCityInput').value = '';
+      document.getElementById('cityModal').classList.add('open');
+    }
+
+    function closeCityModal() {
+      document.getElementById('cityModal').classList.remove('open');
+    }
+
+    function selectCity(city) {
+      currentCity = city;
+      document.getElementById('wCity').textContent = city;
+      closeCityModal();
+      if (window.HudBridge && typeof window.HudBridge.setWeatherCity === 'function') {
+        window.HudBridge.setWeatherCity(city);
+      }
+      refreshWeather(true);
+    }
+
+    function saveCustomCity() {
+      const val = document.getElementById('customCityInput').value.trim();
+      if (!val) { closeCityModal(); return; }
+      selectCity(val);
+    }
+
     function syncHomeState() {
       try {
         if (window.HudBridge && typeof window.HudBridge.getUiState === 'function') {
           const st = JSON.parse(window.HudBridge.getUiState());
           window.__hudSetUiTheme(Boolean(st.darkTheme));
+          window.__hudSetDarkStyle(st.darkBgStyle || 'black');
           window.__hudSetAdblockBadge(Boolean(st.globalAdblock));
+          if (st.weatherCity) {
+            currentCity = st.weatherCity;
+            document.getElementById('wCity').textContent = currentCity;
+          }
+          if (st.weatherCache) {
+            window.__hudOnWeatherData(st.weatherCache);
+          }
         }
       } catch (e) {}
+      refreshWeather(false);
     }
 
     function toggleAdblockFromHome() {
@@ -527,13 +750,6 @@
       } else {
         window.location.href = url;
       }
-    }
-
-    function goSearch(e) {
-      e.preventDefault();
-      const val = document.getElementById('qInput').value.trim();
-      if (!val) return;
-      navigateTo(val);
     }
 
     function toggleEditMode() {
@@ -620,11 +836,6 @@
         avatar.style.borderColor = accent + '55';
 
         if (faviconUrl) {
-          img.onload = function() {
-            if (img.naturalWidth <= 16 && img.naturalHeight <= 16 && host !== 'index.hr') {
-              // Still valid small favicon, keep it crisp
-            }
-          };
           img.onerror = function() {
             avatar.classList.add('fallback');
             avatar.style.backgroundColor = accent;

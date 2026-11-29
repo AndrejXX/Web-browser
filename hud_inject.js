@@ -20,6 +20,8 @@
       cookieKiller: true,
       forceDark: true,
       forceDarkSmart: true,
+      darkBgStyle: 'black',
+      desktopMode: false,
       backgroundPlay: true,
       targetLang: 'hr',
       blockedSelectors: [],
@@ -40,6 +42,34 @@
         e.stopImmediatePropagation();
       }, true);
     } catch (e) {}
+  }
+
+  // ---------------------------------------------------------------------------
+  // 1b. TRUE DESKTOP MODE VIEWPORT & PLATFORM SPOOFING
+  // ---------------------------------------------------------------------------
+  if (cfg.desktopMode && !isInternal) {
+    try {
+      Object.defineProperty(navigator, 'platform', { get: () => 'Win32', configurable: true });
+      Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0, configurable: true });
+    } catch (e) {}
+
+    function enforceDesktopViewport() {
+      try {
+        const metas = document.querySelectorAll('meta[name="viewport"]');
+        const contentVal = 'width=1180, initial-scale=0.35, maximum-scale=5.0, user-scalable=yes';
+        if (metas.length > 0) {
+          metas.forEach(m => m.setAttribute('content', contentVal));
+        } else if (document.head) {
+          const m = document.createElement('meta');
+          m.name = 'viewport';
+          m.content = contentVal;
+          document.head.appendChild(m);
+        }
+      } catch (e) {}
+    }
+    enforceDesktopViewport();
+    document.addEventListener('DOMContentLoaded', enforceDesktopViewport);
+    setTimeout(enforceDesktopViewport, 400);
   }
 
   // ---------------------------------------------------------------------------
@@ -219,20 +249,32 @@
     return { r: r, g: g, b: b, a: a, lum: lum, minC: minC, maxC: maxC, chroma: chroma, h: hsl.h, s: hsl.s, l: hsl.l };
   }
 
+  let hudDarkBgStyle = cfg.darkBgStyle === 'gray' ? 'gray' : 'black';
+
+  function getBaseDarkCss() {
+    const bgHex = hudDarkBgStyle === 'gray' ? '#16181c' : '#000000';
+    const inpBg = hudDarkBgStyle === 'gray' ? '#23272e' : '#141619';
+    return 'html, body { background-color: ' + bgHex + ' !important; color: #dde1e6; color-scheme: dark !important; }' +
+      'input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]), textarea, select { background-color: ' + inpBg + ' !important; color: #dde1e6 !important; border-color: #34373c !important; }' +
+      '::placeholder { color: #828891 !important; }';
+  }
+
   function darkenLightBgColor(bg, tagName) {
-    // Pure white / near-white structural canvas -> true AMOLED #000000
+    const isGray = hudDarkBgStyle === 'gray';
     if (CANVAS_TAGS.has(tagName) && bg.lum >= 232 && bg.chroma < 24) {
-      return '#000000';
+      return isGray ? '#16181c' : '#000000';
     }
-    // Neutral light gray / off-white -> dark charcoal preserving subtle elevation
     if (bg.chroma < 16) {
+      if (isGray) {
+        if (bg.lum >= 242) return '#1c1f24';
+        if (bg.lum >= 215) return '#23272e';
+        return '#2a2f38';
+      }
       if (bg.lum >= 242) return '#080809';
       if (bg.lum >= 215) return '#111214';
       return '#17191c';
     }
-    // Pastel / tinted light surface (e.g. pale blue zebra row, warm cream, pale yellow notice):
-    // Keep a whisper of the original hue at very low AMOLED lightness so rows stay distinguishable!
-    const darkL = bg.lum >= 225 ? 0.095 : 0.125;
+    const darkL = isGray ? (bg.lum >= 225 ? 0.145 : 0.175) : (bg.lum >= 225 ? 0.095 : 0.125);
     const darkS = Math.min(bg.s * 0.45, 0.28);
     const rgb = hslToRgb(bg.h, darkS, darkL);
     return 'rgb(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ')';
@@ -503,11 +545,6 @@
     document.querySelectorAll('[data-hud-cbg]').forEach(el => el.removeAttribute('data-hud-cbg'));
   }
 
-  const BASE_AMOLED_CSS =
-    'html, body { background-color: #000000 !important; color: #dde1e6; color-scheme: dark !important; }' +
-    'input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]), textarea, select { background-color: #141619 !important; color: #dde1e6 !important; border-color: #34373c !important; }' +
-    '::placeholder { color: #828891 !important; }';
-
   let hudDarkDesired = false;
   let hudDarkSmart = true;
   let hudDarkApplied = false;
@@ -557,6 +594,13 @@
     darkPendingNodes.clear();
   }
 
+  window.__hudSetDarkStyle = function(styleName) {
+    hudDarkBgStyle = styleName === 'gray' ? 'gray' : 'black';
+    if (hudDarkDesired && !isInternal) {
+      window.__hudSetForceDark(true, hudDarkSmart);
+    }
+  };
+
   window.__hudSetForceDark = function(enabled, smartMode) {
     hudDarkDesired = Boolean(enabled);
     hudDarkSmart = smartMode !== false;
@@ -580,7 +624,8 @@
       hudDarkApplied = false;
     }
 
-    if (hudDarkSmart && isPageAlreadyDark()) {
+    // Wait until document.body exists before deciding whether page is natively dark
+    if (document.body && hudDarkSmart && isPageAlreadyDark()) {
       const preNative = document.getElementById('__hud_pre_dark');
       if (preNative) preNative.remove();
       return 'skipped_native_dark';
@@ -588,7 +633,7 @@
 
     const st = document.createElement('style');
     st.id = '__hud_force_dark';
-    st.textContent = BASE_AMOLED_CSS;
+    st.textContent = getBaseDarkCss();
     (document.head || document.documentElement).appendChild(st);
 
     const preDone = document.getElementById('__hud_pre_dark');
@@ -607,6 +652,7 @@
     if (hudDarkSmart && !hudDarkApplied && isPageAlreadyDark()) return;
     if (hudDarkApplied) {
       walkAndDarken(document.body, false);
+      if (!darkObserver) startDarkObserver();
     } else {
       window.__hudSetForceDark(true, hudDarkSmart);
     }
@@ -614,8 +660,11 @@
 
   if (cfg.forceDark && !isInternal) {
     window.__hudSetForceDark(true, cfg.forceDarkSmart !== false);
-    setTimeout(window.__hudRefreshDark, 600);
-    setTimeout(window.__hudRefreshDark, 1500);
+    document.addEventListener('DOMContentLoaded', window.__hudRefreshDark);
+    window.addEventListener('load', window.__hudRefreshDark);
+    setTimeout(window.__hudRefreshDark, 250);
+    setTimeout(window.__hudRefreshDark, 750);
+    setTimeout(window.__hudRefreshDark, 1600);
   } else {
     const preCleanup = document.getElementById('__hud_pre_dark');
     if (preCleanup) preCleanup.remove();

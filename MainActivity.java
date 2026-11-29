@@ -15,6 +15,7 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -138,9 +139,10 @@ public class MainActivity extends AppCompatActivity {
             "var h=(location.hostname||'').replace(/^www\\./,'');" +
             "if(!h)return;" +
             "if(window.HudBridge&&window.HudBridge.shouldPreDarken&&window.HudBridge.shouldPreDarken(h)){" +
+            "var bg=(window.HudBridge.getDarkBgHex?window.HudBridge.getDarkBgHex():'#000000');" +
             "var s=document.createElement('style');" +
             "s.id='__hud_pre_dark';" +
-            "s.textContent='html,body{background-color:#000000!important;color-scheme:dark!important;}';" +
+            "s.textContent='html,body{background-color:'+bg+'!important;color:#dde1e6;color-scheme:dark!important;}';" +
             "(document.head||document.documentElement).appendChild(s);" +
             "}" +
             "}catch(e){}" +
@@ -275,6 +277,9 @@ public class MainActivity extends AppCompatActivity {
 
     // Global Browser Preferences
     private boolean isDarkTheme = true;
+    private String darkBgStyle = "black";
+    private String weatherCity = "Zagreb";
+    private volatile Set<String> adblockWhitelistHosts = Collections.emptySet();
     private boolean globalForceDark = true;
     private boolean globalAdblockEnabled = true;
     private boolean adblockAutoUpdate = true;
@@ -316,6 +321,12 @@ public class MainActivity extends AppCompatActivity {
     private ActivityResultLauncher<Intent> importBackupLauncher;
     private ActivityResultLauncher<Intent> fileChooserLauncher;
     private ValueCallback<Uri[]> fileUploadCallback;
+    private ActivityResultLauncher<Intent> saveDownloadAsLauncher;
+    private String pendingDlUrl = "";
+    private String pendingDlUa = "";
+    private String pendingDlReferer = "";
+    private String pendingDlMime = "*/*";
+    private String pendingDlFileName = "download";
 
     private interface OnWebScrollListener {
         void onScrollDelta(int scrollY, int dy);
@@ -358,19 +369,40 @@ public class MainActivity extends AppCompatActivity {
         String originalUrlBeforeTranslate = null;
     }
 
-    // Dynamic AMOLED + Crisp Light Gray (Dark) / Clean Light Palette Helpers
-    private int cBg() { return isDarkTheme ? Color.parseColor("#000000") : Color.parseColor("#f4f5f7"); }
-    private int cSurface() { return isDarkTheme ? Color.parseColor("#0a0a0a") : Color.parseColor("#ffffff"); }
-    private int cSurfaceAlt() { return isDarkTheme ? Color.parseColor("#16171a") : Color.parseColor("#e5e7eb"); }
-    private int cBorder() { return isDarkTheme ? Color.parseColor("#2e3238") : Color.parseColor("#cbd5e1"); }
-    private int cHairline() { return isDarkTheme ? Color.parseColor("#1d2025") : Color.parseColor("#e2e8f0"); }
+    // Dynamic AMOLED Black / Dark Gray / Clean Light Palette Helpers
+    private boolean isDarkGrayBg() { return isDarkTheme && "gray".equals(darkBgStyle); }
+    private int cBg() { return isDarkTheme ? Color.parseColor(isDarkGrayBg() ? "#16181c" : "#000000") : Color.parseColor("#f4f5f7"); }
+    private int cSurface() { return isDarkTheme ? Color.parseColor(isDarkGrayBg() ? "#1f2228" : "#0a0a0a") : Color.parseColor("#ffffff"); }
+    private int cSurfaceAlt() { return isDarkTheme ? Color.parseColor(isDarkGrayBg() ? "#282c34" : "#16171a") : Color.parseColor("#e5e7eb"); }
+    private int cBorder() { return isDarkTheme ? Color.parseColor(isDarkGrayBg() ? "#3a404c" : "#2e3238") : Color.parseColor("#cbd5e1"); }
+    private int cHairline() { return isDarkTheme ? Color.parseColor(isDarkGrayBg() ? "#2b303a" : "#1d2025") : Color.parseColor("#e2e8f0"); }
     private int cPrimary() { return isDarkTheme ? Color.parseColor("#d4d8dc") : Color.parseColor("#1f2328"); }
     private int cOnPrimary() { return isDarkTheme ? Color.parseColor("#000000") : Color.parseColor("#ffffff"); }
     private int cSecondary() { return isDarkTheme ? Color.parseColor("#a1a7b0") : Color.parseColor("#4b5563"); }
     private int cIncognito() { return isDarkTheme ? Color.parseColor("#8b8d98") : Color.parseColor("#475569"); }
+    private int cMint() { return isDarkTheme ? Color.parseColor("#34d399") : Color.parseColor("#059669"); }
+    private int cMintBg() { return isDarkTheme ? Color.parseColor("#122b23") : Color.parseColor("#d1fae5"); }
     private int cDanger() { return Color.parseColor("#e05252"); }
     private int cText() { return isDarkTheme ? Color.parseColor("#d4d8dc") : Color.parseColor("#1f2328"); }
     private int cMuted() { return isDarkTheme ? Color.parseColor("#848a94") : Color.parseColor("#64748b"); }
+
+    private void styleGreenSwitch(Switch sw) {
+        if (sw == null) return;
+        int[][] states = new int[][]{
+                new int[]{android.R.attr.state_checked},
+                new int[]{-android.R.attr.state_checked}
+        };
+        int[] thumbColors = new int[]{
+                Color.parseColor("#22c55e"),
+                isDarkTheme ? Color.parseColor("#8a9099") : Color.parseColor("#cbd5e1")
+        };
+        int[] trackColors = new int[]{
+                Color.parseColor("#166534"),
+                isDarkTheme ? Color.parseColor("#2e3238") : Color.parseColor("#94a3b8")
+        };
+        sw.setThumbTintList(new ColorStateList(states, thumbColors));
+        sw.setTrackTintList(new ColorStateList(states, trackColors));
+    }
 
     private String getEffectiveHomeUrl() {
         return TextUtils.isEmpty(customHomeUrl) ? BUILTIN_HOME_URL : customHomeUrl;
@@ -397,6 +429,9 @@ public class MainActivity extends AppCompatActivity {
         restoreLastSession = prefs.getBoolean("startup_restore_session", true);
         customHomeUrl = prefs.getString("custom_home_url", BUILTIN_HOME_URL);
         autoHideBottomBar = prefs.getBoolean("auto_hide_bottom_bar", false);
+        darkBgStyle = prefs.getString("dark_bg_style", "black");
+        weatherCity = prefs.getString("weather_city_v1", "Zagreb");
+        reloadAdblockWhitelistCache();
         loadToolbarOrder();
 
         registerBackupLaunchers();
@@ -464,6 +499,16 @@ public class MainActivity extends AppCompatActivity {
                         fileUploadCallback.onReceiveValue(uris);
                     } catch (Exception ignored) {}
                     fileUploadCallback = null;
+                }
+        );
+
+        saveDownloadAsLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                    if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null && result.getData().getData() != null) {
+                        Uri destUri = result.getData().getData();
+                        downloadToCustomUri(destUri, pendingDlUrl, pendingDlUa, pendingDlReferer, pendingDlMime, pendingDlFileName);
+                    }
                 }
         );
     }
@@ -2469,8 +2514,14 @@ public class MainActivity extends AppCompatActivity {
         }
 
         for (BrowserTab t : tabs) {
-            if (t.webView != null && BUILTIN_HOME_URL.equals(t.url)) {
-                t.webView.evaluateJavascript("if(window.__hudSetUiTheme){window.__hudSetUiTheme(" + isDarkTheme + ");}", null);
+            if (t.webView != null) {
+                t.webView.setBackgroundColor(cBg());
+                if (BUILTIN_HOME_URL.equals(t.url)) {
+                    t.webView.evaluateJavascript("if(window.__hudSetUiTheme){window.__hudSetUiTheme(" + isDarkTheme + ");}", null);
+                    t.webView.evaluateJavascript("if(window.__hudSetDarkStyle){window.__hudSetDarkStyle(" + JSONObject.quote(darkBgStyle) + ");}", null);
+                } else {
+                    t.webView.evaluateJavascript("if(window.__hudSetDarkStyle){window.__hudSetDarkStyle(" + JSONObject.quote(darkBgStyle) + ");}", null);
+                }
             }
         }
         updateBottomBarUi();
@@ -2644,7 +2695,7 @@ public class MainActivity extends AppCompatActivity {
                     if (reqUri != null && reqUri.getHost() != null) {
                         String reqHost = reqUri.getHost().toLowerCase(Locale.ROOT);
                         String pageHost = extractHost(tab.url);
-                        if (globalAdblockEnabled && isSiteAdblockEnabled(pageHost) && isAdHostBlocked(reqHost, pageHost)) {
+                        if (globalAdblockEnabled && isSiteAdblockEnabled(pageHost) && !isHostWhitelisted(pageHost) && isAdHostBlocked(reqHost, pageHost)) {
                             tab.blockedAds++;
                             return new WebResourceResponse(
                                     "text/plain", "utf-8", new ByteArrayInputStream(new byte[0])
@@ -2702,6 +2753,7 @@ public class MainActivity extends AppCompatActivity {
 
                 if (BUILTIN_HOME_URL.equals(loadedUrl)) {
                     view.evaluateJavascript("if(window.__hudSetUiTheme){window.__hudSetUiTheme(" + isDarkTheme + ");}", null);
+                    view.evaluateJavascript("if(window.__hudSetDarkStyle){window.__hudSetDarkStyle(" + JSONObject.quote(darkBgStyle) + ");}", null);
                     view.evaluateJavascript("if(window.__hudSetAdblockBadge){window.__hudSetAdblockBadge(" + globalAdblockEnabled + ");}", null);
                 } else {
                     injectHudScript(tab);
@@ -2911,13 +2963,24 @@ public class MainActivity extends AppCompatActivity {
         return (currentTabIndex >= 0 && currentTabIndex < tabs.size()) ? tabs.get(currentTabIndex) : null;
     }
 
+    private String rewriteUrlForDesktopIfNeeded(String url, String uaMode) {
+        if (TextUtils.isEmpty(url) || !UA_MODE_DESKTOP.equals(uaMode)) return url;
+        if (url.startsWith("https://m.")) return "https://www." + url.substring("https://m.".length());
+        if (url.startsWith("http://m.")) return "http://www." + url.substring("http://m.".length());
+        if (url.startsWith("https://mobile.")) return "https://www." + url.substring("https://mobile.".length());
+        if (url.startsWith("http://mobile.")) return "http://www." + url.substring("http://mobile.".length());
+        return url;
+    }
+
     private void navigateCurrentTab(String rawInput) {
         BrowserTab tab = getCurrentTab();
         if (tab == null) return;
         String finalUrl = normalizeInputToUrl(rawInput);
         String host = extractHost(finalUrl);
+        String uaMode = getEffectiveUaMode(host);
+        finalUrl = rewriteUrlForDesktopIfNeeded(finalUrl, uaMode);
         setBottomBarAutoHidden(false);
-        applyPerSiteSettingsBeforeLoad(tab, host);
+        applyPerSiteSettingsBeforeLoad(tab, extractHost(finalUrl));
         tab.webView.loadUrl(finalUrl);
     }
 
@@ -3878,7 +3941,7 @@ public class MainActivity extends AppCompatActivity {
 
     private JSONArray getCosmeticCssForHost(String host) {
         JSONArray out = new JSONArray();
-        if (TextUtils.isEmpty(host) || !globalAdblockEnabled || !isSiteAdblockEnabled(host)) return out;
+        if (TextUtils.isEmpty(host) || !globalAdblockEnabled || !isSiteAdblockEnabled(host) || isHostWhitelisted(host)) return out;
         Map<String, List<String>> map = activeDomainCss;
         String cur = host;
         while (true) {
@@ -3906,6 +3969,273 @@ public class MainActivity extends AppCompatActivity {
         if (bytes < 1024) return bytes + " B";
         if (bytes < 1024 * 1024) return String.format(Locale.US, "%.2f KB", bytes / 1024.0);
         return String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    // =========================================================================
+    // ADBLOCK WHITELIST MANAGER
+    // =========================================================================
+    private JSONArray getAdblockWhitelistArray() {
+        try {
+            return new JSONArray(prefs.getString("adblock_whitelist_v1", "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private void saveAdblockWhitelistArray(JSONArray arr) {
+        prefs.edit().putString("adblock_whitelist_v1", arr.toString()).apply();
+        reloadAdblockWhitelistCache();
+    }
+
+    private void reloadAdblockWhitelistCache() {
+        Set<String> set = new HashSet<>();
+        JSONArray arr = getAdblockWhitelistArray();
+        for (int i = 0; i < arr.length(); i++) {
+            String d = arr.optString(i, "").trim().toLowerCase(Locale.ROOT).replaceFirst("^www\\.", "");
+            if (!d.isEmpty()) set.add(d);
+        }
+        adblockWhitelistHosts = set;
+    }
+
+    private boolean isHostWhitelisted(String host) {
+        if (TextUtils.isEmpty(host) || adblockWhitelistHosts.isEmpty()) return false;
+        return hostSetContains(adblockWhitelistHosts, host);
+    }
+
+    private void addHostToWhitelist(String rawDomain) {
+        if (TextUtils.isEmpty(rawDomain)) return;
+        String clean = rawDomain.trim().toLowerCase(Locale.ROOT);
+        if (clean.startsWith("http://") || clean.startsWith("https://")) {
+            clean = extractHost(clean);
+        } else {
+            clean = clean.replaceFirst("^www\\.", "").split("/")[0].trim();
+        }
+        if (TextUtils.isEmpty(clean) || !clean.contains(".")) return;
+        JSONArray arr = getAdblockWhitelistArray();
+        for (int i = 0; i < arr.length(); i++) {
+            if (clean.equalsIgnoreCase(arr.optString(i))) return;
+        }
+        arr.put(clean);
+        saveAdblockWhitelistArray(arr);
+    }
+
+    private void showAdblockWhitelistDialog() {
+        BrowserTab curTab = getCurrentTab();
+        String curHost = curTab != null ? extractHost(curTab.url) : "";
+        JSONArray arr = getAdblockWhitelistArray();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        TextView hdr = new TextView(this);
+        hdr.setText("✓ ADBLOCK WHITELIST (" + arr.length() + ")");
+        hdr.setTextColor(cMint());
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        hdr.setPadding(0, 0, 0, dp(8));
+        box.addView(hdr);
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        if (!TextUtils.isEmpty(curHost) && !isHostWhitelisted(curHost)) {
+            addMenuActionRow(box, "+ Dodaj trenutnu domenu (" + curHost + ")", cMint(), v -> {
+                addHostToWhitelist(curHost);
+                dialog.dismiss();
+                updateBottomBarUi();
+                if (curTab != null && curTab.webView != null) curTab.webView.reload();
+                Toast.makeText(this, "✓ " + curHost + " dodan na Whitelist", Toast.LENGTH_SHORT).show();
+                showAdblockWhitelistDialog();
+            });
+        }
+
+        LinearLayout addRow = new LinearLayout(this);
+        addRow.setOrientation(LinearLayout.HORIZONTAL);
+        addRow.setGravity(Gravity.CENTER_VERTICAL);
+        EditText etDom = styledDialogInput("Dodaj domenu (npr. index.hr)", "", false);
+        addRow.addView(etDom, new LinearLayout.LayoutParams(0, dp(38), 1f));
+
+        Button btnAdd = makePillActionButton("+ Dodaj", cPrimary(), cOnPrimary());
+        btnAdd.setOnClickListener(v -> {
+            String d = etDom.getText().toString().trim();
+            if (TextUtils.isEmpty(d)) return;
+            addHostToWhitelist(d);
+            dialog.dismiss();
+            Toast.makeText(this, "Dodano na Whitelist: " + d, Toast.LENGTH_SHORT).show();
+            showAdblockWhitelistDialog();
+        });
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+        bLp.setMargins(dp(6), 0, 0, 0);
+        addRow.addView(btnAdd, bLp);
+        box.addView(addRow, marginBottom(dp(10)));
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        if (arr.length() == 0) {
+            TextView empty = new TextView(this);
+            empty.setText("Whitelist je prazan. Stranice na ovom popisu prikazuju se bez blokiranja oglasa.");
+            empty.setTextColor(cMuted());
+            empty.setPadding(dp(4), dp(12), dp(4), dp(12));
+            list.addView(empty);
+        } else {
+            for (int i = 0; i < arr.length(); i++) {
+                final int idx = i;
+                String dom = arr.optString(i, "");
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(10), dp(8), dp(6), dp(8));
+                row.setBackground(pillBg(cBg(), cBorder(), 1, 10));
+
+                TextView tv = new TextView(this);
+                tv.setText(dom);
+                tv.setTextColor(cText());
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView del = makeBarButton("×", 18, cDanger());
+                del.setOnClickListener(v -> {
+                    JSONArray next = new JSONArray();
+                    for (int k = 0; k < arr.length(); k++) {
+                        if (k != idx) next.put(arr.optString(k));
+                    }
+                    saveAdblockWhitelistArray(next);
+                    dialog.dismiss();
+                    updateBottomBarUi();
+                    showAdblockWhitelistDialog();
+                });
+                row.addView(del, new LinearLayout.LayoutParams(dp(32), dp(32)));
+                list.addView(row, marginBottom(dp(5)));
+            }
+        }
+
+        scroll.addView(list);
+        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
+
+        Button btnClose = makePillActionButton("Zatvori", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> dialog.dismiss());
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+        clp.setMargins(0, dp(8), 0, 0);
+        box.addView(btnClose, clp);
+
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
+    // =========================================================================
+    // HRT WEATHER FETCHER (https://vrijeme-i-promet.hrt.hr)
+    // =========================================================================
+    private void fetchHrtWeatherAsync(final BrowserTab tab, final String city, final boolean forceNetwork) {
+        final String targetCity = TextUtils.isEmpty(city) ? "Zagreb" : city.trim();
+        long lastTs = prefs.getLong("weather_cache_ts", 0L);
+        String cachedCity = prefs.getString("weather_cache_city", "");
+        String cachedJson = prefs.getString("weather_cache_json", "");
+
+        if (!forceNetwork && targetCity.equalsIgnoreCase(cachedCity) && !TextUtils.isEmpty(cachedJson)
+                && (System.currentTimeMillis() - lastTs) < 20L * 60L * 1000L) {
+            dispatchWeatherToTab(tab, cachedJson);
+            return;
+        }
+
+        bgExecutor.execute(() -> {
+            JSONObject res = new JSONObject();
+            try {
+                res.put("city", targetCity);
+                String temp = "--°C";
+                String cond = "HRT Vrijeme i promet";
+                String forecast = "";
+
+                String hrtHtml = httpGetText("https://vrijeme-i-promet.hrt.hr/");
+                if (!TextUtils.isEmpty(hrtHtml)) {
+                    String plain = hrtHtml.replaceAll("(?s)<script[^>]*>.*?</script>", " ")
+                            .replaceAll("(?s)<style[^>]*>.*?</style>", " ")
+                            .replaceAll("<[^>]+>", " ")
+                            .replace("&nbsp;", " ")
+                            .replace("&deg;", "°")
+                            .replaceAll("\\s+", " ");
+
+                    Matcher cm = Pattern.compile(Pattern.quote(targetCity) + ".{0,90}?(-?\\d{1,2}(?:[.,]\\d)?\\s*°\\s*C?)", Pattern.CASE_INSENSITIVE).matcher(plain);
+                    if (cm.find() && cm.group(1) != null) {
+                        temp = cm.group(1).replaceAll("\\s+", "");
+                        if (!temp.endsWith("C")) temp += "C";
+                    }
+
+                    Matcher fm = Pattern.compile("(?:Vremenska prognoza|Prognoza vremena|Danas\\s+će|Pretežno|Djelomice|Oblačno|Sunčano)[^.]{15,240}\\.", Pattern.CASE_INSENSITIVE).matcher(plain);
+                    if (fm.find()) {
+                        forecast = fm.group(0).trim();
+                    }
+                }
+
+                if ("--°C".equals(temp)) {
+                    String wttr = httpGetText("https://wttr.in/" + URLEncoder.encode(targetCity + ",Croatia", "UTF-8") + "?format=%t|%C&lang=hr");
+                    if (!TextUtils.isEmpty(wttr) && wttr.contains("|")) {
+                        String[] parts = wttr.trim().split("\\|", 2);
+                        if (parts[0].contains("°")) temp = parts[0].replace("+", "").trim();
+                        if (parts.length > 1 && !parts[1].trim().isEmpty()) cond = parts[1].trim();
+                    }
+                }
+
+                String updatedAt = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
+                res.put("temp", temp);
+                res.put("condition", cond);
+                res.put("forecast", forecast);
+                res.put("updatedAt", updatedAt);
+
+                String jsonStr = res.toString();
+                prefs.edit()
+                        .putString("weather_cache_city", targetCity)
+                        .putString("weather_cache_json", jsonStr)
+                        .putLong("weather_cache_ts", System.currentTimeMillis())
+                        .apply();
+                dispatchWeatherToTab(tab, jsonStr);
+            } catch (Exception e) {
+                try {
+                    res.put("city", targetCity);
+                    res.put("temp", "--°C");
+                    res.put("condition", "Prognoza trenutno nedostupna");
+                    dispatchWeatherToTab(tab, res.toString());
+                } catch (Exception ignored) {}
+            }
+        });
+    }
+
+    private String httpGetText(String urlStr) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setConnectTimeout(7000);
+            conn.setReadTimeout(9000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", UA_ANDROID_CHROME);
+            if (conn.getResponseCode() != 200) return "";
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                int maxChars = 180000;
+                while ((line = br.readLine()) != null && sb.length() < maxChars) {
+                    sb.append(line).append('\n');
+                }
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void dispatchWeatherToTab(final BrowserTab tab, final String jsonStr) {
+        runOnUiThread(() -> {
+            if (tab != null && tab.webView != null && BUILTIN_HOME_URL.equals(tab.url)) {
+                tab.webView.evaluateJavascript(
+                        "if(window.__hudOnWeatherData){window.__hudOnWeatherData(" + JSONObject.quote(jsonStr) + ");}",
+                        null
+                );
+            }
+        });
     }
 
     private void showAdFilterManagerDialog() {
@@ -3965,6 +4295,11 @@ public class MainActivity extends AppCompatActivity {
         addSwitchRow(sheet, "Automatsko ažuriranje AdBlockera (7 dana)", adblockAutoUpdate, checked -> {
             adblockAutoUpdate = checked;
             prefs.edit().putBoolean("adblock_auto_update", checked).apply();
+        });
+
+        addMenuActionRow(sheet, "✓ AdBlock Whitelist (" + adblockWhitelistHosts.size() + " domena)", cMint(), v -> {
+            dialog.dismiss();
+            showAdblockWhitelistDialog();
         });
 
         TextView stats = new TextView(this);
@@ -4032,6 +4367,7 @@ public class MainActivity extends AppCompatActivity {
                 row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
                 Switch sw = new Switch(this);
+                styleGreenSwitch(sw);
                 sw.setChecked(isAdFilterEnabled(f.id));
                 sw.setOnCheckedChangeListener((btn, isChecked) -> {
                     setAdFilterEnabled(f.id, isChecked);
@@ -4379,6 +4715,14 @@ public class MainActivity extends AppCompatActivity {
         WebSettings s = tab.webView.getSettings();
         String uaMode = getEffectiveUaMode(host);
         s.setUserAgentString(resolveUaString(uaMode));
+        boolean isDesktop = UA_MODE_DESKTOP.equals(uaMode);
+        s.setUseWideViewPort(true);
+        s.setLoadWithOverviewMode(true);
+        if (isDesktop) {
+            tab.webView.setInitialScale(1);
+        } else {
+            tab.webView.setInitialScale(0);
+        }
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, false);
@@ -4521,6 +4865,7 @@ public class MainActivity extends AppCompatActivity {
                 row.addView(btnDown, dLp);
 
                 Switch sw = new Switch(this);
+                styleGreenSwitch(sw);
                 sw.setChecked(true);
                 sw.setOnCheckedChangeListener((b, isChecked) -> {
                     if (!isChecked) {
@@ -4558,6 +4903,7 @@ public class MainActivity extends AppCompatActivity {
                     row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
                     Switch sw = new Switch(this);
+                    styleGreenSwitch(sw);
                     sw.setChecked(false);
                     sw.setOnCheckedChangeListener((b, isChecked) -> {
                         if (isChecked && !toolbarOrder.contains(hid)) {
@@ -5256,6 +5602,9 @@ public class MainActivity extends AppCompatActivity {
             settings.put("restoreLastSession", restoreLastSession);
             settings.put("customHomeUrl", customHomeUrl);
             settings.put("autoHideBottomBar", autoHideBottomBar);
+            settings.put("darkBgStyle", darkBgStyle);
+            settings.put("weatherCity", weatherCity);
+            backup.put("adblockWhitelist", getAdblockWhitelistArray());
             backup.put("settings", settings);
 
             JSONObject filtersEnabled = new JSONObject();
@@ -5378,6 +5727,9 @@ public class MainActivity extends AppCompatActivity {
             if (data.has("userFilterRules")) {
                 saveUserFilterRules(data.getJSONArray("userFilterRules"));
             }
+            if (data.has("adblockWhitelist")) {
+                saveAdblockWhitelistArray(data.getJSONArray("adblockWhitelist"));
+            }
 
             if (data.has("adFiltersEnabled")) {
                 JSONObject fe = data.getJSONObject("adFiltersEnabled");
@@ -5427,6 +5779,8 @@ public class MainActivity extends AppCompatActivity {
                 restoreLastSession = st.optBoolean("restoreLastSession", restoreLastSession);
                 customHomeUrl = st.optString("customHomeUrl", customHomeUrl);
                 autoHideBottomBar = st.optBoolean("autoHideBottomBar", autoHideBottomBar);
+                darkBgStyle = st.optString("darkBgStyle", darkBgStyle);
+                weatherCity = st.optString("weatherCity", weatherCity);
 
                 prefs.edit()
                         .putBoolean("ui_dark_theme", isDarkTheme)
@@ -5441,6 +5795,8 @@ public class MainActivity extends AppCompatActivity {
                         .putBoolean("startup_restore_session", restoreLastSession)
                         .putString("custom_home_url", customHomeUrl)
                         .putBoolean("auto_hide_bottom_bar", autoHideBottomBar)
+                        .putString("dark_bg_style", darkBgStyle)
+                        .putString("weather_city_v1", weatherCity)
                         .apply();
                 applyUiTheme();
                 applyForceDarkToAllTabs();
@@ -5634,27 +5990,104 @@ public class MainActivity extends AppCompatActivity {
     private void startNativeDownload(String url, String userAgent, String contentDisposition, String mimeType, String refererUrl) {
         if (TextUtils.isEmpty(url)) return;
         ensureNotificationPermissionIfNeeded();
+        String suggestedName = resolveDownloadFilename(url, contentDisposition, mimeType);
+        showDownloadConfirmDialog(url, userAgent, mimeType, refererUrl, suggestedName);
+    }
 
+    private void showDownloadConfirmDialog(String url, String userAgent, String mimeType, String refererUrl, String suggestedName) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        TextView title = new TextView(this);
+        title.setText("⬇ Preuzimanje datoteke");
+        title.setTextColor(cPrimary());
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        title.setPadding(0, 0, 0, dp(4));
+        box.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText("Želiš li spremiti u mapu Downloads ili odabrati drugu lokaciju?");
+        sub.setTextColor(cMuted());
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        sub.setPadding(0, 0, 0, dp(10));
+        box.addView(sub);
+
+        EditText etName = styledDialogInput("Naziv datoteke", suggestedName, false);
+        box.addView(etName, marginBottom(dp(12)));
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        Button btnDefault = makePillActionButton("⬇ Spremi u Downloads", cPrimary(), cOnPrimary());
+        btnDefault.setOnClickListener(v -> {
+            String finalName = etName.getText().toString().trim();
+            if (TextUtils.isEmpty(finalName)) finalName = suggestedName;
+            finalName = finalName.replaceAll("[\\\\/:*?\"<>|]", "_");
+            dialog.dismiss();
+            executeDefaultDownload(url, userAgent, mimeType, refererUrl, finalName);
+        });
+        box.addView(btnDefault, marginBottom(dp(8)));
+
+        Button btnPickLoc = makePillActionButton("📁 Promijeni lokaciju...", cSurfaceAlt(), cMint());
+        btnPickLoc.setBackground(pillBg(cSurfaceAlt(), cMint(), 1, 20));
+        btnPickLoc.setOnClickListener(v -> {
+            String finalName = etName.getText().toString().trim();
+            if (TextUtils.isEmpty(finalName)) finalName = suggestedName;
+            finalName = finalName.replaceAll("[\\\\/:*?\"<>|]", "_");
+            dialog.dismiss();
+
+            if (url.startsWith("blob:")) {
+                BrowserTab t = getCurrentTab();
+                if (t != null && t.webView != null) {
+                    t.webView.evaluateJavascript(
+                            "if(window.__hudFetchBlobDownload){window.__hudFetchBlobDownload(" + JSONObject.quote(url) + "," + JSONObject.quote(finalName) + ");}",
+                            null
+                    );
+                }
+                return;
+            }
+            pendingDlUrl = url;
+            pendingDlUa = userAgent == null ? "" : userAgent;
+            pendingDlReferer = refererUrl == null ? "" : refererUrl;
+            pendingDlMime = TextUtils.isEmpty(mimeType) ? "*/*" : mimeType;
+            pendingDlFileName = finalName;
+
+            Intent createInt = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            createInt.addCategory(Intent.CATEGORY_OPENABLE);
+            createInt.setType(pendingDlMime.contains("*") ? "*/*" : pendingDlMime);
+            createInt.putExtra(Intent.EXTRA_TITLE, finalName);
+            saveDownloadAsLauncher.launch(createInt);
+        });
+        box.addView(btnPickLoc, marginBottom(dp(8)));
+
+        Button btnCancel = makePillActionButton("Odustani", cBg(), cMuted());
+        btnCancel.setBackground(pillBg(cBg(), cBorder(), 1, 20));
+        btnCancel.setOnClickListener(v -> dialog.dismiss());
+        box.addView(btnCancel);
+
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
+    private void executeDefaultDownload(String url, String userAgent, String mimeType, String refererUrl, String fileName) {
         if (url.startsWith("blob:")) {
             BrowserTab t = getCurrentTab();
             if (t != null && t.webView != null) {
-                String hint = resolveDownloadFilename(url, contentDisposition, mimeType);
                 t.webView.evaluateJavascript(
-                        "if(window.__hudFetchBlobDownload){window.__hudFetchBlobDownload(" + JSONObject.quote(url) + "," + JSONObject.quote(hint) + ");}",
+                        "if(window.__hudFetchBlobDownload){window.__hudFetchBlobDownload(" + JSONObject.quote(url) + "," + JSONObject.quote(fileName) + ");}",
                         null
                 );
             }
             return;
         }
-
         if (url.startsWith("data:")) {
-            saveDataUrlToDownloads(url, resolveDownloadFilename(url, contentDisposition, mimeType));
+            saveDataUrlToDownloads(url, fileName);
             return;
         }
-
         try {
             DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-            String fileName = resolveDownloadFilename(url, contentDisposition, mimeType);
             String cookies = CookieManager.getInstance().getCookie(url);
             if (cookies != null) req.addRequestHeader("Cookie", cookies);
             if (!TextUtils.isEmpty(userAgent)) req.addRequestHeader("User-Agent", userAgent);
@@ -5677,6 +6110,54 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception e) {
             Toast.makeText(this, "Neuspješno preuzimanje: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void downloadToCustomUri(final Uri destUri, final String url, final String userAgent, final String refererUrl, final String mimeType, final String fileName) {
+        Toast.makeText(this, "⬇ Spremam " + fileName + "...", Toast.LENGTH_SHORT).show();
+        bgExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                if (url.startsWith("data:")) {
+                    int comma = url.indexOf(',');
+                    if (comma < 0) return;
+                    String meta = url.substring(5, comma);
+                    String payload = url.substring(comma + 1);
+                    byte[] bytes = meta.toLowerCase(Locale.ROOT).contains("base64")
+                            ? Base64.decode(payload, Base64.DEFAULT)
+                            : URLDecoder.decode(payload, "UTF-8").getBytes(StandardCharsets.UTF_8);
+                    try (OutputStream os = getContentResolver().openOutputStream(destUri)) {
+                        if (os != null) os.write(bytes);
+                    }
+                } else {
+                    conn = (HttpURLConnection) new URL(url).openConnection();
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(30000);
+                    conn.setInstanceFollowRedirects(true);
+                    String cookies = CookieManager.getInstance().getCookie(url);
+                    if (cookies != null) conn.setRequestProperty("Cookie", cookies);
+                    if (!TextUtils.isEmpty(userAgent)) conn.setRequestProperty("User-Agent", userAgent);
+                    if (!TextUtils.isEmpty(refererUrl) && refererUrl.startsWith("http")) {
+                        conn.setRequestProperty("Referer", refererUrl);
+                    }
+                    try (InputStream is = conn.getInputStream();
+                         OutputStream os = getContentResolver().openOutputStream(destUri)) {
+                        if (os != null) {
+                            byte[] buf = new byte[16384];
+                            int n;
+                            while ((n = is.read(buf)) > 0) os.write(buf, 0, n);
+                        }
+                    }
+                }
+                runOnUiThread(() -> {
+                    recordDownloadEntry(fileName, url, mimeType, -1L, destUri.toString(), "");
+                    Toast.makeText(this, "✓ Spremljeno: " + fileName, Toast.LENGTH_LONG).show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(this, "Greška pri spremanju na odabranu lokaciju", Toast.LENGTH_LONG).show());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
     }
 
     private void saveDataUrlToDownloads(String dataUrl, String suggestedName) {
@@ -5924,10 +6405,10 @@ public class MainActivity extends AppCompatActivity {
 
         AlertDialog dialog = new AlertDialog.Builder(this).setView(wrapper).create();
 
-        // 1. Top Quick-Nav Strip (5 monochrome icon + label columns: Naprijed | Osvježi | Početna | Bookmark | Pronađi)
+        // 1. Top Quick-Nav Strip (Naprijed | Osvježi | Početna | Bookmark | Pronađi)
         LinearLayout topStrip = new LinearLayout(this);
         topStrip.setOrientation(LinearLayout.HORIZONTAL);
-        topStrip.setPadding(dp(8), dp(12), dp(8), dp(10));
+        topStrip.setPadding(dp(8), dp(12), dp(8), dp(8));
 
         addMinimalTopAction(topStrip, "→", "Naprijed", v -> {
             dialog.dismiss();
@@ -5953,11 +6434,72 @@ public class MainActivity extends AppCompatActivity {
 
         wrapper.addView(topStrip);
 
-        // Subtle status caption when on a webpage
+        // 2. NEW TOP QUICK-OPTION ROWS (Active options glow in MINT #34d399)
         String activeUa = getEffectiveUaMode(host);
+        boolean adActive = globalAdblockEnabled && (!hasHost || (isSiteAdblockEnabled(host) && !isHostWhitelisted(host)));
+        boolean desktopActive = UA_MODE_DESKTOP.equals(activeUa);
+
+        LinearLayout quickRow1 = new LinearLayout(this);
+        quickRow1.setOrientation(LinearLayout.HORIZONTAL);
+        quickRow1.setPadding(dp(10), dp(4), dp(10), dp(4));
+
+        addMintQuickTile(quickRow1, "🛡", "AdBlocker", adActive, v -> {
+            toggleGlobalAdblock();
+            dialog.dismiss();
+            if (hasHost) tab.webView.reload();
+        });
+        addMintQuickTile(quickRow1, "🌐", "Translate", tab.isTranslated, v -> {
+            dialog.dismiss();
+            toggleFullPageTranslate();
+        });
+        addMintQuickTile(quickRow1, "🖥", "Desktop", desktopActive, v -> {
+            String nextUa = desktopActive ? UA_MODE_CHROME : UA_MODE_DESKTOP;
+            setUaModeForCurrentContext(host, nextUa);
+            applyPerSiteSettingsBeforeLoad(tab, host);
+            updateBottomBarUi();
+            dialog.dismiss();
+            if (hasHost) {
+                String targetUrl = rewriteUrlForDesktopIfNeeded(tab.url, nextUa);
+                if (!targetUrl.equals(tab.url)) tab.webView.loadUrl(targetUrl);
+                else tab.webView.reload();
+            }
+            Toast.makeText(this, !desktopActive ? "🖥 Desktop način UKLJUČEN" : "Desktop način ISKLJUČEN", Toast.LENGTH_SHORT).show();
+        });
+        addMintQuickTile(quickRow1, "🕒", "History", false, v -> {
+            dialog.dismiss();
+            showHistoryDialog();
+        });
+        wrapper.addView(quickRow1);
+
+        LinearLayout quickRow2 = new LinearLayout(this);
+        quickRow2.setOrientation(LinearLayout.HORIZONTAL);
+        quickRow2.setPadding(dp(10), dp(2), dp(10), dp(8));
+
+        addMintQuickTile(quickRow2, "⛶", "Full Screen", isFullScreenMode, v -> {
+            dialog.dismiss();
+            toggleFullScreenMode();
+        });
+        addMintQuickTile(quickRow2, "✋", "One Hand", isOneHandMode, v -> {
+            dialog.dismiss();
+            toggleOneHandMode();
+        });
+        addMintQuickTile(quickRow2, "🎯", "Picker", false, v -> {
+            dialog.dismiss();
+            if (!hasHost) {
+                Toast.makeText(this, "Otvori web stranicu prvo", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            tab.webView.evaluateJavascript("if(window.__hudStartPicker){window.__hudStartPicker();}", null);
+        });
+        addMintQuickTile(quickRow2, "✓", "Whitelist", hasHost && isHostWhitelisted(host), v -> {
+            dialog.dismiss();
+            showAdblockWhitelistDialog();
+        });
+        wrapper.addView(quickRow2);
+
         if (hasHost) {
             String uaTag = UA_MODE_GOOGLEBOT.equals(activeUa) ? "   •   🤖 Googlebot"
-                    : (UA_MODE_DESKTOP.equals(activeUa) ? "   •   🖥 Desktop" : "");
+                    : (desktopActive ? "   •   🖥 Desktop" : "");
             TextView hostInfo = new TextView(this);
             hostInfo.setText(host + "   •   Blokirano oglasa: " + tab.blockedAds + uaTag);
             hostInfo.setTextColor(cMuted());
@@ -5969,20 +6511,15 @@ public class MainActivity extends AppCompatActivity {
 
         addHairlineDivider(wrapper);
 
-        // 2. Spacious Minimal Vertical List separated by subtle 1px hairline dividers
+        // 3. Clean Minimal Vertical List
         ScrollView scroll = new ScrollView(this);
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(14), dp(4), dp(14), dp(14));
 
-        // --- Core Data & Pages ---
         addMinimalListRow(list, "★", "Zabilješke (Bookmarks)", null, v -> {
             dialog.dismiss();
             showBookmarksDialog();
-        });
-        addMinimalListRow(list, "🕒", "Povijest (History)", null, v -> {
-            dialog.dismiss();
-            showHistoryDialog();
         });
         addMinimalListRow(list, "⬇", "Preuzimanja (Downloads)", null, v -> {
             dialog.dismiss();
@@ -6003,7 +6540,6 @@ public class MainActivity extends AppCompatActivity {
             });
         }
 
-        // --- Quick Toggles (Right-aligned monochrome switches) ---
         addMinimalSectionLabel(list, "BRZE OPCIJE");
 
         addMinimalSwitchRow(list, "◐", "Force Dark za webove", globalForceDark, checked -> {
@@ -6011,13 +6547,6 @@ public class MainActivity extends AppCompatActivity {
             prefs.edit().putBoolean("global_force_dark", checked).apply();
             applyForceDarkToAllTabs();
             updateBottomBarUi();
-        });
-
-        addMinimalSwitchRow(list, "🛡", "AdBlocker", globalAdblockEnabled, checked -> {
-            globalAdblockEnabled = checked;
-            prefs.edit().putBoolean("global_adblock", checked).apply();
-            updateBottomBarUi();
-            if (hasHost) tab.webView.reload();
         });
 
         addMinimalSwitchRow(list, "🤖", "Googlebot (User-Agent)", UA_MODE_GOOGLEBOT.equals(activeUa), checked -> {
@@ -6030,46 +6559,17 @@ public class MainActivity extends AppCompatActivity {
             Toast.makeText(this, checked ? "🤖 User-Agent: Googlebot" : "User-Agent: Android Chrome", Toast.LENGTH_SHORT).show();
         });
 
-        addMinimalSwitchRow(list, "🖥", "Stolno računalo (Desktop)", UA_MODE_DESKTOP.equals(activeUa), checked -> {
-            String nextUa = checked ? UA_MODE_DESKTOP : UA_MODE_CHROME;
-            setUaModeForCurrentContext(host, nextUa);
-            applyPerSiteSettingsBeforeLoad(tab, host);
-            updateBottomBarUi();
-            dialog.dismiss();
-            if (hasHost) tab.webView.reload();
-            Toast.makeText(this, checked ? "🖥 User-Agent: Desktop" : "User-Agent: Android Chrome", Toast.LENGTH_SHORT).show();
-        });
-
-        addMinimalSwitchRow(list, "⛶", "Puni zaslon (Full Screen)", isFullScreenMode, checked -> {
-            if (isFullScreenMode != checked) {
-                dialog.dismiss();
-                toggleFullScreenMode();
-            }
-        });
-
-        addMinimalSwitchRow(list, "✋", "Jednoručni rad (One Hand)", isOneHandMode, checked -> {
-            if (isOneHandMode != checked) {
-                dialog.dismiss();
-                toggleOneHandMode();
-            }
-        });
-
         addMinimalSwitchRow(list, "↕", "Auto-sakrij donju traku", autoHideBottomBar, checked -> {
             autoHideBottomBar = checked;
             prefs.edit().putBoolean("auto_hide_bottom_bar", checked).apply();
             if (!checked) setBottomBarAutoHidden(false);
         });
 
-        // --- Page Tools ---
         addMinimalSectionLabel(list, "ALATI STRANICE");
 
         addMinimalListRow(list, "📥", "Spremi za offline čitanje", null, v -> {
             dialog.dismiss();
             saveCurrentPageOffline();
-        });
-        addMinimalListRow(list, "🌐", "Google Translate", translateTargetLang.toUpperCase(Locale.ROOT), v -> {
-            dialog.dismiss();
-            toggleFullPageTranslate();
         });
         addMinimalListRow(list, "📖", "Način čitanja (Reader Mode)", null, v -> {
             dialog.dismiss();
@@ -6078,14 +6578,6 @@ public class MainActivity extends AppCompatActivity {
         addMinimalListRow(list, "📄", "Izvezi stranicu u PDF", null, v -> {
             dialog.dismiss();
             exportCurrentPageToPdf();
-        });
-        addMinimalListRow(list, "🎯", "Blokiraj element (Picker)", null, v -> {
-            dialog.dismiss();
-            if (!hasHost) {
-                Toast.makeText(this, "Otvori web stranicu prvo", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            tab.webView.evaluateJavascript("if(window.__hudStartPicker){window.__hudStartPicker();}", null);
         });
 
         int customBlockedCount = hasHost ? getSiteBlockedSelectors(host).length() : 0;
@@ -6104,7 +6596,6 @@ public class MainActivity extends AppCompatActivity {
             });
         }
 
-        // --- Per-Site Controls ---
         if (hasHost) {
             addMinimalSectionLabel(list, "DOMENA: " + host.toUpperCase(Locale.ROOT));
 
@@ -6130,12 +6621,16 @@ public class MainActivity extends AppCompatActivity {
             });
         }
 
-        // --- Settings & System ---
         addMinimalSectionLabel(list, "POSTAVKE I SUSTAV");
 
         addMinimalListRow(list, "🛡", "Ad filteri i ažuriranje", "8 lista", v -> {
             dialog.dismiss();
             showAdFilterManagerDialog();
+        });
+
+        addMinimalListRow(list, "✓", "AdBlock Whitelist", String.valueOf(adblockWhitelistHosts.size()), v -> {
+            dialog.dismiss();
+            showAdblockWhitelistDialog();
         });
 
         addMinimalListRow(list, "⚙", "Ikone donje trake", null, v -> {
@@ -6161,6 +6656,41 @@ public class MainActivity extends AppCompatActivity {
             showMainMenuDialog();
         });
 
+        if (isDarkTheme) {
+            LinearLayout bgStyleRow = new LinearLayout(this);
+            bgStyleRow.setOrientation(LinearLayout.HORIZONTAL);
+            bgStyleRow.setPadding(dp(3), dp(3), dp(3), dp(3));
+            bgStyleRow.setBackground(pillBg(cBg(), cBorder(), 1, 12));
+
+            TextView btnBlack = makeBarButton("Potpuno crna", 11.5f, !isDarkGrayBg() ? cOnPrimary() : cText());
+            btnBlack.setBackground(pillBg(!isDarkGrayBg() ? cMint() : Color.TRANSPARENT, Color.TRANSPARENT, 0, 10));
+            btnBlack.setOnClickListener(v -> {
+                darkBgStyle = "black";
+                prefs.edit().putString("dark_bg_style", "black").apply();
+                applyUiTheme();
+                dialog.dismiss();
+                showMainMenuDialog();
+            });
+            bgStyleRow.addView(btnBlack, new LinearLayout.LayoutParams(0, dp(32), 1f));
+
+            TextView btnGray = makeBarButton("Tamno siva", 11.5f, isDarkGrayBg() ? cOnPrimary() : cText());
+            btnGray.setBackground(pillBg(isDarkGrayBg() ? cMint() : Color.TRANSPARENT, Color.TRANSPARENT, 0, 10));
+            btnGray.setOnClickListener(v -> {
+                darkBgStyle = "gray";
+                prefs.edit().putString("dark_bg_style", "gray").apply();
+                applyUiTheme();
+                dialog.dismiss();
+                showMainMenuDialog();
+            });
+            bgStyleRow.addView(btnGray, new LinearLayout.LayoutParams(0, dp(32), 1f));
+
+            LinearLayout.LayoutParams bgLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            bgLp.setMargins(0, dp(8), 0, dp(6));
+            list.addView(bgStyleRow, bgLp);
+        }
+
         addMinimalSwitchRow(list, "🍪", "Cookie-Banner Killer", globalCookieKiller, checked -> {
             globalCookieKiller = checked;
             prefs.edit().putBoolean("global_cookie_killer", checked).apply();
@@ -6177,7 +6707,6 @@ public class MainActivity extends AppCompatActivity {
             for (BrowserTab t : tabs) t.webView.backgroundPlayEnabled = checked;
         });
 
-        // Backup row
         LinearLayout backupRow = new LinearLayout(this);
         backupRow.setOrientation(LinearLayout.HORIZONTAL);
         backupRow.setPadding(0, dp(10), 0, dp(6));
@@ -6214,11 +6743,44 @@ public class MainActivity extends AppCompatActivity {
         });
 
         scroll.addView(list);
-        int maxMenuH = (int) (getResources().getDisplayMetrics().heightPixels * 0.72f);
+        int maxMenuH = (int) (getResources().getDisplayMetrics().heightPixels * 0.64f);
         wrapper.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxMenuH));
 
         dialog.show();
         styleBottomSheetDialog(dialog);
+    }
+
+    private void addMintQuickTile(LinearLayout parent, String icon, String label, boolean active, View.OnClickListener click) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER);
+        tile.setPadding(dp(4), dp(8), dp(4), dp(8));
+        tile.setClickable(true);
+        tile.setFocusable(true);
+        tile.setBackground(pillBg(active ? cMintBg() : cBg(), active ? cMint() : cBorder(), 1, 12));
+        tile.setOnClickListener(click);
+
+        TextView tvIcon = new TextView(this);
+        tvIcon.setText(icon);
+        tvIcon.setTextColor(active ? cMint() : cText());
+        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        tvIcon.setGravity(Gravity.CENTER);
+        tile.addView(tvIcon);
+
+        TextView tvLabel = new TextView(this);
+        tvLabel.setText(label);
+        tvLabel.setTextColor(active ? cMint() : cMuted());
+        tvLabel.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        tvLabel.setGravity(Gravity.CENTER);
+        tvLabel.setSingleLine(true);
+        tvLabel.setEllipsize(TextUtils.TruncateAt.END);
+        tvLabel.setPadding(0, dp(3), 0, 0);
+        tile.addView(tvLabel);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp.setMargins(dp(3), 0, dp(3), 0);
+        parent.addView(tile, lp);
     }
 
     private void addMinimalTopAction(LinearLayout parent, String icon, String label, View.OnClickListener click) {
@@ -6332,6 +6894,7 @@ public class MainActivity extends AppCompatActivity {
         row.addView(tvLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         Switch sw = new Switch(this);
+        styleGreenSwitch(sw);
         sw.setChecked(initial);
         sw.setOnCheckedChangeListener((btn, isChecked) -> cb.onChanged(isChecked));
         row.addView(sw);
@@ -6392,6 +6955,7 @@ public class MainActivity extends AppCompatActivity {
         row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         Switch sw = new Switch(this);
+        styleGreenSwitch(sw);
         sw.setChecked(initial);
         sw.setOnCheckedChangeListener((buttonView, isChecked) -> cb.onChanged(isChecked));
         row.addView(sw);
@@ -6528,12 +7092,19 @@ public class MainActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
+        public String getDarkBgHex() {
+            return isDarkGrayBg() ? "#16181c" : "#000000";
+        }
+
+        @JavascriptInterface
         public String getConfig(String host) {
             try {
                 JSONObject o = new JSONObject();
                 o.put("cookieKiller", globalCookieKiller);
                 o.put("forceDark", isSiteForceDark(host));
                 o.put("forceDarkSmart", !hasSiteForceDarkOverride(host));
+                o.put("darkBgStyle", darkBgStyle);
+                o.put("desktopMode", UA_MODE_DESKTOP.equals(getEffectiveUaMode(host)));
                 o.put("backgroundPlay", globalBackgroundPlay);
                 o.put("targetLang", translateTargetLang);
                 o.put("blockedSelectors", getSiteBlockedSelectors(host));
@@ -6549,11 +7120,29 @@ public class MainActivity extends AppCompatActivity {
             try {
                 JSONObject o = new JSONObject();
                 o.put("darkTheme", isDarkTheme);
+                o.put("darkBgStyle", darkBgStyle);
                 o.put("globalAdblock", globalAdblockEnabled);
+                o.put("weatherCity", weatherCity);
+                String wCache = prefs.getString("weather_cache_json", "");
+                if (!TextUtils.isEmpty(wCache)) {
+                    o.put("weatherCache", new JSONObject(wCache));
+                }
                 return o.toString();
             } catch (Exception e) {
                 return "{}";
             }
+        }
+
+        @JavascriptInterface
+        public void requestWeather(final String city, final boolean forceNetwork) {
+            fetchHrtWeatherAsync(tab, city, forceNetwork);
+        }
+
+        @JavascriptInterface
+        public void setWeatherCity(final String city) {
+            if (TextUtils.isEmpty(city)) return;
+            weatherCity = city.trim();
+            prefs.edit().putString("weather_city_v1", weatherCity).apply();
         }
 
         @JavascriptInterface
