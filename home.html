@@ -245,18 +245,19 @@
       display: none;
       width: 100%;
       justify-content: center;
-      gap: 6px;
+      flex-wrap: wrap;
+      gap: 4px;
       margin-top: 2px;
     }
 
     .tile-mv {
-      width: 24px;
-      height: 20px;
+      width: 22px;
+      height: 19px;
       border-radius: 6px;
       border: 1px solid var(--border-strong);
       background: var(--surface-alt);
       color: var(--text);
-      font-size: 10px;
+      font-size: 9.5px;
       font-weight: 900;
       display: grid;
       place-items: center;
@@ -527,11 +528,12 @@
     function moveShortcut(e, index, delta) {
       e.stopPropagation();
       const items = loadDials();
-      const target = index + delta;
-      if (target < 0 || target >= items.length) return;
-      const tmp = items[index];
-      items[index] = items[target];
-      items[target] = tmp;
+      if (!items.length) return;
+      const rawTarget = index + delta;
+      const target = Math.max(0, Math.min(items.length - 1, rawTarget));
+      if (target === index) return;
+      const [moved] = items.splice(index, 1);
+      items.splice(target, 0, moved);
       saveDials(items);
       renderDials();
     }
@@ -559,8 +561,10 @@
           '</div>' +
           '<div class="tile-name"></div>' +
           '<div class="tile-move-row">' +
-            '<button type="button" class="tile-mv mv-left">◀</button>' +
-            '<button type="button" class="tile-mv mv-right">▶</button>' +
+            '<button type="button" class="tile-mv mv-left" title="Pomakni lijevo">◀</button>' +
+            '<button type="button" class="tile-mv mv-right" title="Pomakni desno">▶</button>' +
+            '<button type="button" class="tile-mv mv-up" title="Red iznad">▲</button>' +
+            '<button type="button" class="tile-mv mv-down" title="Red ispod">▼</button>' +
           '</div>';
 
         const avatar = div.querySelector('.tile-avatar');
@@ -586,6 +590,8 @@
         div.querySelector('.tile-del').onclick = (ev) => deleteShortcut(ev, item.url);
         div.querySelector('.mv-left').onclick = (ev) => moveShortcut(ev, idx, -1);
         div.querySelector('.mv-right').onclick = (ev) => moveShortcut(ev, idx, 1);
+        div.querySelector('.mv-up').onclick = (ev) => moveShortcut(ev, idx, -4);
+        div.querySelector('.mv-down').onclick = (ev) => moveShortcut(ev, idx, 4);
         grid.appendChild(div);
       });
     }
