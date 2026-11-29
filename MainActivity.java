@@ -14,6 +14,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -58,6 +59,7 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -109,6 +111,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
@@ -145,6 +148,12 @@ public class MainActivity extends AppCompatActivity {
 
     private static final List<String> DEFAULT_TOOLBAR_ORDER = Arrays.asList(
             "back", "url", "translate", "adblock", "tabs", "menu"
+    );
+
+    private static final List<String> ALL_TOOLBAR_IDS = Arrays.asList(
+            "back", "home", "url", "bookmarks", "history", "downloads",
+            "offline", "find", "translate", "adblock", "darken", "googlebot",
+            "fullscreen", "onehand", "tabs", "menu"
     );
 
     private static class AdFilterDef {
@@ -206,6 +215,12 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout findBarContainer;
     private EditText findInput;
     private TextView findCountText;
+    private LinearLayout urlOverlayPanel;
+    private LinearLayout copiedTextRow;
+    private TextView copiedTextLabel;
+    private TextView btnCopiedEye;
+    private ScrollView urlOverlayScroll;
+    private LinearLayout quickDialGridContainer;
     private LinearLayout autocompleteContainer;
     private ProgressBar progressBar;
     private View bottomDivider;
@@ -216,7 +231,9 @@ public class MainActivity extends AppCompatActivity {
     private View customVideoView;
     private WebChromeClient.CustomViewCallback customVideoCallback;
 
+    private LinearLayout urlBarWrapper;
     private EditText urlInput;
+    private TextView btnUrlClear;
     private TextView btnBack;
     private TextView btnHome;
     private TextView btnBookmarks;
@@ -227,6 +244,7 @@ public class MainActivity extends AppCompatActivity {
     private TextView btnTranslate;
     private TextView btnAdblock;
     private TextView btnDarken;
+    private TextView btnGooglebot;
     private TextView btnFullScreen;
     private TextView btnOneHand;
     private TextView btnTabsBadge;
@@ -274,6 +292,10 @@ public class MainActivity extends AppCompatActivity {
     private int scrollAccumY = 0;
     private long lastAutoHideToggleMs = 0L;
     private boolean suppressAutocomplete = false;
+    private boolean copiedTextRevealed = false;
+    private String currentClipboardText = "";
+    private boolean urlUserTyped = false;
+    private final Map<String, Bitmap> faviconCache = new ConcurrentHashMap<>();
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private Runnable hideUndoRunnable;
@@ -602,7 +624,10 @@ public class MainActivity extends AppCompatActivity {
         floatingMenuBtn.setAlpha(0.75f);
         floatingMenuBtn.setVisibility(View.GONE);
         floatingMenuBtn.setOnClickListener(v -> {
-            if (toolbarOrder.isEmpty()) {
+            boolean noMenuAccess = !toolbarOrder.contains("menu") && !toolbarOrder.contains("tabs");
+            if (bottomBarAutoHidden && !toolbarOrder.isEmpty()) {
+                setBottomBarAutoHidden(false);
+            } else if (toolbarOrder.isEmpty() || noMenuAccess) {
                 showMainMenuDialog();
             } else {
                 setBottomBarAutoHidden(false);
@@ -617,6 +642,106 @@ public class MainActivity extends AppCompatActivity {
         fmLp.rightMargin = dp(12);
         fmLp.bottomMargin = dp(14);
         swipeWrapper.addView(floatingMenuBtn, fmLp);
+
+        // Soul-style Quick Dial + Copied Text + Autocomplete Overlay Panel (shown when URL bar is tapped)
+        urlOverlayPanel = new LinearLayout(this);
+        urlOverlayPanel.setOrientation(LinearLayout.VERTICAL);
+        urlOverlayPanel.setVisibility(View.GONE);
+        urlOverlayPanel.setClickable(true);
+        urlOverlayPanel.setFocusable(true);
+
+        View topScrim = new View(this);
+        topScrim.setBackgroundColor(Color.parseColor("#88000000"));
+        topScrim.setOnClickListener(v -> dismissUrlOverlayPanel());
+        urlOverlayPanel.addView(topScrim, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42)
+        ));
+
+        LinearLayout overlaySheet = new LinearLayout(this);
+        overlaySheet.setOrientation(LinearLayout.VERTICAL);
+        overlaySheet.setId(View.generateViewId());
+        overlaySheet.setTag("overlay_sheet");
+        overlaySheet.setBackgroundColor(Color.BLACK);
+
+        // Top Copied Text bar (Soul Browser style: 📋 Copied text   👁   ⌄)
+        copiedTextRow = new LinearLayout(this);
+        copiedTextRow.setOrientation(LinearLayout.HORIZONTAL);
+        copiedTextRow.setGravity(Gravity.CENTER_VERTICAL);
+        copiedTextRow.setPadding(dp(14), dp(10), dp(10), dp(10));
+
+        TextView clipIcon = new TextView(this);
+        clipIcon.setText("📋");
+        clipIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        clipIcon.setPadding(0, 0, dp(10), 0);
+        copiedTextRow.addView(clipIcon);
+
+        copiedTextLabel = new TextView(this);
+        copiedTextLabel.setText("Copied text");
+        copiedTextLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        copiedTextLabel.setSingleLine(true);
+        copiedTextLabel.setEllipsize(TextUtils.TruncateAt.END);
+        copiedTextLabel.setOnClickListener(v -> {
+            if (!TextUtils.isEmpty(currentClipboardText)) {
+                String target = currentClipboardText;
+                dismissUrlOverlayPanel();
+                navigateCurrentTab(target);
+            }
+        });
+        copiedTextRow.addView(copiedTextLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        btnCopiedEye = makeBarButton("👁", 15f, cText());
+        btnCopiedEye.setOnClickListener(v -> {
+            copiedTextRevealed = !copiedTextRevealed;
+            updateCopiedTextBarLabel();
+        });
+        LinearLayout.LayoutParams eyeLp = new LinearLayout.LayoutParams(dp(36), dp(32));
+        eyeLp.setMargins(dp(4), 0, dp(2), 0);
+        copiedTextRow.addView(btnCopiedEye, eyeLp);
+
+        TextView btnOverlayDown = makeBarButton("⌄", 19f, cText());
+        btnOverlayDown.setOnClickListener(v -> dismissUrlOverlayPanel());
+        copiedTextRow.addView(btnOverlayDown, new LinearLayout.LayoutParams(dp(36), dp(32)));
+
+        LinearLayout.LayoutParams clipRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        clipRowLp.setMargins(dp(10), dp(10), dp(10), dp(6));
+        overlaySheet.addView(copiedTextRow, clipRowLp);
+
+        // Scrollable area holding Quick Dial 5-column Grid OR Autocomplete suggestions
+        urlOverlayScroll = new ScrollView(this);
+        urlOverlayScroll.setFillViewport(true);
+
+        LinearLayout overlayContentHost = new LinearLayout(this);
+        overlayContentHost.setOrientation(LinearLayout.VERTICAL);
+
+        quickDialGridContainer = new LinearLayout(this);
+        quickDialGridContainer.setOrientation(LinearLayout.VERTICAL);
+        quickDialGridContainer.setPadding(dp(8), dp(6), dp(8), dp(14));
+        overlayContentHost.addView(quickDialGridContainer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        autocompleteContainer = new LinearLayout(this);
+        autocompleteContainer.setOrientation(LinearLayout.VERTICAL);
+        autocompleteContainer.setVisibility(View.GONE);
+        autocompleteContainer.setPadding(dp(10), dp(6), dp(10), dp(10));
+        overlayContentHost.addView(autocompleteContainer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        urlOverlayScroll.addView(overlayContentHost);
+        overlaySheet.addView(urlOverlayScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ));
+
+        urlOverlayPanel.addView(overlaySheet, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ));
+
+        swipeWrapper.addView(urlOverlayPanel, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
 
         rootLayout.addView(swipeWrapper, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
@@ -711,15 +836,6 @@ public class MainActivity extends AppCompatActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
-        // 2. URL Autocomplete Container (appears right above bottom bar when typing)
-        autocompleteContainer = new LinearLayout(this);
-        autocompleteContainer.setOrientation(LinearLayout.VERTICAL);
-        autocompleteContainer.setVisibility(View.GONE);
-        autocompleteContainer.setPadding(dp(8), dp(6), dp(8), dp(4));
-        rootLayout.addView(autocompleteContainer, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-
         // 3. Progress Bar above Bottom Address Bar
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(100);
@@ -801,20 +917,34 @@ public class MainActivity extends AppCompatActivity {
         btnFind = makeBarButton("🔍", 13.5f, cText());
         btnFind.setOnClickListener(v -> showFindBar());
 
+        urlBarWrapper = new LinearLayout(this);
+        urlBarWrapper.setOrientation(LinearLayout.HORIZONTAL);
+        urlBarWrapper.setGravity(Gravity.CENTER_VERTICAL);
+        urlBarWrapper.setPadding(dp(4), 0, dp(4), 0);
+
         urlInput = new EditText(this);
         urlInput.setSingleLine(true);
         urlInput.setEllipsize(TextUtils.TruncateAt.END);
         urlInput.setHint("Search or enter URL...");
         urlInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         urlInput.setImeOptions(EditorInfo.IME_ACTION_GO);
-        urlInput.setPadding(dp(11), dp(6), dp(11), dp(6));
+        urlInput.setBackground(null);
+        urlInput.setPadding(dp(8), dp(6), dp(4), dp(6));
         urlInput.setSelectAllOnFocus(true);
         urlInput.setOnFocusChangeListener((v, hasFocus) -> {
             if (!hasFocus) {
                 hideAutocomplete();
+                if (btnUrlClear != null) btnUrlClear.setVisibility(View.GONE);
             } else {
-                String q = urlInput.getText().toString().trim();
-                if (!q.isEmpty()) updateAutocompleteSuggestions(q);
+                urlUserTyped = false;
+                updateUrlClearButtonVisibility();
+                showUrlOverlayPanel(true);
+            }
+        });
+        urlInput.setOnClickListener(v -> {
+            if (urlOverlayPanel != null && urlOverlayPanel.getVisibility() != View.VISIBLE) {
+                updateUrlClearButtonVisibility();
+                showUrlOverlayPanel(!urlUserTyped || urlInput.getText().toString().trim().isEmpty());
             }
         });
         urlInput.addTextChangedListener(new TextWatcher() {
@@ -823,21 +953,38 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void afterTextChanged(Editable s) {
                 if (suppressAutocomplete || !urlInput.hasFocus()) return;
-                updateAutocompleteSuggestions(s != null ? s.toString().trim() : "");
+                updateUrlClearButtonVisibility();
+                String q = s != null ? s.toString().trim() : "";
+                if (q.isEmpty()) {
+                    urlUserTyped = false;
+                    showUrlOverlayPanel(true);
+                } else {
+                    urlUserTyped = true;
+                    updateAutocompleteSuggestions(q);
+                }
             }
         });
         urlInput.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE
                     || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
                 String raw = urlInput.getText().toString().trim();
-                hideAutocomplete();
-                hideKeyboard();
-                urlInput.clearFocus();
+                dismissUrlOverlayPanel();
                 if (!raw.isEmpty()) navigateCurrentTab(raw);
                 return true;
             }
             return false;
         });
+        urlBarWrapper.addView(urlInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        btnUrlClear = makeBarButton("×", 16f, cMuted());
+        btnUrlClear.setVisibility(View.GONE);
+        btnUrlClear.setOnClickListener(v -> {
+            urlUserTyped = false;
+            urlInput.setText("");
+            urlInput.requestFocus();
+            showUrlOverlayPanel(true);
+        });
+        urlBarWrapper.addView(btnUrlClear, new LinearLayout.LayoutParams(dp(28), dp(28)));
 
         btnTranslate = makeBarButton("Aあ", 11.5f, cPrimary());
         btnTranslate.setOnClickListener(v -> toggleFullPageTranslate());
@@ -878,6 +1025,9 @@ public class MainActivity extends AppCompatActivity {
             toggleGlobalForceDark();
             return true;
         });
+
+        btnGooglebot = makeBarButton("🤖", 13.5f, cText());
+        btnGooglebot.setOnClickListener(v -> toggleGooglebotForCurrentTab());
 
         btnFullScreen = makeBarButton("⛶", 15, cText());
         btnFullScreen.setOnClickListener(v -> toggleFullScreenMode());
@@ -928,7 +1078,7 @@ public class MainActivity extends AppCompatActivity {
             } else if ("url".equals(id)) {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1f);
                 lp.setMargins(dp(3), 0, dp(4), 0);
-                bottomBar.addView(urlInput, lp);
+                bottomBar.addView(urlBarWrapper, lp);
             } else if ("translate".equals(id)) {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(34));
                 lp.setMargins(dp(2), 0, dp(3), 0);
@@ -941,6 +1091,10 @@ public class MainActivity extends AppCompatActivity {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
                 lp.setMargins(dp(2), 0, dp(3), 0);
                 bottomBar.addView(btnDarken, lp);
+            } else if ("googlebot".equals(id)) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
+                lp.setMargins(dp(2), 0, dp(3), 0);
+                bottomBar.addView(btnGooglebot, lp);
             } else if ("fullscreen".equals(id)) {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
                 lp.setMargins(dp(2), 0, dp(3), 0);
@@ -990,18 +1144,258 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void updateUrlClearButtonVisibility() {
+        if (btnUrlClear == null || urlInput == null) return;
+        boolean show = urlInput.hasFocus() && urlInput.getText() != null && urlInput.getText().length() > 0;
+        btnUrlClear.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    private String readClipboardTextSafe() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip()) {
+                ClipData cd = cm.getPrimaryClip();
+                if (cd != null && cd.getItemCount() > 0) {
+                    CharSequence cs = cd.getItemAt(0).coerceToText(this);
+                    if (cs != null) return cs.toString().trim();
+                }
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
+
+    private void updateCopiedTextBarLabel() {
+        if (copiedTextLabel == null || btnCopiedEye == null) return;
+        if (TextUtils.isEmpty(currentClipboardText)) {
+            copiedTextLabel.setText("Quick Dial");
+            copiedTextLabel.setTextColor(cMuted());
+            btnCopiedEye.setVisibility(View.GONE);
+        } else {
+            btnCopiedEye.setVisibility(View.VISIBLE);
+            if (copiedTextRevealed) {
+                copiedTextLabel.setText(currentClipboardText.replace('\n', ' '));
+                copiedTextLabel.setTextColor(cPrimary());
+            } else {
+                copiedTextLabel.setText("Copied text");
+                copiedTextLabel.setTextColor(cText());
+            }
+        }
+    }
+
+    private int getDialBrandColor(String host, String title) {
+        String h = host == null ? "" : host.toLowerCase(Locale.ROOT);
+        if (h.equals("index.hr") || h.endsWith(".index.hr")) return Color.parseColor("#d92121");
+        if (h.equals("google.com") || h.endsWith(".google.com")) return Color.parseColor("#4285f4");
+        if (h.equals("youtube.com") || h.endsWith(".youtube.com")) return Color.parseColor("#ff0000");
+        if (h.equals("jutarnji.hr") || h.endsWith(".jutarnji.hr")) return Color.parseColor("#0284c7");
+        if (h.equals("njuskalo.hr") || h.endsWith(".njuskalo.hr")) return Color.parseColor("#eab308");
+        if (h.equals("github.com") || h.endsWith(".github.com")) return Color.parseColor("#6366f1");
+        if (h.equals("wikipedia.org") || h.endsWith(".wikipedia.org")) return Color.parseColor("#0d9488");
+        if (h.equals("24sata.hr") || h.endsWith(".24sata.hr")) return Color.parseColor("#dc2626");
+        if (h.equals("vecernji.hr") || h.endsWith(".vecernji.hr")) return Color.parseColor("#b91c1c");
+        if (h.equals("facebook.com") || h.endsWith(".facebook.com")) return Color.parseColor("#1877f2");
+        if (h.equals("instagram.com") || h.endsWith(".instagram.com")) return Color.parseColor("#e1306c");
+        if (h.equals("reddit.com") || h.endsWith(".reddit.com")) return Color.parseColor("#ff4500");
+        if (h.equals("telegram.org") || h.endsWith(".telegram.org") || h.equals("t.me")) return Color.parseColor("#229ed9");
+
+        int[] palette = new int[] {
+                Color.parseColor("#3b82f6"), Color.parseColor("#ef4444"), Color.parseColor("#10b981"),
+                Color.parseColor("#f59e0b"), Color.parseColor("#8b5cf6"), Color.parseColor("#ec4899"),
+                Color.parseColor("#06b6d4"), Color.parseColor("#f97316"), Color.parseColor("#22c55e")
+        };
+        String seed = !TextUtils.isEmpty(h) ? h : (title == null ? "w" : title);
+        int hash = 0;
+        for (int i = 0; i < seed.length(); i++) {
+            hash = ((hash << 5) - hash) + seed.charAt(i);
+        }
+        return palette[Math.abs(hash) % palette.length];
+    }
+
+    private GradientDrawable circleBg(int fillColor, int strokeColor, int strokeDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(fillColor);
+        if (strokeDp > 0) d.setStroke(dp(strokeDp), strokeColor);
+        return d;
+    }
+
+    private void loadFaviconIntoView(final String host, final ImageView imgView, final TextView letterView, final FrameLayout circleHolder, final int brandColor) {
+        if (TextUtils.isEmpty(host)) return;
+        imgView.setTag(host);
+        Bitmap cached = faviconCache.get(host);
+        if (cached != null) {
+            imgView.setImageBitmap(cached);
+            imgView.setVisibility(View.VISIBLE);
+            letterView.setVisibility(View.GONE);
+            circleHolder.setBackground(circleBg(cSurfaceAlt(), cBorder(), 1));
+            return;
+        }
+        bgExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                String favUrl = "https://www.google.com/s2/favicons?domain=" + URLEncoder.encode(host, "UTF-8") + "&sz=128";
+                conn = (HttpURLConnection) new URL(favUrl).openConnection();
+                conn.setConnectTimeout(4500);
+                conn.setReadTimeout(4500);
+                conn.setRequestProperty("User-Agent", UA_ANDROID_CHROME);
+                if (conn.getResponseCode() == 200) {
+                    try (InputStream is = conn.getInputStream()) {
+                        Bitmap bmp = BitmapFactory.decodeStream(is);
+                        if (bmp != null && bmp.getWidth() > 0 && bmp.getHeight() > 0) {
+                            faviconCache.put(host, bmp);
+                            runOnUiThread(() -> {
+                                if (host.equals(imgView.getTag())) {
+                                    imgView.setImageBitmap(bmp);
+                                    imgView.setVisibility(View.VISIBLE);
+                                    letterView.setVisibility(View.GONE);
+                                    circleHolder.setBackground(circleBg(cSurfaceAlt(), cBorder(), 1));
+                                }
+                            });
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    private void populateQuickDialOverlayGrid() {
+        if (quickDialGridContainer == null) return;
+        quickDialGridContainer.removeAllViews();
+
+        JSONArray dials = getSpeedDialArray();
+        int total = dials.length();
+        int cols = 5;
+
+        for (int rowStart = 0; rowStart < total; rowStart += cols) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(0, dp(6), 0, dp(8));
+
+            for (int c = 0; c < cols; c++) {
+                int idx = rowStart + c;
+                if (idx >= total) {
+                    row.addView(new View(this), new LinearLayout.LayoutParams(0, dp(1), 1f));
+                    continue;
+                }
+                JSONObject item = dials.optJSONObject(idx);
+                if (item == null) {
+                    row.addView(new View(this), new LinearLayout.LayoutParams(0, dp(1), 1f));
+                    continue;
+                }
+                final String title = item.optString("title", "");
+                final String url = item.optString("url", "");
+                final String host = extractHost(url);
+                final int brandColor = getDialBrandColor(host, title);
+                final String letter = (!TextUtils.isEmpty(title) ? title : (!TextUtils.isEmpty(host) ? host : "?"))
+                        .trim().substring(0, 1).toUpperCase(Locale.ROOT);
+
+                LinearLayout tile = new LinearLayout(this);
+                tile.setOrientation(LinearLayout.VERTICAL);
+                tile.setGravity(Gravity.CENTER_HORIZONTAL);
+                tile.setPadding(dp(2), dp(4), dp(2), dp(4));
+                tile.setClickable(true);
+                tile.setFocusable(true);
+                tile.setOnClickListener(v -> {
+                    dismissUrlOverlayPanel();
+                    navigateCurrentTab(url);
+                });
+
+                FrameLayout circle = new FrameLayout(this);
+                circle.setBackground(circleBg(brandColor, Color.TRANSPARENT, 0));
+
+                TextView tvLetter = new TextView(this);
+                tvLetter.setText(letter);
+                tvLetter.setTextColor(Color.WHITE);
+                tvLetter.setTypeface(Typeface.DEFAULT_BOLD);
+                tvLetter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+                tvLetter.setGravity(Gravity.CENTER);
+                circle.addView(tvLetter, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                ));
+
+                ImageView ivFav = new ImageView(this);
+                ivFav.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                ivFav.setVisibility(View.GONE);
+                FrameLayout.LayoutParams imgLp = new FrameLayout.LayoutParams(dp(28), dp(28));
+                imgLp.gravity = Gravity.CENTER;
+                circle.addView(ivFav, imgLp);
+
+                loadFaviconIntoView(host, ivFav, tvLetter, circle, brandColor);
+
+                tile.addView(circle, new LinearLayout.LayoutParams(dp(46), dp(46)));
+
+                TextView tvName = new TextView(this);
+                tvName.setText(TextUtils.isEmpty(title) ? host : title);
+                tvName.setTextColor(cText());
+                tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                tvName.setGravity(Gravity.CENTER);
+                tvName.setSingleLine(true);
+                tvName.setEllipsize(TextUtils.TruncateAt.END);
+                tvName.setPadding(dp(2), dp(6), dp(2), 0);
+                tile.addView(tvName, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ));
+
+                row.addView(tile, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            }
+            quickDialGridContainer.addView(row);
+        }
+    }
+
+    private void showUrlOverlayPanel(boolean showQuickDial) {
+        if (urlOverlayPanel == null) return;
+        setBottomBarAutoHidden(false);
+        closeFindBar();
+
+        View sheet = urlOverlayPanel.findViewWithTag("overlay_sheet");
+        if (sheet != null) sheet.setBackgroundColor(cBg());
+        if (copiedTextRow != null) {
+            copiedTextRow.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 14));
+        }
+
+        currentClipboardText = readClipboardTextSafe();
+        copiedTextRevealed = false;
+        updateCopiedTextBarLabel();
+
+        if (showQuickDial) {
+            populateQuickDialOverlayGrid();
+            quickDialGridContainer.setVisibility(View.VISIBLE);
+            autocompleteContainer.setVisibility(View.GONE);
+        } else {
+            quickDialGridContainer.setVisibility(View.GONE);
+            autocompleteContainer.setVisibility(View.VISIBLE);
+        }
+
+        urlOverlayPanel.setVisibility(View.VISIBLE);
+        if (urlOverlayScroll != null) urlOverlayScroll.scrollTo(0, 0);
+    }
+
+    private void dismissUrlOverlayPanel() {
+        hideAutocomplete();
+        hideKeyboard();
+        if (urlInput != null) urlInput.clearFocus();
+        if (btnUrlClear != null) btnUrlClear.setVisibility(View.GONE);
+        updateBottomBarUi();
+    }
+
     private void hideAutocomplete() {
         if (autocompleteContainer != null) {
             autocompleteContainer.removeAllViews();
             autocompleteContainer.setVisibility(View.GONE);
         }
+        if (urlOverlayPanel != null) {
+            urlOverlayPanel.setVisibility(View.GONE);
+        }
     }
 
     private void updateAutocompleteSuggestions(String query) {
-        if (autocompleteContainer == null) return;
+        if (autocompleteContainer == null || urlOverlayPanel == null) return;
         String q = query.toLowerCase(Locale.ROOT).trim();
         if (q.length() < 1) {
-            hideAutocomplete();
+            showUrlOverlayPanel(true);
             return;
         }
 
@@ -1022,18 +1416,25 @@ public class MainActivity extends AppCompatActivity {
 
         autocompleteContainer.removeAllViews();
         if (matches.isEmpty()) {
-            autocompleteContainer.setVisibility(View.GONE);
+            // Keep Quick Dial visible if no matches yet so screen stays useful
+            showUrlOverlayPanel(true);
             return;
         }
 
-        autocompleteContainer.setBackgroundColor(cSurface());
-        int count = Math.min(5, matches.size());
+        View sheet = urlOverlayPanel.findViewWithTag("overlay_sheet");
+        if (sheet != null) sheet.setBackgroundColor(cBg());
+        if (copiedTextRow != null) {
+            copiedTextRow.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 14));
+        }
+        if (quickDialGridContainer != null) quickDialGridContainer.setVisibility(View.GONE);
+
+        int count = Math.min(8, matches.size());
         for (int i = 0; i < count; i++) {
             final UrlSuggestion s = matches.get(i);
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.VERTICAL);
-            row.setPadding(dp(10), dp(7), dp(10), dp(7));
-            row.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+            row.setPadding(dp(12), dp(9), dp(12), dp(9));
+            row.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
 
             TextView tvTitle = new TextView(this);
             tvTitle.setText(TextUtils.isEmpty(s.title) ? extractHost(s.url) : s.title);
@@ -1053,14 +1454,13 @@ public class MainActivity extends AppCompatActivity {
             row.addView(tvTitle);
             row.addView(tvUrl);
             row.setOnClickListener(v -> {
-                hideAutocomplete();
-                hideKeyboard();
-                urlInput.clearFocus();
+                dismissUrlOverlayPanel();
                 navigateCurrentTab(s.url);
             });
-            autocompleteContainer.addView(row, marginBottom(dp(4)));
+            autocompleteContainer.addView(row, marginBottom(dp(5)));
         }
         autocompleteContainer.setVisibility(View.VISIBLE);
+        urlOverlayPanel.setVisibility(View.VISIBLE);
     }
 
     private void collectSuggestions(JSONArray arr, String q, int baseScore, List<UrlSuggestion> out, Set<String> seen) {
@@ -1145,6 +1545,7 @@ public class MainActivity extends AppCompatActivity {
     // =========================================================================
     private void syncBottomBarVisibility() {
         boolean emptyBar = toolbarOrder.isEmpty();
+        boolean noMenuAccess = !toolbarOrder.contains("menu") && !toolbarOrder.contains("tabs");
         boolean hideBar = isFullScreenMode || emptyBar || bottomBarAutoHidden;
 
         if (bottomBar != null) bottomBar.setVisibility(hideBar ? View.GONE : View.VISIBLE);
@@ -1154,8 +1555,8 @@ public class MainActivity extends AppCompatActivity {
             fullScreenExitBtn.setVisibility(isFullScreenMode ? View.VISIBLE : View.GONE);
         }
         if (floatingMenuBtn != null) {
-            boolean showFloat = !isFullScreenMode && (emptyBar || bottomBarAutoHidden);
-            floatingMenuBtn.setText(emptyBar ? "⋮" : "▲");
+            boolean showFloat = !isFullScreenMode && (emptyBar || bottomBarAutoHidden || noMenuAccess);
+            floatingMenuBtn.setText((emptyBar || noMenuAccess) ? "⋮" : "▲");
             floatingMenuBtn.setVisibility(showFloat ? View.VISIBLE : View.GONE);
         }
     }
@@ -1971,9 +2372,8 @@ public class MainActivity extends AppCompatActivity {
                     closeFindBar();
                     return;
                 }
-                if (autocompleteContainer != null && autocompleteContainer.getVisibility() == View.VISIBLE) {
-                    hideAutocomplete();
-                    urlInput.clearFocus();
+                if (urlOverlayPanel != null && urlOverlayPanel.getVisibility() == View.VISIBLE) {
+                    dismissUrlOverlayPanel();
                     return;
                 }
                 if (isFullScreenMode) {
@@ -2061,6 +2461,8 @@ public class MainActivity extends AppCompatActivity {
         if (btnBookmarks != null) btnBookmarks.setTextColor(cPrimary());
         if (btnFullScreen != null) btnFullScreen.setTextColor(cText());
         if (btnOneHand != null) btnOneHand.setTextColor(cText());
+        if (btnGooglebot != null) btnGooglebot.setTextColor(cText());
+        if (btnUrlClear != null) btnUrlClear.setTextColor(cMuted());
         if (urlInput != null) {
             urlInput.setTextColor(cText());
             urlInput.setHintTextColor(cMuted());
@@ -2094,6 +2496,19 @@ public class MainActivity extends AppCompatActivity {
         Toast.makeText(this,
                 globalForceDark ? "🌑 Force Dark (Smart Darken) UKLJUČEN" : "☀ Force Dark ISKLJUČEN",
                 Toast.LENGTH_SHORT).show();
+    }
+
+    private void toggleGooglebotForCurrentTab() {
+        BrowserTab tab = getCurrentTab();
+        if (tab == null) return;
+        String host = extractHost(tab.url);
+        boolean nextGbot = !UA_MODE_GOOGLEBOT.equals(getEffectiveUaMode(host));
+        String nextUa = nextGbot ? UA_MODE_GOOGLEBOT : UA_MODE_CHROME;
+        setUaModeForCurrentContext(host, nextUa);
+        applyPerSiteSettingsBeforeLoad(tab, host);
+        updateBottomBarUi();
+        if (!TextUtils.isEmpty(host) && tab.webView != null) tab.webView.reload();
+        Toast.makeText(this, nextGbot ? "🤖 Googlebot UKLJUČEN" : "Googlebot ISKLJUČEN (Android Chrome)", Toast.LENGTH_SHORT).show();
     }
 
     private void applyForceDarkToAllTabs() {
@@ -2537,7 +2952,9 @@ public class MainActivity extends AppCompatActivity {
         btnTabsBadge.setTextColor(cText());
         btnTabsBadge.setBackground(pillBg(cSurfaceAlt(), tab.incognito ? cIncognito() : cBorder(), 1, 9));
 
-        urlInput.setBackground(pillBg(cBg(), tab.incognito ? cIncognito() : cBorder(), 1, 20));
+        if (urlBarWrapper != null) {
+            urlBarWrapper.setBackground(pillBg(cBg(), tab.incognito ? cIncognito() : cBorder(), 1, 20));
+        }
 
         btnTranslate.setTextColor(tab.isTranslated ? cOnPrimary() : accent);
         btnTranslate.setBackground(pillBg(tab.isTranslated ? accent : cSurfaceAlt(), tab.isTranslated ? accent : cBorder(), 1, 11));
@@ -2550,6 +2967,10 @@ public class MainActivity extends AppCompatActivity {
         boolean darkOn = TextUtils.isEmpty(host) ? globalForceDark : isSiteForceDark(host);
         btnDarken.setTextColor(darkOn ? cOnPrimary() : cMuted());
         btnDarken.setBackground(pillBg(darkOn ? cPrimary() : cSurfaceAlt(), darkOn ? cPrimary() : cBorder(), 1, 11));
+
+        boolean gbotOn = UA_MODE_GOOGLEBOT.equals(getEffectiveUaMode(host));
+        btnGooglebot.setAlpha(gbotOn ? 1.0f : 0.55f);
+        btnGooglebot.setBackground(pillBg(gbotOn ? cPrimary() : cSurfaceAlt(), gbotOn ? cPrimary() : cBorder(), 1, 11));
 
         btnOneHand.setTextColor(isOneHandMode ? cOnPrimary() : cText());
         btnOneHand.setBackground(pillBg(isOneHandMode ? cPrimary() : cSurfaceAlt(), cBorder(), 1, 11));
@@ -4003,6 +4424,7 @@ public class MainActivity extends AppCompatActivity {
             case "translate": return "Aあ Google Translate";
             case "adblock": return "🛡 AdBlocker prekidač";
             case "darken": return "◐ Force Dark (web)";
+            case "googlebot": return "🤖 Googlebot (User-Agent)";
             case "fullscreen": return "⛶ Full Screen";
             case "onehand": return "✋ One Hand način";
             case "tabs": return "❏ Broj tabova";
@@ -4018,40 +4440,57 @@ public class MainActivity extends AppCompatActivity {
         box.setPadding(dp(14), dp(14), dp(14), dp(14));
 
         TextView hdr = new TextView(this);
-        hdr.setText("RAZMJEŠTAJ IKONA DONJE TRAKE");
+        hdr.setText("IKONE DONJE TRAKE (REDOSLIJED I PRIKAZ)");
         hdr.setTextColor(cPrimary());
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        hdr.setPadding(0, 0, 0, dp(8));
+        hdr.setPadding(0, 0, 0, dp(4));
         box.addView(hdr);
+
+        TextView sub = new TextView(this);
+        sub.setText("Uključi/isključi bilo koju ikonu prekidačem ili promijeni redoslijed strelicama.");
+        sub.setTextColor(cMuted());
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        sub.setPadding(0, 0, 0, dp(8));
+        box.addView(sub);
 
         AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setScrollbarFadingEnabled(false);
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
 
         Runnable[] refreshHolder = new Runnable[1];
         refreshHolder[0] = () -> {
+            final int savedScrollY = scroll.getScrollY();
             list.removeAllViews();
+
+            // 1. Active icons (with ↑ / ↓ reorder buttons AND ON/OFF Switch in the exact same row!)
+            if (!toolbarOrder.isEmpty()) {
+                addSectionDivider(list, "AKTIVNE IKONE (" + toolbarOrder.size() + ")");
+            }
             for (int i = 0; i < toolbarOrder.size(); i++) {
                 final int idx = i;
                 final String id = toolbarOrder.get(i);
+
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(10), dp(7), dp(8), dp(7));
+                row.setPadding(dp(10), dp(6), dp(6), dp(6));
                 row.setBackground(pillBg(cBg(), cBorder(), 1, 10));
 
                 TextView tv = new TextView(this);
                 tv.setText((i + 1) + ". " + toolbarLabelFor(id));
                 tv.setTextColor(cText());
                 tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                tv.setSingleLine(true);
+                tv.setEllipsize(TextUtils.TruncateAt.END);
                 row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-                TextView btnLeft = makeBarButton("↑", 15, cSecondary());
-                btnLeft.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
-                btnLeft.setOnClickListener(v -> {
+                TextView btnUp = makeBarButton("↑", 14, cSecondary());
+                btnUp.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
+                btnUp.setOnClickListener(v -> {
                     if (idx > 0) {
                         String tmp = toolbarOrder.get(idx - 1);
                         toolbarOrder.set(idx - 1, id);
@@ -4061,13 +4500,13 @@ public class MainActivity extends AppCompatActivity {
                         refreshHolder[0].run();
                     }
                 });
-                LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(dp(30), dp(28));
-                lLp.setMargins(dp(4), 0, dp(4), 0);
-                row.addView(btnLeft, lLp);
+                LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+                uLp.setMargins(dp(4), 0, dp(3), 0);
+                row.addView(btnUp, uLp);
 
-                TextView btnRight = makeBarButton("↓", 15, cSecondary());
-                btnRight.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
-                btnRight.setOnClickListener(v -> {
+                TextView btnDown = makeBarButton("↓", 14, cSecondary());
+                btnDown.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
+                btnDown.setOnClickListener(v -> {
                     if (idx < toolbarOrder.size() - 1) {
                         String tmp = toolbarOrder.get(idx + 1);
                         toolbarOrder.set(idx + 1, id);
@@ -4077,51 +4516,78 @@ public class MainActivity extends AppCompatActivity {
                         refreshHolder[0].run();
                     }
                 });
-                row.addView(btnRight, new LinearLayout.LayoutParams(dp(30), dp(28)));
+                LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+                dLp.setMargins(0, 0, dp(6), 0);
+                row.addView(btnDown, dLp);
 
-                TextView btnHide = makeBarButton("×", 16, cDanger());
-                btnHide.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
-                btnHide.setOnClickListener(v -> {
-                    toolbarOrder.remove(id);
-                    saveToolbarOrder();
-                    rebuildBottomBarOrder();
-                    refreshHolder[0].run();
+                Switch sw = new Switch(this);
+                sw.setChecked(true);
+                sw.setOnCheckedChangeListener((b, isChecked) -> {
+                    if (!isChecked) {
+                        toolbarOrder.remove(id);
+                        saveToolbarOrder();
+                        rebuildBottomBarOrder();
+                        refreshHolder[0].run();
+                    }
                 });
-                LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(dp(30), dp(28));
-                hLp.setMargins(dp(4), 0, 0, 0);
-                row.addView(btnHide, hLp);
+                row.addView(sw);
 
                 list.addView(row, marginBottom(dp(5)));
             }
 
-            TextView tip = new TextView(this);
-            tip.setText("Sve ikone su uklonjive. Ako sakriješ ⋮ Izbornik, opcije otvori dugim pritiskom na donju traku ili kroz Tabove.");
-            tip.setTextColor(cMuted());
-            tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-            tip.setPadding(dp(2), dp(4), dp(2), dp(6));
-            list.addView(tip);
+            // 2. Hidden icons right below in the same list — flip Switch ON to restore immediately!
+            List<String> hiddenIds = new ArrayList<>();
+            for (String cand : ALL_TOOLBAR_IDS) {
+                if (!toolbarOrder.contains(cand)) hiddenIds.add(cand);
+            }
+            if (!hiddenIds.isEmpty()) {
+                addSectionDivider(list, "SKRIVENE IKONE — UKLJUČI ZA VRAĆANJE (" + hiddenIds.size() + ")");
+                for (final String hid : hiddenIds) {
+                    LinearLayout row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(dp(10), dp(6), dp(6), dp(6));
+                    row.setBackground(pillBg(cSurface(), cHairline(), 1, 10));
 
-            addSectionDivider(list, "PRIKAZ / SKRIVANJE SVIH IKONA");
-            addOptionalToolbarSwitch(list, "‹ Natrag / Naprijed", "back", 0, refreshHolder);
-            addOptionalToolbarSwitch(list, "⌂ Početna (Home)", "home", 0, refreshHolder);
-            addOptionalToolbarSwitch(list, "🔎 Adresna traka (URL)", "url", -1, refreshHolder);
-            addOptionalToolbarSwitch(list, "★ Bookmarks", "bookmarks", -1, refreshHolder);
-            addOptionalToolbarSwitch(list, "🕒 History (Povijest)", "history", -1, refreshHolder);
-            addOptionalToolbarSwitch(list, "⬇ Preuzimanja (Downloads)", "downloads", -1, refreshHolder);
-            addOptionalToolbarSwitch(list, "📥 Offline stranice", "offline", -1, refreshHolder);
-            addOptionalToolbarSwitch(list, "🔍 Pronađi na stranici", "find", -1, refreshHolder);
-            addOptionalToolbarSwitch(list, "Aあ Google Translate", "translate", -1, refreshHolder);
-            addOptionalToolbarSwitch(list, "🛡 AdBlocker prekidač", "adblock", -1, refreshHolder);
-            addOptionalToolbarSwitch(list, "◐ Force Dark (web)", "darken", -1, refreshHolder);
-            addOptionalToolbarSwitch(list, "⛶ Full Screen", "fullscreen", -1, refreshHolder);
-            addOptionalToolbarSwitch(list, "✋ One Hand način", "onehand", -1, refreshHolder);
-            addOptionalToolbarSwitch(list, "❏ Broj tabova", "tabs", -1, refreshHolder);
-            addOptionalToolbarSwitch(list, "⋮ Izbornik (Opcije)", "menu", 99, refreshHolder);
+                    TextView tv = new TextView(this);
+                    tv.setText(toolbarLabelFor(hid));
+                    tv.setTextColor(cMuted());
+                    tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                    tv.setSingleLine(true);
+                    tv.setEllipsize(TextUtils.TruncateAt.END);
+                    row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                    Switch sw = new Switch(this);
+                    sw.setChecked(false);
+                    sw.setOnCheckedChangeListener((b, isChecked) -> {
+                        if (isChecked && !toolbarOrder.contains(hid)) {
+                            if ("home".equals(hid) || "back".equals(hid)) {
+                                toolbarOrder.add(0, hid);
+                            } else if ("menu".equals(hid)) {
+                                toolbarOrder.add(hid);
+                            } else {
+                                int menuPos = toolbarOrder.indexOf("menu");
+                                if (menuPos >= 0) toolbarOrder.add(menuPos, hid);
+                                else toolbarOrder.add(hid);
+                            }
+                            saveToolbarOrder();
+                            rebuildBottomBarOrder();
+                            refreshHolder[0].run();
+                        }
+                    });
+                    row.addView(sw);
+
+                    list.addView(row, marginBottom(dp(5)));
+                }
+            }
+
+            scroll.post(() -> scroll.scrollTo(0, savedScrollY));
         };
 
         refreshHolder[0].run();
         scroll.addView(list);
-        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(360)));
+        int scrollH = (int) (getResources().getDisplayMetrics().heightPixels * 0.56f);
+        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, scrollH));
 
         LinearLayout footer = new LinearLayout(this);
         footer.setOrientation(LinearLayout.HORIZONTAL);
@@ -4145,20 +4611,6 @@ public class MainActivity extends AppCompatActivity {
         box.addView(footer);
         dialog.show();
         styleBottomSheetDialog(dialog);
-    }
-
-    private void addOptionalToolbarSwitch(LinearLayout list, String label, String key, int insertPos, Runnable[] refreshHolder) {
-        addSwitchRow(list, label, toolbarOrder.contains(key), checked -> {
-            if (checked && !toolbarOrder.contains(key)) {
-                int pos = insertPos >= 0 ? Math.min(insertPos, toolbarOrder.size()) : Math.max(0, toolbarOrder.size() - 1);
-                toolbarOrder.add(pos, key);
-            } else if (!checked) {
-                toolbarOrder.remove(key);
-            }
-            saveToolbarOrder();
-            rebuildBottomBarOrder();
-            refreshHolder[0].run();
-        });
     }
 
     // =========================================================================
@@ -5502,9 +5954,12 @@ public class MainActivity extends AppCompatActivity {
         wrapper.addView(topStrip);
 
         // Subtle status caption when on a webpage
+        String activeUa = getEffectiveUaMode(host);
         if (hasHost) {
+            String uaTag = UA_MODE_GOOGLEBOT.equals(activeUa) ? "   •   🤖 Googlebot"
+                    : (UA_MODE_DESKTOP.equals(activeUa) ? "   •   🖥 Desktop" : "");
             TextView hostInfo = new TextView(this);
-            hostInfo.setText(host + "   •   Blokirano oglasa: " + tab.blockedAds);
+            hostInfo.setText(host + "   •   Blokirano oglasa: " + tab.blockedAds + uaTag);
             hostInfo.setTextColor(cMuted());
             hostInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             hostInfo.setGravity(Gravity.CENTER);
@@ -5565,6 +6020,26 @@ public class MainActivity extends AppCompatActivity {
             if (hasHost) tab.webView.reload();
         });
 
+        addMinimalSwitchRow(list, "🤖", "Googlebot (User-Agent)", UA_MODE_GOOGLEBOT.equals(activeUa), checked -> {
+            String nextUa = checked ? UA_MODE_GOOGLEBOT : UA_MODE_CHROME;
+            setUaModeForCurrentContext(host, nextUa);
+            applyPerSiteSettingsBeforeLoad(tab, host);
+            updateBottomBarUi();
+            dialog.dismiss();
+            if (hasHost) tab.webView.reload();
+            Toast.makeText(this, checked ? "🤖 User-Agent: Googlebot" : "User-Agent: Android Chrome", Toast.LENGTH_SHORT).show();
+        });
+
+        addMinimalSwitchRow(list, "🖥", "Stolno računalo (Desktop)", UA_MODE_DESKTOP.equals(activeUa), checked -> {
+            String nextUa = checked ? UA_MODE_DESKTOP : UA_MODE_CHROME;
+            setUaModeForCurrentContext(host, nextUa);
+            applyPerSiteSettingsBeforeLoad(tab, host);
+            updateBottomBarUi();
+            dialog.dismiss();
+            if (hasHost) tab.webView.reload();
+            Toast.makeText(this, checked ? "🖥 User-Agent: Desktop" : "User-Agent: Android Chrome", Toast.LENGTH_SHORT).show();
+        });
+
         addMinimalSwitchRow(list, "⛶", "Puni zaslon (Full Screen)", isFullScreenMode, checked -> {
             if (isFullScreenMode != checked) {
                 dialog.dismiss();
@@ -5584,49 +6059,6 @@ public class MainActivity extends AppCompatActivity {
             prefs.edit().putBoolean("auto_hide_bottom_bar", checked).apply();
             if (!checked) setBottomBarAutoHidden(false);
         });
-
-        String activeUa = getEffectiveUaMode(host);
-        addMinimalSwitchRow(list, "🖥", "Stolno računalo (Desktop)", UA_MODE_DESKTOP.equals(activeUa), checked -> {
-            String nextUa = checked ? UA_MODE_DESKTOP : UA_MODE_CHROME;
-            setUaModeForCurrentContext(host, nextUa);
-            applyPerSiteSettingsBeforeLoad(tab, host);
-            dialog.dismiss();
-            if (hasHost) tab.webView.reload();
-            Toast.makeText(this, checked ? "User-Agent: Desktop" : "User-Agent: Android Chrome", Toast.LENGTH_SHORT).show();
-        });
-
-        // Clean 3-way User-Agent selector pill (Android Chrome | Googlebot | Desktop)
-        LinearLayout uaWrap = new LinearLayout(this);
-        uaWrap.setOrientation(LinearLayout.HORIZONTAL);
-        uaWrap.setPadding(dp(3), dp(3), dp(3), dp(3));
-        uaWrap.setBackground(pillBg(cBg(), cBorder(), 1, 12));
-
-        addUaPill(uaWrap, "Android", UA_MODE_CHROME.equals(activeUa), v -> {
-            setUaModeForCurrentContext(host, UA_MODE_CHROME);
-            applyPerSiteSettingsBeforeLoad(tab, host);
-            dialog.dismiss();
-            if (hasHost) tab.webView.reload();
-            Toast.makeText(this, "User-Agent: Android Chrome", Toast.LENGTH_SHORT).show();
-        });
-        addUaPill(uaWrap, "Googlebot", UA_MODE_GOOGLEBOT.equals(activeUa), v -> {
-            setUaModeForCurrentContext(host, UA_MODE_GOOGLEBOT);
-            applyPerSiteSettingsBeforeLoad(tab, host);
-            dialog.dismiss();
-            if (hasHost) tab.webView.reload();
-            Toast.makeText(this, "User-Agent: Googlebot", Toast.LENGTH_SHORT).show();
-        });
-        addUaPill(uaWrap, "Desktop", UA_MODE_DESKTOP.equals(activeUa), v -> {
-            setUaModeForCurrentContext(host, UA_MODE_DESKTOP);
-            applyPerSiteSettingsBeforeLoad(tab, host);
-            dialog.dismiss();
-            if (hasHost) tab.webView.reload();
-            Toast.makeText(this, "User-Agent: Desktop", Toast.LENGTH_SHORT).show();
-        });
-        LinearLayout.LayoutParams uaLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        uaLp.setMargins(0, dp(8), 0, dp(6));
-        list.addView(uaWrap, uaLp);
 
         // --- Page Tools ---
         addMinimalSectionLabel(list, "ALATI STRANICE");
@@ -5910,12 +6342,6 @@ public class MainActivity extends AppCompatActivity {
         addHairlineDivider(parent);
     }
 
-    private void addUaPill(LinearLayout parent, String label, boolean selected, View.OnClickListener click) {
-        TextView btn = makeBarButton(label, 11f, selected ? cOnPrimary() : cText());
-        btn.setBackground(pillBg(selected ? cPrimary() : Color.TRANSPARENT, Color.TRANSPARENT, 0, 11));
-        btn.setOnClickListener(click);
-        parent.addView(btn, new LinearLayout.LayoutParams(0, dp(32), 1f));
-    }
 
     private void addQuickBtn(LinearLayout parent, String label, View.OnClickListener click) {
         TextView btn = makeBarButton(label, 11f, cText());
