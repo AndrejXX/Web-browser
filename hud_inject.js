@@ -13,7 +13,8 @@
     } catch (e) {}
     return {
       cookieKiller: true,
-      forceDark: false,
+      forceDark: true,
+      forceDarkSmart: true,
       backgroundPlay: true,
       targetLang: 'hr',
       blockedSelectors: []
@@ -101,26 +102,100 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 4. FORCE DARK MODE
+  // 4. SMART FORCE DARK MODE (DARKEN WEBSITES WITHOUT NATIVE DARK MODE)
   // ---------------------------------------------------------------------------
-  window.__hudSetForceDark = function(enabled) {
-    let st = document.getElementById('__hud_force_dark');
-    if (!enabled) {
-      if (st) st.remove();
-      return;
+  function parseColorRgba(colorStr) {
+    if (!colorStr || colorStr === 'transparent') return null;
+    const m = colorStr.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) return null;
+    const a = m[4] !== undefined ? parseFloat(m[4]) : 1;
+    if (isNaN(a) || a < 0.15) return null;
+    return { r: parseFloat(m[1]), g: parseFloat(m[2]), b: parseFloat(m[3]), a: a };
+  }
+
+  function colorLuminance(rgb) {
+    return 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
+  }
+
+  function isPageAlreadyDark() {
+    try {
+      const metaCs = document.querySelector('meta[name="color-scheme"]');
+      if (metaCs) {
+        const content = (metaCs.getAttribute('content') || '').toLowerCase().trim();
+        if (content === 'dark' || content === 'only dark') return true;
+      }
+
+      const checkEls = [];
+      if (document.body) checkEls.push(document.body);
+      if (document.documentElement) checkEls.push(document.documentElement);
+
+      const mainEl = document.querySelector('main, #app, #root, [role="main"], .app, .wrapper');
+      if (mainEl) checkEls.push(mainEl);
+
+      for (let i = 0; i < checkEls.length; i++) {
+        const el = checkEls[i];
+        const bg = parseColorRgba(getComputedStyle(el).backgroundColor);
+        if (bg) {
+          return colorLuminance(bg) < 118;
+        }
+      }
+
+      // Check text color fallback: if body text is very bright, background is likely dark via image/gradient
+      if (document.body) {
+        const fg = parseColorRgba(getComputedStyle(document.body).color);
+        if (fg && colorLuminance(fg) > 195) {
+          return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  const FORCE_DARK_CSS =
+    'html { color-scheme: dark !important; background-color: #ffffff !important; filter: invert(0.92) hue-rotate(180deg) contrast(0.96) !important; }' +
+    'body { background-color: transparent; }' +
+    'img, video, canvas, iframe, embed, object, svg image, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }' +
+    '[style*="background-image"] img, [style*="background-image"] video, [style*="background-image"] canvas, [style*="background-image"] [style*="background-image"] { filter: none !important; }' +
+    '#__hud_picker_bar, #__hud_picker_box, #__hud_trans_btn, #__hud_trans_card, #__hud_reader_overlay, #__hud_autofill_btn { filter: invert(1) hue-rotate(180deg) !important; }';
+
+  let hudDarkDesired = false;
+  let hudDarkSmart = true;
+
+  window.__hudSetForceDark = function(enabled, smartMode) {
+    hudDarkDesired = Boolean(enabled);
+    hudDarkSmart = smartMode !== false;
+
+    const existing = document.getElementById('__hud_force_dark');
+    if (existing) existing.remove();
+
+    if (!hudDarkDesired || isInternal) {
+      return 'off';
     }
-    if (!st) {
-      st = document.createElement('style');
-      st.id = '__hud_force_dark';
-      st.textContent =
-        'html { filter: invert(0.92) hue-rotate(180deg) !important; background: #111 !important; }' +
-        'img, video, picture, canvas, svg, iframe, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }' +
-        '#__hud_picker_bar, #__hud_picker_box, #__hud_trans_btn, #__hud_trans_card, #__hud_reader_overlay, #__hud_autofill_btn { filter: invert(1) hue-rotate(180deg) !important; }';
-      (document.head || document.documentElement).appendChild(st);
+
+    if (hudDarkSmart && isPageAlreadyDark()) {
+      return 'skipped_native_dark';
     }
+
+    const st = document.createElement('style');
+    st.id = '__hud_force_dark';
+    st.textContent = FORCE_DARK_CSS;
+    (document.head || document.documentElement).appendChild(st);
+    return 'darkened';
   };
+
   if (cfg.forceDark && !isInternal) {
-    window.__hudSetForceDark(true);
+    window.__hudSetForceDark(true, cfg.forceDarkSmart !== false);
+    // Re-evaluate once after SPA/JS hydration in case the site applies its own dark class slightly later
+    setTimeout(function() {
+      if (hudDarkDesired && hudDarkSmart) {
+        window.__hudSetForceDark(true, true);
+      }
+    }, 700);
+    setTimeout(function() {
+      if (hudDarkDesired && hudDarkSmart) {
+        window.__hudSetForceDark(true, true);
+      }
+    }, 1800);
   }
 
   // ---------------------------------------------------------------------------

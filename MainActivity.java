@@ -123,6 +123,7 @@ public class MainActivity extends AppCompatActivity {
     private TextView btnBookmarks;
     private TextView btnTranslate;
     private TextView btnAdblock;
+    private TextView btnDarken;
     private TextView btnTabsBadge;
     private TextView btnMenu;
 
@@ -141,6 +142,7 @@ public class MainActivity extends AppCompatActivity {
 
     // Global Browser Preferences
     private boolean isDarkTheme = true;
+    private boolean globalForceDark = true;
     private boolean globalAdblockEnabled = true;
     private String globalUaMode = UA_MODE_CHROME;
     private boolean globalCookieKiller = true;
@@ -198,6 +200,7 @@ public class MainActivity extends AppCompatActivity {
 
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         isDarkTheme = prefs.getBoolean("ui_dark_theme", true);
+        globalForceDark = prefs.getBoolean("global_force_dark", true);
         globalAdblockEnabled = prefs.getBoolean("global_adblock", true);
         globalUaMode = prefs.getString("global_ua_mode", UA_MODE_CHROME);
         globalCookieKiller = prefs.getBoolean("global_cookie_killer", true);
@@ -423,6 +426,26 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
+        btnDarken = makeBarButton("◐", 16, cPrimary());
+        btnDarken.setOnClickListener(v -> {
+            BrowserTab t = getCurrentTab();
+            if (t == null) return;
+            String h = extractHost(t.url);
+            if (!TextUtils.isEmpty(h)) {
+                boolean next = !isSiteForceDark(h);
+                setSiteForceDark(h, next);
+                t.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + next + ", false);}", null);
+                updateBottomBarUi();
+                Toast.makeText(this, next ? "🌑 Force Dark UKLJUČEN za " + h : "☀ Force Dark ISKLJUČEN za " + h, Toast.LENGTH_SHORT).show();
+            } else {
+                toggleGlobalForceDark();
+            }
+        });
+        btnDarken.setOnLongClickListener(v -> {
+            toggleGlobalForceDark();
+            return true;
+        });
+
         btnTabsBadge = makeBarButton("1", 12, cText());
         btnTabsBadge.setOnClickListener(v -> showTabSwitcherDialog());
 
@@ -459,6 +482,10 @@ public class MainActivity extends AppCompatActivity {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
                 lp.setMargins(dp(2), 0, dp(3), 0);
                 bottomBar.addView(btnAdblock, lp);
+            } else if ("darken".equals(id)) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
+                lp.setMargins(dp(2), 0, dp(3), 0);
+                bottomBar.addView(btnDarken, lp);
             } else if ("tabs".equals(id)) {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(32));
                 lp.setMargins(dp(2), 0, dp(2), 0);
@@ -718,6 +745,27 @@ public class MainActivity extends AppCompatActivity {
         Toast.makeText(this, globalAdblockEnabled ? "🛡 AdBlocker UKLJUČEN" : "🛡 AdBlocker ISKLJUČEN", Toast.LENGTH_SHORT).show();
     }
 
+    private void toggleGlobalForceDark() {
+        globalForceDark = !globalForceDark;
+        prefs.edit().putBoolean("global_force_dark", globalForceDark).apply();
+        applyForceDarkToAllTabs();
+        updateBottomBarUi();
+        Toast.makeText(this,
+                globalForceDark ? "🌑 Force Dark (Smart Darken) UKLJUČEN" : "☀ Force Dark ISKLJUČEN",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    private void applyForceDarkToAllTabs() {
+        for (BrowserTab t : tabs) {
+            if (t.webView != null && !HOME_URL.equals(t.url)) {
+                String h = extractHost(t.url);
+                boolean dark = isSiteForceDark(h);
+                boolean smart = !hasSiteForceDarkOverride(h);
+                t.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + dark + ", " + smart + ");}", null);
+            }
+        }
+    }
+
     // =========================================================================
     // TAB LIFECYCLE & WEBVIEW CONFIGURATION
     // =========================================================================
@@ -967,6 +1015,10 @@ public class MainActivity extends AppCompatActivity {
         boolean adOn = globalAdblockEnabled && isSiteAdblockEnabled(host);
         btnAdblock.setAlpha(adOn ? 1.0f : 0.45f);
         btnAdblock.setBackground(pillBg(cSurfaceAlt(), adOn ? cPrimary() : cDanger(), 1, 11));
+
+        boolean darkOn = TextUtils.isEmpty(host) ? globalForceDark : isSiteForceDark(host);
+        btnDarken.setTextColor(darkOn ? cOnPrimary() : cMuted());
+        btnDarken.setBackground(pillBg(darkOn ? cPrimary() : cSurfaceAlt(), darkOn ? cPrimary() : cBorder(), 1, 11));
     }
 
     private void injectHudScript(BrowserTab tab) {
@@ -1022,8 +1074,16 @@ public class MainActivity extends AppCompatActivity {
         if (!TextUtils.isEmpty(host)) prefs.edit().putBoolean("site_adblock_" + host, enabled).apply();
     }
 
+    private boolean hasSiteForceDarkOverride(String host) {
+        return !TextUtils.isEmpty(host) && prefs.contains("site_dark_" + host);
+    }
+
     private boolean isSiteForceDark(String host) {
-        return !TextUtils.isEmpty(host) && prefs.getBoolean("site_dark_" + host, false);
+        if (TextUtils.isEmpty(host)) return false;
+        if (prefs.contains("site_dark_" + host)) {
+            return prefs.getBoolean("site_dark_" + host, globalForceDark);
+        }
+        return globalForceDark;
     }
 
     private void setSiteForceDark(String host, boolean enabled) {
@@ -1059,9 +1119,10 @@ public class MainActivity extends AppCompatActivity {
         String uaMode = getEffectiveUaMode(host);
         s.setUserAgentString(resolveUaString(uaMode));
 
-        boolean dark = isSiteForceDark(host);
+        // Disable WebView's algorithmic darkening so our Smart Darken CSS engine handles
+        // non-dark sites cleanly across all Android versions without double-inversion.
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, dark);
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, false);
         }
     }
 
@@ -1101,6 +1162,7 @@ public class MainActivity extends AppCompatActivity {
             case "url": return "🔎 Adresna traka (URL)";
             case "translate": return "Aあ Google Translate";
             case "adblock": return "🛡 AdBlocker prekidač";
+            case "darken": return "◐ Force Dark (web)";
             case "tabs": return "❏ Broj tabova";
             case "menu": return "⋮ Izbornik";
             default: return id;
@@ -1194,6 +1256,13 @@ public class MainActivity extends AppCompatActivity {
             addSwitchRow(list, "Prikaži ikonu ★ Bookmarks", toolbarOrder.contains("bookmarks"), checked -> {
                 if (checked && !toolbarOrder.contains("bookmarks")) toolbarOrder.add(toolbarOrder.size() - 1, "bookmarks");
                 else if (!checked) toolbarOrder.remove("bookmarks");
+                saveToolbarOrder();
+                rebuildBottomBarOrder();
+                refreshHolder[0].run();
+            });
+            addSwitchRow(list, "Prikaži ikonu ◐ Force Dark (web)", toolbarOrder.contains("darken"), checked -> {
+                if (checked && !toolbarOrder.contains("darken")) toolbarOrder.add(toolbarOrder.size() - 1, "darken");
+                else if (!checked) toolbarOrder.remove("darken");
                 saveToolbarOrder();
                 rebuildBottomBarOrder();
                 refreshHolder[0].run();
@@ -1857,6 +1926,7 @@ public class MainActivity extends AppCompatActivity {
 
             JSONObject settings = new JSONObject();
             settings.put("darkTheme", isDarkTheme);
+            settings.put("globalForceDark", globalForceDark);
             settings.put("globalAdblock", globalAdblockEnabled);
             settings.put("globalUaMode", globalUaMode);
             settings.put("cookieKiller", globalCookieKiller);
@@ -1873,6 +1943,15 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
             backup.put("blockedSelectors", blockedMap);
+
+            JSONObject siteDarkMap = new JSONObject();
+            for (String k : prefs.getAll().keySet()) {
+                if (k.startsWith("site_dark_")) {
+                    String hostKey = k.substring("site_dark_".length());
+                    siteDarkMap.put(hostKey, prefs.getBoolean(k, globalForceDark));
+                }
+            }
+            backup.put("siteDarkOverrides", siteDarkMap);
 
             try (OutputStream os = getContentResolver().openOutputStream(uri)) {
                 if (os != null) {
@@ -1967,9 +2046,19 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
 
+            if (data.has("siteDarkOverrides")) {
+                JSONObject sdm = data.getJSONObject("siteDarkOverrides");
+                Iterator<String> dKeys = sdm.keys();
+                while (dKeys.hasNext()) {
+                    String h = dKeys.next();
+                    setSiteForceDark(h, sdm.optBoolean(h, globalForceDark));
+                }
+            }
+
             if (data.has("settings")) {
                 JSONObject st = data.getJSONObject("settings");
                 isDarkTheme = st.optBoolean("darkTheme", isDarkTheme);
+                globalForceDark = st.optBoolean("globalForceDark", globalForceDark);
                 globalAdblockEnabled = st.optBoolean("globalAdblock", globalAdblockEnabled);
                 globalUaMode = st.optString("globalUaMode", globalUaMode);
                 globalCookieKiller = st.optBoolean("cookieKiller", globalCookieKiller);
@@ -1979,6 +2068,7 @@ public class MainActivity extends AppCompatActivity {
 
                 prefs.edit()
                         .putBoolean("ui_dark_theme", isDarkTheme)
+                        .putBoolean("global_force_dark", globalForceDark)
                         .putBoolean("global_adblock", globalAdblockEnabled)
                         .putString("global_ua_mode", globalUaMode)
                         .putBoolean("global_cookie_killer", globalCookieKiller)
@@ -1987,6 +2077,7 @@ public class MainActivity extends AppCompatActivity {
                         .putString("translate_target_lang", translateTargetLang)
                         .apply();
                 applyUiTheme();
+                applyForceDarkToAllTabs();
             }
 
             Toast.makeText(this,
@@ -2341,12 +2432,19 @@ public class MainActivity extends AppCompatActivity {
         // Main Switches (Dark/Light, AdBlocker, Toolbar Layout)
         addSectionDivider(box, "SUČELJE I ZAŠTITA");
 
-        addSwitchRow(box, "🌙 Tamna tema (Dark / Light)", isDarkTheme, checked -> {
+        addSwitchRow(box, "🌙 Tamna tema sučelja (Dark / Light)", isDarkTheme, checked -> {
             isDarkTheme = checked;
             prefs.edit().putBoolean("ui_dark_theme", checked).apply();
             applyUiTheme();
             dialog.dismiss();
             showMainMenuDialog();
+        });
+
+        addSwitchRow(box, "🌑 Force Dark za webove (Smart Darken)", globalForceDark, checked -> {
+            globalForceDark = checked;
+            prefs.edit().putBoolean("global_force_dark", checked).apply();
+            applyForceDarkToAllTabs();
+            updateBottomBarUi();
         });
 
         addSwitchRow(box, "🛡 Globalni AdBlocker", globalAdblockEnabled, checked -> {
@@ -2370,10 +2468,11 @@ public class MainActivity extends AppCompatActivity {
                 tab.webView.reload();
             });
 
-            addSwitchRow(box, "Force Dark (tamna web stranica)", isSiteForceDark(host), checked -> {
+            addSwitchRow(box, "🌑 Force Dark na ovoj domeni", isSiteForceDark(host), checked -> {
                 setSiteForceDark(host, checked);
                 applyPerSiteSettingsBeforeLoad(tab, host);
-                tab.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + checked + ");}", null);
+                updateBottomBarUi();
+                tab.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + checked + ", false);}", null);
             });
 
             addSwitchRow(box, "Automatski prevedi ovu domenu", isSiteAutoTranslate(host), checked -> {
@@ -2628,6 +2727,7 @@ public class MainActivity extends AppCompatActivity {
                 JSONObject o = new JSONObject();
                 o.put("cookieKiller", globalCookieKiller);
                 o.put("forceDark", isSiteForceDark(host));
+                o.put("forceDarkSmart", !hasSiteForceDarkOverride(host));
                 o.put("backgroundPlay", globalBackgroundPlay);
                 o.put("targetLang", translateTargetLang);
                 o.put("blockedSelectors", getSiteBlockedSelectors(host));
