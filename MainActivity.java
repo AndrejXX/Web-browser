@@ -1282,8 +1282,7 @@ public class MainActivity extends AppCompatActivity {
         String[] labels = new String[closedTabsHistory.size()];
         for (int i = 0; i < closedTabsHistory.size(); i++) {
             ClosedTabRecord r = closedTabsHistory.get(closedTabsHistory.size() - 1 - i);
-            labels[i] = r.title + "
-" + extractHost(r.url);
+            labels[i] = r.title + "\n" + extractHost(r.url);
         }
         new AlertDialog.Builder(this)
                 .setTitle("Nedavno zatvoreni tabovi")
@@ -1380,8 +1379,7 @@ public class MainActivity extends AppCompatActivity {
 
         if (arr.length() == 0) {
             TextView empty = new TextView(this);
-            empty.setText("Nema spremljenih offline stranica.
-Otvori bilo koji članak i u izborniku odaberi 'Spremi za offline čitanje'.");
+            empty.setText("Nema spremljenih offline stranica.\nOtvori bilo koji članak i u izborniku odaberi 'Spremi za offline čitanje'.");
             empty.setTextColor(cMuted());
             empty.setPadding(dp(6), dp(16), dp(6), dp(16));
             list.addView(empty);
