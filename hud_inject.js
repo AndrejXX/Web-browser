@@ -131,11 +131,15 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 4. TRUE COLOR-PRESERVING AMOLED DARKEN MODE (v4)
-  //    - Preserves alpha on semi-transparent overlays (fixes Google black screen!)
-  //    - Preserves hue while lifting luminance of dark colored text (fixes navy blue
-  //      headings on plavakamenica.hr & links on google.com!)
-  //    - Only treats real sized photo containers as bg-image shields
+  // 4. TRUE COLOR-PRESERVING AMOLED DARKEN MODE (v5)
+  //    - Darkens white, off-white, light-gray AND pastel/tinted backgrounds
+  //      (e.g. pale-blue zebra table rows & notice boxes on eztvx.to) into
+  //      subtle dark-tinted AMOLED tones while preserving vivid brand buttons
+  //    - Strips bright light CSS linear/radial gradients on cards & tables
+  //    - Guarantees high-contrast, natural text colors (perceived lum >= 182):
+  //      * Dark neutral & dark-ink headings/body -> clean crisp #dde1e6
+  //      * Colored links/labels -> exact original hue boosted to lum >= 182
+  //    - Preserves semi-transparent overlays (no Google black screen)
   // ---------------------------------------------------------------------------
   const SKIP_TAGS = new Set([
     'SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'HEAD', 'TITLE',
@@ -144,6 +148,59 @@
   ]);
 
   const CANVAS_TAGS = new Set(['HTML', 'BODY', 'MAIN', 'ARTICLE', 'SECTION']);
+  const STRUCTURAL_TAGS = new Set([
+    'HTML', 'BODY', 'MAIN', 'ARTICLE', 'SECTION', 'TABLE', 'THEAD', 'TBODY',
+    'TFOOT', 'TR', 'TD', 'TH', 'UL', 'OL', 'LI', 'FORM', 'NAV', 'ASIDE', 'FOOTER'
+  ]);
+  const HEADING_OR_BODY_TAGS = new Set([
+    'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P', 'LI', 'TD', 'TH', 'DIV', 'SPAN', 'LABEL', 'DT', 'DD', 'BLOCKQUOTE'
+  ]);
+
+  function rgbToHsl(r, g, b) {
+    const rn = r / 255, gn = g / 255, bn = b / 255;
+    const max = Math.max(rn, gn, bn);
+    const min = Math.min(rn, gn, bn);
+    const l = (max + min) / 2;
+    let h = 0, s = 0;
+    const d = max - min;
+    if (d > 0) {
+      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
+      else if (max === gn) h = ((bn - rn) / d + 2) / 6;
+      else h = ((rn - gn) / d + 4) / 6;
+    }
+    return { h: h, s: s, l: l };
+  }
+
+  function hslToRgb(h, s, l) {
+    function hue2rgb(p, q, t) {
+      if (t < 0) t += 1;
+      if (t > 1) t -= 1;
+      if (t < 1 / 6) return p + (q - p) * 6 * t;
+      if (t < 1 / 2) return q;
+      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+      return p;
+    }
+    let r, g, b;
+    if (s === 0) {
+      r = g = b = l;
+    } else {
+      const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+      const p = 2 * l - q;
+      r = hue2rgb(p, q, h + 1 / 3);
+      g = hue2rgb(p, q, h);
+      b = hue2rgb(p, q, h - 1 / 3);
+    }
+    return {
+      r: Math.round(r * 255),
+      g: Math.round(g * 255),
+      b: Math.round(b * 255)
+    };
+  }
+
+  function perceivedLum(r, g, b) {
+    return 0.299 * r + 0.587 * g + 0.114 * b;
+  }
 
   function parseRgba(str) {
     if (!str || str === 'transparent') return null;
@@ -154,48 +211,70 @@
     const b = parseFloat(m[3]);
     const a = m[4] !== undefined ? parseFloat(m[4]) : 1;
     if (isNaN(a) || a < 0.08) return null;
-    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
-    return { r: r, g: g, b: b, a: a, lum: lum, chroma: chroma };
+    const lum = perceivedLum(r, g, b);
+    const minC = Math.min(r, g, b);
+    const maxC = Math.max(r, g, b);
+    const chroma = maxC - minC;
+    const hsl = rgbToHsl(r, g, b);
+    return { r: r, g: g, b: b, a: a, lum: lum, minC: minC, maxC: maxC, chroma: chroma, h: hsl.h, s: hsl.s, l: hsl.l };
   }
 
-  function liftDarkColoredText(r, g, b, alpha) {
-    // Convert RGB (0-255) -> HSL, raise lightness so dark colored text
-    // (navy blue, dark green, maroon, dark purple) is crisp on AMOLED black
-    // while keeping its exact original hue!
-    const rn = r / 255, gn = g / 255, bn = b / 255;
-    const max = Math.max(rn, gn, bn);
-    const min = Math.min(rn, gn, bn);
-    let h = 0, s = 0;
-    const l = (max + min) / 2;
-    const d = max - min;
-    if (d > 0) {
-      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-      if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
-      else if (max === gn) h = ((bn - rn) / d + 2) / 6;
-      else h = ((rn - gn) / d + 4) / 6;
+  function darkenLightBgColor(bg, tagName) {
+    // Pure white / near-white structural canvas -> true AMOLED #000000
+    if (CANVAS_TAGS.has(tagName) && bg.lum >= 232 && bg.chroma < 24) {
+      return '#000000';
     }
-    const targetL = Math.max(0.68, Math.min(0.78, 1 - l * 0.55));
-    const targetS = Math.min(s, 0.78);
+    // Neutral light gray / off-white -> dark charcoal preserving subtle elevation
+    if (bg.chroma < 16) {
+      if (bg.lum >= 242) return '#080809';
+      if (bg.lum >= 215) return '#111214';
+      return '#17191c';
+    }
+    // Pastel / tinted light surface (e.g. pale blue zebra row, warm cream, pale yellow notice):
+    // Keep a whisper of the original hue at very low AMOLED lightness so rows stay distinguishable!
+    const darkL = bg.lum >= 225 ? 0.095 : 0.125;
+    const darkS = Math.min(bg.s * 0.45, 0.28);
+    const rgb = hslToRgb(bg.h, darkS, darkL);
+    return 'rgb(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ')';
+  }
 
-    function hue2rgb(p, q, t) {
-      if (t < 0) t += 1;
-      if (t > 1) t -= 1;
-      if (t < 1 / 6) return p + (q - p) * 6 * t;
-      if (t < 1 / 2) return q;
-      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
-      return p;
+  function boostTextToReadable(fg, minTargetLum) {
+    // Preserve exact original hue, cap saturation so colors stay natural (never neon),
+    // and step lightness up until true perceptual luminance >= minTargetLum!
+    const targetS = Math.min(fg.s, 0.72);
+    let lo = Math.max(fg.l, 0.50);
+    let hi = 0.90;
+    let best = hslToRgb(fg.h, targetS, 0.76);
+    for (let step = 0; step < 8; step++) {
+      const mid = (lo + hi) / 2;
+      const c = hslToRgb(fg.h, targetS, mid);
+      const lum = perceivedLum(c.r, c.g, c.b);
+      if (lum >= minTargetLum) {
+        best = c;
+        hi = mid;
+      } else {
+        lo = mid;
+      }
     }
+    if (fg.a < 0.99) {
+      return 'rgba(' + best.r + ',' + best.g + ',' + best.b + ',' + fg.a.toFixed(2) + ')';
+    }
+    return 'rgb(' + best.r + ',' + best.g + ',' + best.b + ')';
+  }
 
-    const q = targetL < 0.5 ? targetL * (1 + targetS) : targetL + targetS - targetL * targetS;
-    const p = 2 * targetL - q;
-    const nr = Math.round(hue2rgb(p, q, h + 1 / 3) * 255);
-    const ng = Math.round(hue2rgb(p, q, h) * 255);
-    const nb = Math.round(hue2rgb(p, q, h - 1 / 3) * 255);
-    if (alpha !== undefined && alpha < 0.99) {
-      return 'rgba(' + nr + ',' + ng + ',' + nb + ',' + alpha.toFixed(2) + ')';
+  function isBrightGradient(bgImg) {
+    if (!bgImg || bgImg === 'none' || !/gradient\(/i.test(bgImg)) return false;
+    const matches = bgImg.match(/rgba?\([^)]+\)/gi);
+    if (!matches || matches.length === 0) return false;
+    let lightStops = 0;
+    let vividStops = 0;
+    for (let i = 0; i < matches.length; i++) {
+      const c = parseRgba(matches[i]);
+      if (!c) continue;
+      if (c.l > 0.68 || (c.lum > 175 && c.minC > 110)) lightStops++;
+      else if (c.chroma >= 55 && c.l <= 0.60) vividStops++;
     }
-    return 'rgb(' + nr + ',' + ng + ',' + nb + ')';
+    return lightStops > 0 && vividStops === 0;
   }
 
   function isPageAlreadyDark() {
@@ -248,15 +327,27 @@
 
   function isPhotoBgElement(el, bgImg) {
     if (!bgImg || bgImg === 'none' || !/url\(/i.test(bgImg)) return false;
-    if (CANVAS_TAGS.has(el.tagName)) return false;
+    if (STRUCTURAL_TAGS.has(el.tagName)) return false;
     try {
       const r = el.getBoundingClientRect();
-      // Ignore tiny icons/sprites and full-viewport wrapper gradients
-      if (r.width < 56 || r.height < 36) return false;
+      if (r.width < 64 || r.height < 42) return false;
       return true;
     } catch (e) {
       return false;
     }
+  }
+
+  function isVividBrandBackground(bg) {
+    // True brand buttons, badges, colored headers (e.g. Index red, EZTV blue header,
+    // green Search, orange Register): saturated AND NOT blinding light pastel!
+    return bg.a >= 0.72 && bg.chroma >= 45 && bg.l <= 0.64 && bg.minC < 140;
+  }
+
+  function isLightBackgroundToDarken(bg) {
+    // Any bright white, off-white, light-gray OR pastel-tinted surface (pale blue, cream, pale yellow)
+    if (bg.lum > 160 && (bg.chroma < 42 || bg.l > 0.68 || bg.minC > 125)) return true;
+    if (bg.chroma < 32 && bg.lum > 135) return true;
+    return false;
   }
 
   function darkenNode(el, insideColoredAncestor) {
@@ -274,62 +365,78 @@
 
     const bgImg = cs.backgroundImage || '';
     const hasPhotoBg = isPhotoBgElement(el, bgImg);
+    const hasBrightGrad = !hasPhotoBg && isBrightGradient(bgImg);
     const bg = parseRgba(cs.backgroundColor);
 
     if (hasPhotoBg) {
-      // Genuine background photo/banner: keep it and overlay text intact
       isColoredBg = true;
       el.setAttribute('data-hud-cbg', '1');
+    } else if (hasBrightGrad) {
+      // Bright light CSS gradient -> replace with clean dark surface
+      isColoredBg = false;
+      el.removeAttribute('data-hud-cbg');
+      saveOrigProp(el, 'background-image', 'data-hud-obgi');
+      saveOrigProp(el, 'background-color', 'data-hud-obg');
+      el.style.setProperty('background-image', 'none', 'important');
+      el.style.setProperty('background-color', '#121417', 'important');
     } else if (bg) {
-      if (bg.chroma >= 36 && bg.a >= 0.72) {
-        // Intentional brand/accent color button, badge or header bar: preserve 100%!
+      if (isVividBrandBackground(bg)) {
+        // Genuine brand/accent button or header -> keep background & inner text 100% original!
         isColoredBg = true;
         el.setAttribute('data-hud-cbg', '1');
-      } else if (bg.lum > 140) {
-        if (bg.a >= 0.82) {
-          // Solid light neutral background -> AMOLED dark
+      } else if (isLightBackgroundToDarken(bg)) {
+        if (bg.a >= 0.80) {
           isColoredBg = false;
           el.removeAttribute('data-hud-cbg');
           saveOrigProp(el, 'background-color', 'data-hud-obg');
-          let darkBg = '#0c0c0c';
-          if (CANVAS_TAGS.has(el.tagName) && bg.lum >= 225) {
-            darkBg = '#000000';
-          } else if (bg.lum < 232) {
-            darkBg = '#141414';
-          }
-          el.style.setProperty('background-color', darkBg, 'important');
+          el.style.setProperty('background-color', darkenLightBgColor(bg, el.tagName), 'important');
         } else if (bg.a >= 0.42) {
-          // Semi-transparent light layer -> keep exact alpha so it never blocks underlying content!
           saveOrigProp(el, 'background-color', 'data-hud-obg');
-          el.style.setProperty('background-color', 'rgba(14,14,14,' + bg.a.toFixed(2) + ')', 'important');
+          el.style.setProperty('background-color', 'rgba(14,15,18,' + bg.a.toFixed(2) + ')', 'important');
         }
-        // Very faint white tints (a < 0.42) are left untouched so overlays never black out the screen!
-      } else if (bg.lum < 60 && bg.a >= 0.85) {
-        // Already solid dark background
+      } else if (bg.lum < 65 && bg.a >= 0.85) {
         isColoredBg = false;
         el.removeAttribute('data-hud-cbg');
       }
     }
 
-    // Text color adaptation (ONLY when NOT on a colored/photo background)
+    // Text color adaptation (ONLY when NOT sitting on a vivid brand/photo background)
     if (!isColoredBg) {
       const fg = parseRgba(cs.color);
       if (fg) {
-        if (fg.chroma < 38 && fg.lum < 155) {
-          // Neutral black / charcoal / dark-gray text -> light gray
+        const isLink = el.tagName === 'A' || Boolean(el.closest && el.closest('a'));
+        if (fg.chroma < 44 && fg.lum < 170) {
+          // Neutral black, charcoal, slate-gray text -> clean crisp light gray
           saveOrigProp(el, 'color', 'data-hud-ofg');
-          const lightFg = fg.lum < 80 ? '#c8ccd0' : '#9aa0a6';
+          const lightFg = fg.lum < 95 ? '#dde1e6' : '#a8aeb6';
           el.style.setProperty('color', lightFg, 'important');
-        } else if (fg.chroma >= 38 && fg.lum < 135) {
-          // Dark colored text (navy blue on plavakamenica.hr, dark blue links on google.com,
-          // dark green, maroon): preserve hue, lift lightness for crisp readability on black!
+          if (cs.textShadow && cs.textShadow !== 'none') {
+            saveOrigProp(el, 'text-shadow', 'data-hud-ots');
+            el.style.setProperty('text-shadow', 'none', 'important');
+          }
+        } else if (!isLink && HEADING_OR_BODY_TAGS.has(el.tagName) && fg.lum < 62 && fg.s < 0.75) {
+          // Very dark tinted ink used for main headings/body (e.g. navy blue on plavakamenica.hr):
+          // render as crisp off-white/light-gray so reading feels natural, not neon!
           saveOrigProp(el, 'color', 'data-hud-ofg');
-          el.style.setProperty('color', liftDarkColoredText(fg.r, fg.g, fg.b, fg.a), 'important');
+          el.style.setProperty('color', '#dde1e6', 'important');
+          if (cs.textShadow && cs.textShadow !== 'none') {
+            saveOrigProp(el, 'text-shadow', 'data-hud-ots');
+            el.style.setProperty('text-shadow', 'none', 'important');
+          }
+        } else if (fg.lum < 176) {
+          // Colored links (Google, EZTV, Wikipedia) & colored labels:
+          // preserve exact natural hue and boost perceived luminance to >= 182 for effortless contrast!
+          saveOrigProp(el, 'color', 'data-hud-ofg');
+          el.style.setProperty('color', boostTextToReadable(fg, isLink ? 184 : 180), 'important');
+          if (cs.textShadow && cs.textShadow !== 'none') {
+            saveOrigProp(el, 'text-shadow', 'data-hud-ots');
+            el.style.setProperty('text-shadow', 'none', 'important');
+          }
         }
       }
     }
 
-    // Borders: soften bright white/light-gray borders & lift near-black navy borders
+    // Borders: soften bright white/light-gray borders & brighten near-black navy borders
     if (!isColoredBg) {
       const bTopW = parseFloat(cs.borderTopWidth) || 0;
       const bBotW = parseFloat(cs.borderBottomWidth) || 0;
@@ -338,12 +445,12 @@
       if (bTopW > 0 || bBotW > 0 || bLeftW > 0 || bRightW > 0) {
         const bc = parseRgba(cs.borderTopColor) || parseRgba(cs.borderBottomColor) || parseRgba(cs.borderLeftColor);
         if (bc) {
-          if (bc.chroma < 28 && bc.lum > 180) {
+          if (bc.lum > 165 && (bc.chroma < 38 || bc.l > 0.72)) {
             saveOrigProp(el, 'border-color', 'data-hud-obd');
             el.style.setProperty('border-color', '#2c2f34', 'important');
-          } else if (bc.chroma >= 28 && bc.lum < 70) {
+          } else if (bc.chroma >= 28 && bc.lum < 75) {
             saveOrigProp(el, 'border-color', 'data-hud-obd');
-            el.style.setProperty('border-color', liftDarkColoredText(bc.r, bc.g, bc.b, bc.a), 'important');
+            el.style.setProperty('border-color', boostTextToReadable(bc, 155), 'important');
           }
         }
       }
@@ -369,11 +476,23 @@
       else el.style.removeProperty('background-color');
       el.removeAttribute('data-hud-obg');
     });
+    document.querySelectorAll('[data-hud-obgi]').forEach(el => {
+      const orig = el.getAttribute('data-hud-obgi');
+      if (orig) el.style.setProperty('background-image', orig);
+      else el.style.removeProperty('background-image');
+      el.removeAttribute('data-hud-obgi');
+    });
     document.querySelectorAll('[data-hud-ofg]').forEach(el => {
       const orig = el.getAttribute('data-hud-ofg');
       if (orig) el.style.setProperty('color', orig);
       else el.style.removeProperty('color');
       el.removeAttribute('data-hud-ofg');
+    });
+    document.querySelectorAll('[data-hud-ots]').forEach(el => {
+      const orig = el.getAttribute('data-hud-ots');
+      if (orig) el.style.setProperty('text-shadow', orig);
+      else el.style.removeProperty('text-shadow');
+      el.removeAttribute('data-hud-ots');
     });
     document.querySelectorAll('[data-hud-obd]').forEach(el => {
       const orig = el.getAttribute('data-hud-obd');
@@ -385,9 +504,9 @@
   }
 
   const BASE_AMOLED_CSS =
-    'html, body { background-color: #000000 !important; color-scheme: dark !important; }' +
-    'input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]), textarea, select { background-color: #141414 !important; color: #c8ccd0 !important; border-color: #34373c !important; }' +
-    '::placeholder { color: #787d85 !important; }';
+    'html, body { background-color: #000000 !important; color: #dde1e6; color-scheme: dark !important; }' +
+    'input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]), textarea, select { background-color: #141619 !important; color: #dde1e6 !important; border-color: #34373c !important; }' +
+    '::placeholder { color: #828891 !important; }';
 
   let hudDarkDesired = false;
   let hudDarkSmart = true;

@@ -12,6 +12,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -21,6 +22,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Message;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
@@ -197,6 +200,12 @@ public class MainActivity extends AppCompatActivity {
     private TextView gestureIndicator;
     private TextView pullRefreshIndicator;
     private TextView fullScreenExitBtn;
+    private TextView floatingMenuBtn;
+    private LinearLayout undoBanner;
+    private TextView undoBannerText;
+    private LinearLayout findBarContainer;
+    private EditText findInput;
+    private TextView findCountText;
     private LinearLayout autocompleteContainer;
     private ProgressBar progressBar;
     private View bottomDivider;
@@ -212,6 +221,9 @@ public class MainActivity extends AppCompatActivity {
     private TextView btnHome;
     private TextView btnBookmarks;
     private TextView btnHistory;
+    private TextView btnDownloads;
+    private TextView btnOffline;
+    private TextView btnFind;
     private TextView btnTranslate;
     private TextView btnAdblock;
     private TextView btnDarken;
@@ -257,18 +269,50 @@ public class MainActivity extends AppCompatActivity {
     private String customHomeUrl = BUILTIN_HOME_URL;
     private boolean isFullScreenMode = false;
     private boolean isOneHandMode = false;
+    private boolean autoHideBottomBar = false;
+    private boolean bottomBarAutoHidden = false;
+    private int scrollAccumY = 0;
+    private long lastAutoHideToggleMs = 0L;
     private boolean suppressAutocomplete = false;
+
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private Runnable hideUndoRunnable;
+
+    private static class ClosedTabRecord {
+        final String title;
+        final String url;
+
+        ClosedTabRecord(String title, String url) {
+            this.title = title;
+            this.url = url;
+        }
+    }
+
+    private final List<ClosedTabRecord> closedTabsHistory = new ArrayList<>();
 
     private ActivityResultLauncher<Intent> exportBackupLauncher;
     private ActivityResultLauncher<Intent> importBackupLauncher;
     private ActivityResultLauncher<Intent> fileChooserLauncher;
     private ValueCallback<Uri[]> fileUploadCallback;
 
+    private interface OnWebScrollListener {
+        void onScrollDelta(int scrollY, int dy);
+    }
+
     private static class HudWebView extends WebView {
         boolean backgroundPlayEnabled = true;
+        OnWebScrollListener scrollListener;
 
         public HudWebView(Context context) {
             super(context);
+        }
+
+        @Override
+        protected void onScrollChanged(int l, int t, int oldl, int oldt) {
+            super.onScrollChanged(l, t, oldl, oldt);
+            if (scrollListener != null) {
+                scrollListener.onScrollDelta(t, t - oldt);
+            }
         }
 
         @Override
@@ -292,18 +336,19 @@ public class MainActivity extends AppCompatActivity {
         String originalUrlBeforeTranslate = null;
     }
 
-    // Dynamic AMOLED + Light Gray (Dark) / Clean Light Palette Helpers
+    // Dynamic AMOLED + Crisp Light Gray (Dark) / Clean Light Palette Helpers
     private int cBg() { return isDarkTheme ? Color.parseColor("#000000") : Color.parseColor("#f4f5f7"); }
     private int cSurface() { return isDarkTheme ? Color.parseColor("#0a0a0a") : Color.parseColor("#ffffff"); }
-    private int cSurfaceAlt() { return isDarkTheme ? Color.parseColor("#161618") : Color.parseColor("#e5e7eb"); }
-    private int cBorder() { return isDarkTheme ? Color.parseColor("#34373c") : Color.parseColor("#cbd5e1"); }
-    private int cPrimary() { return isDarkTheme ? Color.parseColor("#c8ccd0") : Color.parseColor("#1f2328"); }
+    private int cSurfaceAlt() { return isDarkTheme ? Color.parseColor("#16171a") : Color.parseColor("#e5e7eb"); }
+    private int cBorder() { return isDarkTheme ? Color.parseColor("#2e3238") : Color.parseColor("#cbd5e1"); }
+    private int cHairline() { return isDarkTheme ? Color.parseColor("#1d2025") : Color.parseColor("#e2e8f0"); }
+    private int cPrimary() { return isDarkTheme ? Color.parseColor("#d4d8dc") : Color.parseColor("#1f2328"); }
     private int cOnPrimary() { return isDarkTheme ? Color.parseColor("#000000") : Color.parseColor("#ffffff"); }
-    private int cSecondary() { return isDarkTheme ? Color.parseColor("#9ca3af") : Color.parseColor("#4b5563"); }
+    private int cSecondary() { return isDarkTheme ? Color.parseColor("#a1a7b0") : Color.parseColor("#4b5563"); }
     private int cIncognito() { return isDarkTheme ? Color.parseColor("#8b8d98") : Color.parseColor("#475569"); }
     private int cDanger() { return Color.parseColor("#e05252"); }
-    private int cText() { return isDarkTheme ? Color.parseColor("#c8ccd0") : Color.parseColor("#1f2328"); }
-    private int cMuted() { return isDarkTheme ? Color.parseColor("#787d85") : Color.parseColor("#64748b"); }
+    private int cText() { return isDarkTheme ? Color.parseColor("#d4d8dc") : Color.parseColor("#1f2328"); }
+    private int cMuted() { return isDarkTheme ? Color.parseColor("#848a94") : Color.parseColor("#64748b"); }
 
     private String getEffectiveHomeUrl() {
         return TextUtils.isEmpty(customHomeUrl) ? BUILTIN_HOME_URL : customHomeUrl;
@@ -329,6 +374,7 @@ public class MainActivity extends AppCompatActivity {
         translateTargetLang = prefs.getString("translate_target_lang", "hr");
         restoreLastSession = prefs.getBoolean("startup_restore_session", true);
         customHomeUrl = prefs.getString("custom_home_url", BUILTIN_HOME_URL);
+        autoHideBottomBar = prefs.getBoolean("auto_hide_bottom_bar", false);
         loadToolbarOrder();
 
         registerBackupLaunchers();
@@ -542,7 +588,7 @@ public class MainActivity extends AppCompatActivity {
 
         // Floating discreet exit pill when Full Screen mode is active
         fullScreenExitBtn = makeBarButton("⤢", 15, cText());
-        fullScreenExitBtn.setAlpha(0.65f);
+        fullScreenExitBtn.setAlpha(0.68f);
         fullScreenExitBtn.setVisibility(View.GONE);
         fullScreenExitBtn.setOnClickListener(v -> toggleFullScreenMode());
         FrameLayout.LayoutParams fsLp = new FrameLayout.LayoutParams(dp(38), dp(38));
@@ -551,8 +597,118 @@ public class MainActivity extends AppCompatActivity {
         fsLp.bottomMargin = dp(14);
         swipeWrapper.addView(fullScreenExitBtn, fsLp);
 
+        // Floating safety trigger when bottom bar is auto-hidden OR all bottom icons are removed
+        floatingMenuBtn = makeBarButton("⋮", 18, cText());
+        floatingMenuBtn.setAlpha(0.75f);
+        floatingMenuBtn.setVisibility(View.GONE);
+        floatingMenuBtn.setOnClickListener(v -> {
+            if (toolbarOrder.isEmpty()) {
+                showMainMenuDialog();
+            } else {
+                setBottomBarAutoHidden(false);
+            }
+        });
+        floatingMenuBtn.setOnLongClickListener(v -> {
+            showMainMenuDialog();
+            return true;
+        });
+        FrameLayout.LayoutParams fmLp = new FrameLayout.LayoutParams(dp(38), dp(38));
+        fmLp.gravity = Gravity.BOTTOM | Gravity.END;
+        fmLp.rightMargin = dp(12);
+        fmLp.bottomMargin = dp(14);
+        swipeWrapper.addView(floatingMenuBtn, fmLp);
+
         rootLayout.addView(swipeWrapper, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ));
+
+        // 1b. Undo Close Tab Banner (auto-hides after 5s)
+        undoBanner = new LinearLayout(this);
+        undoBanner.setOrientation(LinearLayout.HORIZONTAL);
+        undoBanner.setGravity(Gravity.CENTER_VERTICAL);
+        undoBanner.setPadding(dp(12), dp(8), dp(10), dp(8));
+        undoBanner.setVisibility(View.GONE);
+
+        undoBannerText = new TextView(this);
+        undoBannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        undoBannerText.setSingleLine(true);
+        undoBannerText.setEllipsize(TextUtils.TruncateAt.END);
+        undoBanner.addView(undoBannerText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView undoBtn = makeBarButton("↩ Vrati", 12f, cOnPrimary());
+        undoBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        undoBtn.setBackground(pillBg(cPrimary(), cPrimary(), 0, 14));
+        undoBtn.setOnClickListener(v -> undoCloseLastTab());
+        undoBanner.addView(undoBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        rootLayout.addView(undoBanner, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        // 1c. Find in Page Bar (hidden by default)
+        findBarContainer = new LinearLayout(this);
+        findBarContainer.setOrientation(LinearLayout.HORIZONTAL);
+        findBarContainer.setGravity(Gravity.CENTER_VERTICAL);
+        findBarContainer.setPadding(dp(8), dp(6), dp(8), dp(6));
+        findBarContainer.setVisibility(View.GONE);
+
+        findInput = new EditText(this);
+        findInput.setSingleLine(true);
+        findInput.setHint("Pronađi na stranici...");
+        findInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        findInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        findInput.setPadding(dp(10), dp(6), dp(10), dp(6));
+        findInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override
+            public void afterTextChanged(Editable s) {
+                BrowserTab t = getCurrentTab();
+                if (t == null || t.webView == null) return;
+                String q = s != null ? s.toString() : "";
+                if (q.isEmpty()) {
+                    t.webView.clearMatches();
+                    findCountText.setText("0/0");
+                } else {
+                    t.webView.findAllAsync(q);
+                }
+            }
+        });
+        findInput.setOnEditorActionListener((v, actionId, event) -> {
+            BrowserTab t = getCurrentTab();
+            if (t != null && t.webView != null) t.webView.findNext(true);
+            hideKeyboard();
+            return true;
+        });
+        findBarContainer.addView(findInput, new LinearLayout.LayoutParams(0, dp(36), 1f));
+
+        findCountText = new TextView(this);
+        findCountText.setText("0/0");
+        findCountText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        findCountText.setPadding(dp(8), 0, dp(6), 0);
+        findBarContainer.addView(findCountText);
+
+        TextView btnFindPrev = makeBarButton("↑", 16, cText());
+        btnFindPrev.setOnClickListener(v -> {
+            BrowserTab t = getCurrentTab();
+            if (t != null && t.webView != null) t.webView.findNext(false);
+        });
+        findBarContainer.addView(btnFindPrev, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+        TextView btnFindNext = makeBarButton("↓", 16, cText());
+        btnFindNext.setOnClickListener(v -> {
+            BrowserTab t = getCurrentTab();
+            if (t != null && t.webView != null) t.webView.findNext(true);
+        });
+        findBarContainer.addView(btnFindNext, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+        TextView btnFindClose = makeBarButton("×", 18, cText());
+        btnFindClose.setOnClickListener(v -> closeFindBar());
+        findBarContainer.addView(btnFindClose, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+        rootLayout.addView(findBarContainer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
         // 2. URL Autocomplete Container (appears right above bottom bar when typing)
@@ -594,6 +750,10 @@ public class MainActivity extends AppCompatActivity {
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomBar.setGravity(Gravity.CENTER_VERTICAL);
         bottomBar.setPadding(dp(6), dp(7), dp(6), dp(7));
+        bottomBar.setOnLongClickListener(v -> {
+            showMainMenuDialog();
+            return true;
+        });
 
         initToolbarWidgets();
         rebuildBottomBarOrder();
@@ -631,6 +791,15 @@ public class MainActivity extends AppCompatActivity {
 
         btnHistory = makeBarButton("🕒", 14f, cText());
         btnHistory.setOnClickListener(v -> showHistoryDialog());
+
+        btnDownloads = makeBarButton("⬇", 15f, cText());
+        btnDownloads.setOnClickListener(v -> showDownloadsDialog());
+
+        btnOffline = makeBarButton("📥", 14f, cText());
+        btnOffline.setOnClickListener(v -> showOfflinePagesDialog());
+
+        btnFind = makeBarButton("🔍", 13.5f, cText());
+        btnFind.setOnClickListener(v -> showFindBar());
 
         urlInput = new EditText(this);
         urlInput.setSingleLine(true);
@@ -744,6 +913,18 @@ public class MainActivity extends AppCompatActivity {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
                 lp.setMargins(dp(2), 0, dp(2), 0);
                 bottomBar.addView(btnHistory, lp);
+            } else if ("downloads".equals(id)) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
+                lp.setMargins(dp(2), 0, dp(2), 0);
+                bottomBar.addView(btnDownloads, lp);
+            } else if ("offline".equals(id)) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
+                lp.setMargins(dp(2), 0, dp(2), 0);
+                bottomBar.addView(btnOffline, lp);
+            } else if ("find".equals(id)) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
+                lp.setMargins(dp(2), 0, dp(2), 0);
+                bottomBar.addView(btnFind, lp);
             } else if ("url".equals(id)) {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1f);
                 lp.setMargins(dp(3), 0, dp(4), 0);
@@ -778,6 +959,7 @@ public class MainActivity extends AppCompatActivity {
                 bottomBar.addView(btnMenu, lp);
             }
         }
+        syncBottomBarVisibility();
         updateBottomBarUi();
     }
 
@@ -925,18 +1107,14 @@ public class MainActivity extends AppCompatActivity {
                 wic.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                 wic.hide(WindowInsetsCompat.Type.systemBars());
             }
-            if (bottomBar != null) bottomBar.setVisibility(View.GONE);
-            if (bottomDivider != null) bottomDivider.setVisibility(View.GONE);
-            if (fullScreenExitBtn != null) fullScreenExitBtn.setVisibility(View.VISIBLE);
             hideAutocomplete();
+            closeFindBar();
         } else {
             if (wic != null) {
                 wic.show(WindowInsetsCompat.Type.systemBars());
             }
-            if (bottomBar != null) bottomBar.setVisibility(View.VISIBLE);
-            if (bottomDivider != null) bottomDivider.setVisibility(View.VISIBLE);
-            if (fullScreenExitBtn != null) fullScreenExitBtn.setVisibility(View.GONE);
         }
+        syncBottomBarVisibility();
     }
 
     private void toggleOneHandMode() {
@@ -960,6 +1138,587 @@ public class MainActivity extends AppCompatActivity {
             oneHandSpacer.setLayoutParams(lp);
             oneHandSpacer.setVisibility(View.GONE);
         }
+    }
+
+    // =========================================================================
+    // AUTO-HIDE BOTTOM BAR ON SCROLL + SAFETY VISIBILITY SYNC
+    // =========================================================================
+    private void syncBottomBarVisibility() {
+        boolean emptyBar = toolbarOrder.isEmpty();
+        boolean hideBar = isFullScreenMode || emptyBar || bottomBarAutoHidden;
+
+        if (bottomBar != null) bottomBar.setVisibility(hideBar ? View.GONE : View.VISIBLE);
+        if (bottomDivider != null) bottomDivider.setVisibility(hideBar ? View.GONE : View.VISIBLE);
+
+        if (fullScreenExitBtn != null) {
+            fullScreenExitBtn.setVisibility(isFullScreenMode ? View.VISIBLE : View.GONE);
+        }
+        if (floatingMenuBtn != null) {
+            boolean showFloat = !isFullScreenMode && (emptyBar || bottomBarAutoHidden);
+            floatingMenuBtn.setText(emptyBar ? "⋮" : "▲");
+            floatingMenuBtn.setVisibility(showFloat ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void setBottomBarAutoHidden(boolean hidden) {
+        if (bottomBarAutoHidden == hidden) {
+            syncBottomBarVisibility();
+            return;
+        }
+        bottomBarAutoHidden = hidden;
+        lastAutoHideToggleMs = System.currentTimeMillis();
+        scrollAccumY = 0;
+        syncBottomBarVisibility();
+    }
+
+    private void handleWebViewScroll(BrowserTab tab, int scrollY, int dy) {
+        if (!autoHideBottomBar || isFullScreenMode || toolbarOrder.isEmpty()) return;
+        if (tab != getCurrentTab()) return;
+        if (urlInput != null && urlInput.hasFocus()) return;
+        if (findBarContainer != null && findBarContainer.getVisibility() == View.VISIBLE) return;
+        if (BUILTIN_HOME_URL.equals(tab.url)) {
+            if (bottomBarAutoHidden) setBottomBarAutoHidden(false);
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastAutoHideToggleMs < 260L) return;
+
+        if ((dy > 0 && scrollAccumY < 0) || (dy < 0 && scrollAccumY > 0)) {
+            scrollAccumY = 0;
+        }
+        scrollAccumY += dy;
+
+        if (!bottomBarAutoHidden && scrollAccumY > dp(34) && scrollY > dp(48)) {
+            setBottomBarAutoHidden(true);
+        } else if (bottomBarAutoHidden && (scrollAccumY < -dp(18) || scrollY <= dp(8))) {
+            setBottomBarAutoHidden(false);
+        }
+    }
+
+    // =========================================================================
+    // FIND IN PAGE BAR
+    // =========================================================================
+    private void showFindBar() {
+        BrowserTab t = getCurrentTab();
+        if (t == null || t.webView == null) return;
+        setBottomBarAutoHidden(false);
+        hideAutocomplete();
+
+        t.webView.setFindListener((activeMatchOrdinal, numberOfMatches, isDoneCounting) ->
+                runOnUiThread(() -> {
+                    if (findCountText != null) {
+                        findCountText.setText(numberOfMatches > 0 ? ((activeMatchOrdinal + 1) + "/" + numberOfMatches) : "0/0");
+                    }
+                })
+        );
+
+        findBarContainer.setBackgroundColor(cSurface());
+        findInput.setTextColor(cText());
+        findInput.setHintTextColor(cMuted());
+        findInput.setBackground(pillBg(cBg(), cBorder(), 1, 14));
+        findCountText.setTextColor(cMuted());
+        findCountText.setText("0/0");
+        findInput.setText("");
+        findBarContainer.setVisibility(View.VISIBLE);
+        findInput.requestFocus();
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) imm.showSoftInput(findInput, InputMethodManager.SHOW_IMPLICIT);
+    }
+
+    private void closeFindBar() {
+        if (findBarContainer == null) return;
+        if (findBarContainer.getVisibility() == View.VISIBLE) {
+            findBarContainer.setVisibility(View.GONE);
+            findInput.clearFocus();
+            hideKeyboard();
+            BrowserTab t = getCurrentTab();
+            if (t != null && t.webView != null) {
+                t.webView.clearMatches();
+            }
+        }
+    }
+
+    // =========================================================================
+    // UNDO CLOSE TAB BANNER & HISTORY STACK
+    // =========================================================================
+    private void pushClosedTab(BrowserTab t) {
+        if (t == null || t.incognito || TextUtils.isEmpty(t.url) || BUILTIN_HOME_URL.equals(t.url)) return;
+        String title = TextUtils.isEmpty(t.title) ? extractHost(t.url) : t.title;
+        closedTabsHistory.add(new ClosedTabRecord(title, t.url));
+        while (closedTabsHistory.size() > 15) {
+            closedTabsHistory.remove(0);
+        }
+    }
+
+    private void showUndoClosedTabBanner(String label) {
+        if (undoBanner == null || closedTabsHistory.isEmpty()) return;
+        if (hideUndoRunnable != null) uiHandler.removeCallbacks(hideUndoRunnable);
+
+        undoBanner.setBackgroundColor(cSurfaceAlt());
+        undoBannerText.setTextColor(cText());
+        undoBannerText.setText("Zatvoreno: " + label);
+        undoBanner.setVisibility(View.VISIBLE);
+
+        hideUndoRunnable = () -> {
+            if (undoBanner != null) undoBanner.setVisibility(View.GONE);
+        };
+        uiHandler.postDelayed(hideUndoRunnable, 5000L);
+    }
+
+    private void undoCloseLastTab() {
+        if (closedTabsHistory.isEmpty()) return;
+        if (hideUndoRunnable != null) uiHandler.removeCallbacks(hideUndoRunnable);
+        if (undoBanner != null) undoBanner.setVisibility(View.GONE);
+        ClosedTabRecord rec = closedTabsHistory.remove(closedTabsHistory.size() - 1);
+        createNewTab(rec.url, false, true);
+        Toast.makeText(this, "↩ Vraćen tab: " + rec.title, Toast.LENGTH_SHORT).show();
+    }
+
+    private void showRecentlyClosedTabsDialog() {
+        if (closedTabsHistory.isEmpty()) {
+            Toast.makeText(this, "Nema nedavno zatvorenih tabova", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] labels = new String[closedTabsHistory.size()];
+        for (int i = 0; i < closedTabsHistory.size(); i++) {
+            ClosedTabRecord r = closedTabsHistory.get(closedTabsHistory.size() - 1 - i);
+            labels[i] = r.title + "
+" + extractHost(r.url);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Nedavno zatvoreni tabovi")
+                .setItems(labels, (d, which) -> {
+                    int realIdx = closedTabsHistory.size() - 1 - which;
+                    if (realIdx >= 0 && realIdx < closedTabsHistory.size()) {
+                        ClosedTabRecord rec = closedTabsHistory.remove(realIdx);
+                        createNewTab(rec.url, false, true);
+                    }
+                })
+                .setNegativeButton("Zatvori", null)
+                .show();
+    }
+
+    // =========================================================================
+    // OFFLINE PAGES (.mht WEB ARCHIVES)
+    // =========================================================================
+    private File getOfflinePagesDir() {
+        File dir = new File(getFilesDir(), "offline_pages");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private JSONArray getOfflinePagesArray() {
+        try {
+            return new JSONArray(prefs.getString("offline_pages_v1", "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private void saveOfflinePagesArray(JSONArray arr) {
+        prefs.edit().putString("offline_pages_v1", arr.toString()).apply();
+    }
+
+    private void saveCurrentPageOffline() {
+        BrowserTab tab = getCurrentTab();
+        if (tab == null || tab.webView == null || TextUtils.isEmpty(tab.url) || tab.url.startsWith("file://")) {
+            Toast.makeText(this, "Otvori web stranicu za offline spremanje", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        File outFile = new File(getOfflinePagesDir(), "offline_" + System.currentTimeMillis() + ".mht");
+        final String pageTitle = TextUtils.isEmpty(tab.title) ? extractHost(tab.url) : tab.title;
+        final String pageUrl = tab.url;
+        Toast.makeText(this, "📥 Spremam stranicu za offline čitanje...", Toast.LENGTH_SHORT).show();
+
+        tab.webView.saveWebArchive(outFile.getAbsolutePath(), false, savedPath -> {
+            if (TextUtils.isEmpty(savedPath)) {
+                Toast.makeText(this, "Nije moguće spremiti ovu stranicu offline", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            File f = new File(savedPath);
+            if (!f.exists() || f.length() == 0) {
+                Toast.makeText(this, "Greška pri spremanju offline arhive", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try {
+                JSONArray arr = getOfflinePagesArray();
+                JSONObject o = new JSONObject();
+                o.put("id", UUID.randomUUID().toString());
+                o.put("title", pageTitle);
+                o.put("url", pageUrl);
+                o.put("host", extractHost(pageUrl));
+                o.put("filePath", savedPath);
+                o.put("savedAt", System.currentTimeMillis());
+                o.put("sizeBytes", f.length());
+                arr.put(o);
+                saveOfflinePagesArray(arr);
+                Toast.makeText(this, "✓ Spremljeno offline (" + formatBytesReadable(f.length()) + ")", Toast.LENGTH_LONG).show();
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void showOfflinePagesDialog() {
+        JSONArray arr = getOfflinePagesArray();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        TextView hdr = new TextView(this);
+        hdr.setText("📥 OFFLINE STRANICE (" + arr.length() + ")");
+        hdr.setTextColor(cPrimary());
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        hdr.setPadding(0, 0, 0, dp(10));
+        box.addView(hdr);
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        if (arr.length() == 0) {
+            TextView empty = new TextView(this);
+            empty.setText("Nema spremljenih offline stranica.
+Otvori bilo koji članak i u izborniku odaberi 'Spremi za offline čitanje'.");
+            empty.setTextColor(cMuted());
+            empty.setPadding(dp(6), dp(16), dp(6), dp(16));
+            list.addView(empty);
+        } else {
+            SimpleDateFormat df = new SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault());
+            for (int i = arr.length() - 1; i >= 0; i--) {
+                final int idx = i;
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                final String t = o.optString("title", "Offline stranica");
+                final String hostLabel = o.optString("host", "");
+                final String fp = o.optString("filePath", "");
+                long sz = o.optLong("sizeBytes", 0L);
+                long ts = o.optLong("savedAt", 0L);
+
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(10), dp(9), dp(8), dp(9));
+                row.setBackground(pillBg(cBg(), cBorder(), 1, 11));
+
+                LinearLayout info = new LinearLayout(this);
+                info.setOrientation(LinearLayout.VERTICAL);
+
+                TextView tvT = new TextView(this);
+                tvT.setText(t);
+                tvT.setTextColor(cText());
+                tvT.setTypeface(Typeface.DEFAULT_BOLD);
+                tvT.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                tvT.setSingleLine(true);
+                tvT.setEllipsize(TextUtils.TruncateAt.END);
+
+                TextView tvMeta = new TextView(this);
+                tvMeta.setText(hostLabel + "  •  " + formatBytesReadable(sz) + (ts > 0 ? ("  •  " + df.format(new Date(ts))) : ""));
+                tvMeta.setTextColor(cMuted());
+                tvMeta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                tvMeta.setSingleLine(true);
+                tvMeta.setEllipsize(TextUtils.TruncateAt.END);
+
+                info.addView(tvT);
+                info.addView(tvMeta);
+                row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView del = makeBarButton("×", 18, cDanger());
+                del.setOnClickListener(v -> {
+                    try {
+                        if (!TextUtils.isEmpty(fp)) new File(fp).delete();
+                    } catch (Exception ignored) {}
+                    JSONArray next = new JSONArray();
+                    for (int k = 0; k < arr.length(); k++) {
+                        if (k != idx) next.put(arr.opt(k));
+                    }
+                    saveOfflinePagesArray(next);
+                    dialog.dismiss();
+                    showOfflinePagesDialog();
+                });
+                row.addView(del, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+                row.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    File f = new File(fp);
+                    if (f.exists()) {
+                        BrowserTab cur = getCurrentTab();
+                        if (cur != null && cur.webView != null) {
+                            cur.webView.loadUrl("file://" + f.getAbsolutePath());
+                        }
+                    } else {
+                        Toast.makeText(this, "Offline datoteka više ne postoji", Toast.LENGTH_SHORT).show();
+                    }
+                });
+                list.addView(row, marginBottom(dp(6)));
+            }
+        }
+
+        scroll.addView(list);
+        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300)));
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setPadding(0, dp(10), 0, 0);
+
+        Button btnSaveNow = makePillActionButton("+ Spremi trenutnu", cPrimary(), cOnPrimary());
+        btnSaveNow.setOnClickListener(v -> {
+            dialog.dismiss();
+            saveCurrentPageOffline();
+        });
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        sLp.setMargins(0, 0, dp(6), 0);
+        footer.addView(btnSaveNow, sLp);
+
+        Button btnClose = makePillActionButton("Zatvori", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> dialog.dismiss());
+        footer.addView(btnClose, new LinearLayout.LayoutParams(0, dp(38), 1f));
+
+        box.addView(footer);
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
+    // =========================================================================
+    // BUILT-IN DOWNLOADS MANAGER
+    // =========================================================================
+    private JSONArray getDownloadsArray() {
+        try {
+            return new JSONArray(prefs.getString("downloads_v1", "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private void saveDownloadsArray(JSONArray arr) {
+        prefs.edit().putString("downloads_v1", arr.toString()).apply();
+    }
+
+    private void recordDownloadEntry(String fileName, String url, String mimeType, long dmId, String contentUri, String filePath) {
+        try {
+            JSONArray arr = getDownloadsArray();
+            JSONObject o = new JSONObject();
+            o.put("id", UUID.randomUUID().toString());
+            o.put("fileName", TextUtils.isEmpty(fileName) ? "download" : fileName);
+            o.put("url", url == null ? "" : url);
+            o.put("mimeType", TextUtils.isEmpty(mimeType) ? "*/*" : mimeType);
+            o.put("dmId", dmId);
+            o.put("contentUri", contentUri == null ? "" : contentUri);
+            o.put("filePath", filePath == null ? "" : filePath);
+            o.put("savedAt", System.currentTimeMillis());
+            arr.put(o);
+            while (arr.length() > 150) arr.remove(0);
+            saveDownloadsArray(arr);
+        } catch (Exception ignored) {}
+    }
+
+    private Uri resolveDownloadedFileUri(JSONObject item) {
+        if (item == null) return null;
+        long dmId = item.optLong("dmId", -1L);
+        if (dmId > 0) {
+            try {
+                DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                if (dm != null) {
+                    Uri u = dm.getUriForDownloadedFile(dmId);
+                    if (u != null) return u;
+                }
+            } catch (Exception ignored) {}
+        }
+        String cu = item.optString("contentUri", "");
+        if (!TextUtils.isEmpty(cu)) {
+            try { return Uri.parse(cu); } catch (Exception ignored) {}
+        }
+        String fp = item.optString("filePath", "");
+        if (!TextUtils.isEmpty(fp)) {
+            File f = new File(fp);
+            if (f.exists()) {
+                try {
+                    return FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", f);
+                } catch (Exception ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private String queryDownloadStatusLabel(JSONObject item) {
+        long dmId = item.optLong("dmId", -1L);
+        if (dmId <= 0) return "✓ Spremljeno";
+        DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+        if (dm == null) return "Preuzeto";
+        try (Cursor c = dm.query(new DownloadManager.Query().setFilterById(dmId))) {
+            if (c != null && c.moveToFirst()) {
+                int stIdx = c.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                int szIdx = c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES);
+                int status = stIdx >= 0 ? c.getInt(stIdx) : -1;
+                long size = szIdx >= 0 ? c.getLong(szIdx) : -1L;
+                String szStr = size > 0 ? (" • " + formatBytesReadable(size)) : "";
+                if (status == DownloadManager.STATUS_SUCCESSFUL) return "✓ Završeno" + szStr;
+                if (status == DownloadManager.STATUS_RUNNING || status == DownloadManager.STATUS_PENDING) return "⏳ U tijeku" + szStr;
+                if (status == DownloadManager.STATUS_FAILED) return "✕ Neuspješno";
+            }
+        } catch (Exception ignored) {}
+        return "✓ U mapi Downloads";
+    }
+
+    private void showDownloadsDialog() {
+        JSONArray arr = getDownloadsArray();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        LinearLayout hdrRow = new LinearLayout(this);
+        hdrRow.setOrientation(LinearLayout.HORIZONTAL);
+        hdrRow.setGravity(Gravity.CENTER_VERTICAL);
+        hdrRow.setPadding(0, 0, 0, dp(10));
+
+        TextView hdr = new TextView(this);
+        hdr.setText("⬇ PREUZIMANJA (" + arr.length() + ")");
+        hdr.setTextColor(cPrimary());
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        hdrRow.addView(hdr, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        TextView btnSysDl = makeBarButton("Sistemska mapa ↗", 11f, cSecondary());
+        btnSysDl.setPadding(dp(8), dp(4), dp(8), dp(4));
+        btnSysDl.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+        btnSysDl.setOnClickListener(v -> {
+            dialog.dismiss();
+            try {
+                startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS));
+            } catch (Exception e) {
+                Toast.makeText(this, "Nije moguće otvoriti sistemsku mapu", Toast.LENGTH_SHORT).show();
+            }
+        });
+        hdrRow.addView(btnSysDl);
+        box.addView(hdrRow);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        if (arr.length() == 0) {
+            TextView empty = new TextView(this);
+            empty.setText("Nema zabilježenih preuzimanja.");
+            empty.setTextColor(cMuted());
+            empty.setPadding(dp(6), dp(16), dp(6), dp(16));
+            list.addView(empty);
+        } else {
+            SimpleDateFormat df = new SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault());
+            for (int i = arr.length() - 1; i >= 0; i--) {
+                final int idx = i;
+                final JSONObject item = arr.optJSONObject(i);
+                if (item == null) continue;
+                final String fname = item.optString("fileName", "download");
+                final String mime = item.optString("mimeType", "*/*");
+                long ts = item.optLong("savedAt", 0L);
+                String statusStr = queryDownloadStatusLabel(item);
+
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setPadding(dp(10), dp(9), dp(10), dp(9));
+                card.setBackground(pillBg(cBg(), cBorder(), 1, 11));
+
+                TextView tvName = new TextView(this);
+                tvName.setText(fname);
+                tvName.setTextColor(cText());
+                tvName.setTypeface(Typeface.DEFAULT_BOLD);
+                tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                tvName.setSingleLine(true);
+                tvName.setEllipsize(TextUtils.TruncateAt.END);
+                card.addView(tvName);
+
+                TextView tvMeta = new TextView(this);
+                tvMeta.setText(statusStr + (ts > 0 ? ("  •  " + df.format(new Date(ts))) : ""));
+                tvMeta.setTextColor(cMuted());
+                tvMeta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                tvMeta.setPadding(0, dp(2), 0, dp(6));
+                card.addView(tvMeta);
+
+                LinearLayout actRow = new LinearLayout(this);
+                actRow.setOrientation(LinearLayout.HORIZONTAL);
+
+                addQuickBtn(actRow, "Otvori", v -> {
+                    Uri u = resolveDownloadedFileUri(item);
+                    if (u == null) {
+                        Toast.makeText(this, "Datoteka još nije spremna ili je premještena", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    try {
+                        Intent viewInt = new Intent(Intent.ACTION_VIEW);
+                        viewInt.setDataAndType(u, TextUtils.isEmpty(mime) ? "*/*" : mime);
+                        viewInt.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivity(Intent.createChooser(viewInt, "Otvori datoteku..."));
+                    } catch (Exception e) {
+                        Toast.makeText(this, "Nema aplikacije za ovu vrstu datoteke", Toast.LENGTH_SHORT).show();
+                    }
+                });
+
+                addQuickBtn(actRow, "Podijeli", v -> {
+                    Uri u = resolveDownloadedFileUri(item);
+                    if (u == null) {
+                        Toast.makeText(this, "Datoteka nije dostupna za dijeljenje", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    try {
+                        Intent share = new Intent(Intent.ACTION_SEND);
+                        share.setType(TextUtils.isEmpty(mime) ? "*/*" : mime);
+                        share.putExtra(Intent.EXTRA_STREAM, u);
+                        share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivity(Intent.createChooser(share, "Podijeli datoteku..."));
+                    } catch (Exception ignored) {}
+                });
+
+                addQuickBtn(actRow, "Briši", v -> {
+                    long dmId = item.optLong("dmId", -1L);
+                    if (dmId > 0) {
+                        try {
+                            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                            if (dm != null) dm.remove(dmId);
+                        } catch (Exception ignored) {}
+                    }
+                    JSONArray next = new JSONArray();
+                    for (int k = 0; k < arr.length(); k++) {
+                        if (k != idx) next.put(arr.opt(k));
+                    }
+                    saveDownloadsArray(next);
+                    dialog.dismiss();
+                    showDownloadsDialog();
+                });
+
+                card.addView(actRow);
+                list.addView(card, marginBottom(dp(6)));
+            }
+        }
+
+        scroll.addView(list);
+        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300)));
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setPadding(0, dp(10), 0, 0);
+
+        Button btnClear = makePillActionButton("Očisti popis", cDanger(), Color.WHITE);
+        btnClear.setOnClickListener(v -> {
+            saveDownloadsArray(new JSONArray());
+            dialog.dismiss();
+            Toast.makeText(this, "Popis preuzimanja očišćen", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        cLp.setMargins(0, 0, dp(6), 0);
+        footer.addView(btnClear, cLp);
+
+        Button btnClose = makePillActionButton("Zatvori", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> dialog.dismiss());
+        footer.addView(btnClose, new LinearLayout.LayoutParams(0, dp(38), 1f));
+
+        box.addView(footer);
+        dialog.show();
+        styleBottomSheetDialog(dialog);
     }
 
     // =========================================================================
@@ -1210,6 +1969,10 @@ public class MainActivity extends AppCompatActivity {
                     exitVideoFullscreen();
                     return;
                 }
+                if (findBarContainer != null && findBarContainer.getVisibility() == View.VISIBLE) {
+                    closeFindBar();
+                    return;
+                }
                 if (autocompleteContainer != null && autocompleteContainer.getVisibility() == View.VISIBLE) {
                     hideAutocomplete();
                     urlInput.clearFocus();
@@ -1286,9 +2049,16 @@ public class MainActivity extends AppCompatActivity {
             fullScreenExitBtn.setTextColor(cText());
             fullScreenExitBtn.setBackground(pillBg(cSurface(), cBorder(), 1, 19));
         }
+        if (floatingMenuBtn != null) {
+            floatingMenuBtn.setTextColor(cText());
+            floatingMenuBtn.setBackground(pillBg(cSurface(), cBorder(), 1, 19));
+        }
         if (btnBack != null) btnBack.setTextColor(cText());
         if (btnHome != null) btnHome.setTextColor(cText());
         if (btnHistory != null) btnHistory.setTextColor(cText());
+        if (btnDownloads != null) btnDownloads.setTextColor(cText());
+        if (btnOffline != null) btnOffline.setTextColor(cText());
+        if (btnFind != null) btnFind.setTextColor(cText());
         if (btnMenu != null) btnMenu.setTextColor(cText());
         if (btnBookmarks != null) btnBookmarks.setTextColor(cPrimary());
         if (btnFullScreen != null) btnFullScreen.setTextColor(cText());
@@ -1403,6 +2173,7 @@ public class MainActivity extends AppCompatActivity {
 
         HudWebView wv = new HudWebView(this);
         wv.backgroundPlayEnabled = globalBackgroundPlay;
+        wv.scrollListener = (scrollY, dy) -> handleWebViewScroll(tab, scrollY, dy);
         wv.setBackgroundColor(cBg());
         wv.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
@@ -1645,7 +2416,9 @@ public class MainActivity extends AppCompatActivity {
             tabs.get(i).webView.setVisibility(i == index ? View.VISIBLE : View.GONE);
         }
         currentTabIndex = index;
+        closeFindBar();
         hideAutocomplete();
+        setBottomBarAutoHidden(false);
         updateBottomBarUi();
         saveSessionState();
     }
@@ -1653,6 +2426,10 @@ public class MainActivity extends AppCompatActivity {
     private void closeTab(int index) {
         if (index < 0 || index >= tabs.size()) return;
         BrowserTab removed = tabs.remove(index);
+        boolean hadUndoable = !removed.incognito && !TextUtils.isEmpty(removed.url) && !BUILTIN_HOME_URL.equals(removed.url);
+        String removedLabel = TextUtils.isEmpty(removed.title) ? extractHost(removed.url) : removed.title;
+        pushClosedTab(removed);
+
         webContainer.removeView(removed.webView);
         if (removed.incognito) {
             removed.webView.clearCache(true);
@@ -1662,17 +2439,25 @@ public class MainActivity extends AppCompatActivity {
 
         if (tabs.isEmpty()) {
             createNewTab(getEffectiveHomeUrl(), false, true);
-            return;
+        } else {
+            selectTab(Math.min(index, tabs.size() - 1));
         }
-        selectTab(Math.min(index, tabs.size() - 1));
+        if (hadUndoable) {
+            showUndoClosedTabBanner(removedLabel);
+        }
     }
 
     private void closeOtherTabs(int keepIndex) {
         if (keepIndex < 0 || keepIndex >= tabs.size()) return;
         BrowserTab keep = tabs.get(keepIndex);
+        int closedRegular = 0;
         for (int i = tabs.size() - 1; i >= 0; i--) {
             if (i == keepIndex) continue;
             BrowserTab r = tabs.remove(i);
+            if (!r.incognito && !BUILTIN_HOME_URL.equals(r.url)) {
+                pushClosedTab(r);
+                closedRegular++;
+            }
             webContainer.removeView(r.webView);
             if (r.incognito) {
                 r.webView.clearCache(true);
@@ -1682,10 +2467,18 @@ public class MainActivity extends AppCompatActivity {
         }
         currentTabIndex = tabs.indexOf(keep);
         selectTab(Math.max(0, currentTabIndex));
+        if (closedRegular > 0) {
+            showUndoClosedTabBanner(closedRegular + " zatvorena taba");
+        }
     }
 
     private void closeAllTabs() {
+        int closedRegular = 0;
         for (BrowserTab r : tabs) {
+            if (!r.incognito && !BUILTIN_HOME_URL.equals(r.url)) {
+                pushClosedTab(r);
+                closedRegular++;
+            }
             webContainer.removeView(r.webView);
             if (r.incognito) {
                 r.webView.clearCache(true);
@@ -1696,6 +2489,9 @@ public class MainActivity extends AppCompatActivity {
         tabs.clear();
         currentTabIndex = -1;
         createNewTab(getEffectiveHomeUrl(), false, true);
+        if (closedRegular > 0) {
+            showUndoClosedTabBanner("Svi tabovi (" + closedRegular + ")");
+        }
     }
 
     private BrowserTab getCurrentTab() {
@@ -1707,6 +2503,7 @@ public class MainActivity extends AppCompatActivity {
         if (tab == null) return;
         String finalUrl = normalizeInputToUrl(rawInput);
         String host = extractHost(finalUrl);
+        setBottomBarAutoHidden(false);
         applyPerSiteSettingsBeforeLoad(tab, host);
         tab.webView.loadUrl(finalUrl);
     }
@@ -3173,8 +3970,8 @@ public class MainActivity extends AppCompatActivity {
     // TOOLBAR ICON ORDER STORAGE & CUSTOMIZER (HISTORY, FULLSCREEN, ONE HAND OPTIONS)
     // =========================================================================
     private void loadToolbarOrder() {
-        String raw = prefs.getString("toolbar_order_v1", "");
-        if (!TextUtils.isEmpty(raw)) {
+        if (prefs.contains("toolbar_order_v1")) {
+            String raw = prefs.getString("toolbar_order_v1", "[]");
             try {
                 JSONArray arr = new JSONArray(raw);
                 List<String> loaded = new ArrayList<>();
@@ -3182,10 +3979,8 @@ public class MainActivity extends AppCompatActivity {
                     String item = arr.optString(i);
                     if (!TextUtils.isEmpty(item) && !loaded.contains(item)) loaded.add(item);
                 }
-                if (loaded.contains("url") && loaded.contains("menu")) {
-                    toolbarOrder = loaded;
-                    return;
-                }
+                toolbarOrder = loaded;
+                return;
             } catch (Exception ignored) {}
         }
         toolbarOrder = new ArrayList<>(DEFAULT_TOOLBAR_ORDER);
@@ -3203,6 +3998,9 @@ public class MainActivity extends AppCompatActivity {
             case "home": return "⌂ Početna (Home)";
             case "bookmarks": return "★ Bookmarks";
             case "history": return "🕒 History (Povijest)";
+            case "downloads": return "⬇ Preuzimanja (Downloads)";
+            case "offline": return "📥 Offline stranice";
+            case "find": return "🔍 Pronađi na stranici";
             case "url": return "🔎 Adresna traka (URL)";
             case "translate": return "Aあ Google Translate";
             case "adblock": return "🛡 AdBlocker prekidač";
@@ -3283,35 +4081,44 @@ public class MainActivity extends AppCompatActivity {
                 });
                 row.addView(btnRight, new LinearLayout.LayoutParams(dp(30), dp(28)));
 
-                boolean locked = "url".equals(id) || "menu".equals(id);
-                if (!locked) {
-                    TextView btnHide = makeBarButton("×", 16, cDanger());
-                    btnHide.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
-                    btnHide.setOnClickListener(v -> {
-                        toolbarOrder.remove(id);
-                        saveToolbarOrder();
-                        rebuildBottomBarOrder();
-                        refreshHolder[0].run();
-                    });
-                    LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(dp(30), dp(28));
-                    hLp.setMargins(dp(4), 0, 0, 0);
-                    row.addView(btnHide, hLp);
-                }
+                TextView btnHide = makeBarButton("×", 16, cDanger());
+                btnHide.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
+                btnHide.setOnClickListener(v -> {
+                    toolbarOrder.remove(id);
+                    saveToolbarOrder();
+                    rebuildBottomBarOrder();
+                    refreshHolder[0].run();
+                });
+                LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(dp(30), dp(28));
+                hLp.setMargins(dp(4), 0, 0, 0);
+                row.addView(btnHide, hLp);
 
                 list.addView(row, marginBottom(dp(5)));
             }
 
-            addSectionDivider(list, "PRIKAZ / SKRIVANJE IKONA U DONJOJ TRACI");
+            TextView tip = new TextView(this);
+            tip.setText("Sve ikone su uklonjive. Ako sakriješ ⋮ Izbornik, opcije otvori dugim pritiskom na donju traku ili kroz Tabove.");
+            tip.setTextColor(cMuted());
+            tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            tip.setPadding(dp(2), dp(4), dp(2), dp(6));
+            list.addView(tip);
+
+            addSectionDivider(list, "PRIKAZ / SKRIVANJE SVIH IKONA");
             addOptionalToolbarSwitch(list, "‹ Natrag / Naprijed", "back", 0, refreshHolder);
             addOptionalToolbarSwitch(list, "⌂ Početna (Home)", "home", 0, refreshHolder);
+            addOptionalToolbarSwitch(list, "🔎 Adresna traka (URL)", "url", -1, refreshHolder);
             addOptionalToolbarSwitch(list, "★ Bookmarks", "bookmarks", -1, refreshHolder);
             addOptionalToolbarSwitch(list, "🕒 History (Povijest)", "history", -1, refreshHolder);
+            addOptionalToolbarSwitch(list, "⬇ Preuzimanja (Downloads)", "downloads", -1, refreshHolder);
+            addOptionalToolbarSwitch(list, "📥 Offline stranice", "offline", -1, refreshHolder);
+            addOptionalToolbarSwitch(list, "🔍 Pronađi na stranici", "find", -1, refreshHolder);
             addOptionalToolbarSwitch(list, "Aあ Google Translate", "translate", -1, refreshHolder);
             addOptionalToolbarSwitch(list, "🛡 AdBlocker prekidač", "adblock", -1, refreshHolder);
             addOptionalToolbarSwitch(list, "◐ Force Dark (web)", "darken", -1, refreshHolder);
             addOptionalToolbarSwitch(list, "⛶ Full Screen", "fullscreen", -1, refreshHolder);
             addOptionalToolbarSwitch(list, "✋ One Hand način", "onehand", -1, refreshHolder);
             addOptionalToolbarSwitch(list, "❏ Broj tabova", "tabs", -1, refreshHolder);
+            addOptionalToolbarSwitch(list, "⋮ Izbornik (Opcije)", "menu", 99, refreshHolder);
         };
 
         refreshHolder[0].run();
@@ -3998,6 +4805,7 @@ public class MainActivity extends AppCompatActivity {
             settings.put("translateTargetLang", translateTargetLang);
             settings.put("restoreLastSession", restoreLastSession);
             settings.put("customHomeUrl", customHomeUrl);
+            settings.put("autoHideBottomBar", autoHideBottomBar);
             backup.put("settings", settings);
 
             JSONObject filtersEnabled = new JSONObject();
@@ -4168,6 +4976,7 @@ public class MainActivity extends AppCompatActivity {
                 translateTargetLang = st.optString("translateTargetLang", translateTargetLang);
                 restoreLastSession = st.optBoolean("restoreLastSession", restoreLastSession);
                 customHomeUrl = st.optString("customHomeUrl", customHomeUrl);
+                autoHideBottomBar = st.optBoolean("autoHideBottomBar", autoHideBottomBar);
 
                 prefs.edit()
                         .putBoolean("ui_dark_theme", isDarkTheme)
@@ -4181,6 +4990,7 @@ public class MainActivity extends AppCompatActivity {
                         .putString("translate_target_lang", translateTargetLang)
                         .putBoolean("startup_restore_session", restoreLastSession)
                         .putString("custom_home_url", customHomeUrl)
+                        .putBoolean("auto_hide_bottom_bar", autoHideBottomBar)
                         .apply();
                 applyUiTheme();
                 applyForceDarkToAllTabs();
@@ -4410,7 +5220,8 @@ public class MainActivity extends AppCompatActivity {
             req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
             DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
             if (dm != null) {
-                dm.enqueue(req);
+                long dmId = dm.enqueue(req);
+                recordDownloadEntry(fileName, url, mimeType, dmId, "", "");
                 Toast.makeText(this, "⬇ Preuzimanje: " + fileName, Toast.LENGTH_SHORT).show();
             }
         } catch (Exception e) {
@@ -4441,6 +5252,8 @@ public class MainActivity extends AppCompatActivity {
                 }
                 fileName = fileName.replaceAll("[\\\\/:*?\"<>|]", "_");
 
+                String savedContentUri = "";
+                String savedFilePath = "";
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     ContentValues cv = new ContentValues();
                     cv.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
@@ -4449,6 +5262,7 @@ public class MainActivity extends AppCompatActivity {
                     ContentResolver cr = getContentResolver();
                     Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
                     if (uri != null) {
+                        savedContentUri = uri.toString();
                         try (OutputStream os = cr.openOutputStream(uri)) {
                             if (os != null) os.write(bytes);
                         }
@@ -4457,12 +5271,19 @@ public class MainActivity extends AppCompatActivity {
                     File dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
                     if (!dlDir.exists()) dlDir.mkdirs();
                     File out = new File(dlDir, fileName);
+                    savedFilePath = out.getAbsolutePath();
                     try (FileOutputStream fos = new FileOutputStream(out)) {
                         fos.write(bytes);
                     }
                 }
                 final String savedName = fileName;
-                runOnUiThread(() -> Toast.makeText(this, "✓ Spremljeno u Downloads: " + savedName, Toast.LENGTH_LONG).show());
+                final String fMime = mime;
+                final String fUri = savedContentUri;
+                final String fPath = savedFilePath;
+                runOnUiThread(() -> {
+                    recordDownloadEntry(savedName, "", fMime, -1L, fUri, fPath);
+                    Toast.makeText(this, "✓ Spremljeno u Downloads: " + savedName, Toast.LENGTH_LONG).show();
+                });
             } catch (Exception e) {
                 runOnUiThread(() -> Toast.makeText(this, "Greška pri spremanju datoteke", Toast.LENGTH_SHORT).show());
             }
@@ -4491,6 +5312,41 @@ public class MainActivity extends AppCompatActivity {
         hdrRow.addView(hdr, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        if (!closedTabsHistory.isEmpty()) {
+            TextView btnUndoTab = makeBarButton("↩ Vrati", 11f, cPrimary());
+            btnUndoTab.setPadding(dp(8), dp(4), dp(8), dp(4));
+            btnUndoTab.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+            btnUndoTab.setOnClickListener(v -> {
+                dialog.dismiss();
+                undoCloseLastTab();
+            });
+            btnUndoTab.setOnLongClickListener(v -> {
+                dialog.dismiss();
+                showRecentlyClosedTabsDialog();
+                return true;
+            });
+            LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            uLp.setMargins(0, 0, dp(6), 0);
+            hdrRow.addView(btnUndoTab, uLp);
+        }
+
+        if (!toolbarOrder.contains("menu")) {
+            TextView btnOpenOpts = makeBarButton("⋮", 15f, cPrimary());
+            btnOpenOpts.setPadding(dp(8), dp(2), dp(8), dp(2));
+            btnOpenOpts.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+            btnOpenOpts.setOnClickListener(v -> {
+                dialog.dismiss();
+                showMainMenuDialog();
+            });
+            LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            mLp.setMargins(0, 0, dp(6), 0);
+            hdrRow.addView(btnOpenOpts, mLp);
+        }
 
         if (tabs.size() > 1) {
             TextView btnCloseOthers = makeBarButton("Zatvori ostale", 11f, cSecondary());
@@ -4603,11 +5459,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // =========================================================================
-    // MAIN MENU (AMOLED LIGHT GRAY BOTTOM SHEET)
+    // MAIN MENU — OPCIJA 05: MINIMAL LIST (AMOLED + LIGHT GRAY)
     // =========================================================================
     private void showMainMenuDialog() {
         BrowserTab tab = getCurrentTab();
         if (tab == null) return;
+        setBottomBarAutoHidden(false);
         String host = extractHost(tab.url);
         boolean hasHost = !TextUtils.isEmpty(host);
 
@@ -4615,116 +5472,285 @@ public class MainActivity extends AppCompatActivity {
         wrapper.setOrientation(LinearLayout.VERTICAL);
         wrapper.setBackground(bottomSheetBg());
 
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(14), dp(14), dp(14), dp(14));
-
         AlertDialog dialog = new AlertDialog.Builder(this).setView(wrapper).create();
 
-        // Header
-        TextView title = new TextView(this);
-        title.setText(hasHost ? (host + "  •  Blokirano oglasa: " + tab.blockedAds) : "WEB BROWSER");
-        title.setTextColor(cPrimary());
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        title.setPadding(0, 0, 0, dp(10));
-        box.addView(title);
+        // 1. Top Quick-Nav Strip (5 monochrome icon + label columns: Naprijed | Osvježi | Početna | Bookmark | Pronađi)
+        LinearLayout topStrip = new LinearLayout(this);
+        topStrip.setOrientation(LinearLayout.HORIZONTAL);
+        topStrip.setPadding(dp(8), dp(12), dp(8), dp(10));
 
-        // Quick Nav Row (Forward, Reload, Home, Bookmark)
-        LinearLayout navRow = new LinearLayout(this);
-        navRow.setOrientation(LinearLayout.HORIZONTAL);
-        navRow.setPadding(0, 0, 0, dp(8));
-
-        addQuickBtn(navRow, "Naprijed ›", v -> {
+        addMinimalTopAction(topStrip, "→", "Naprijed", v -> {
             dialog.dismiss();
             triggerForwardAction();
         });
-        addQuickBtn(navRow, "Osvježi ↻", v -> {
+        addMinimalTopAction(topStrip, "↻", "Osvježi", v -> {
             dialog.dismiss();
             tab.webView.reload();
         });
-        addQuickBtn(navRow, "Početna ⌂", v -> {
+        addMinimalTopAction(topStrip, "⌂", "Početna", v -> {
             dialog.dismiss();
             navigateCurrentTab(getEffectiveHomeUrl());
         });
         boolean bookmarked = hasHost && isBookmarked(tab.url);
-        addQuickBtn(navRow, bookmarked ? "★ Spremljeno" : "☆ Bookmark", v -> {
+        addMinimalTopAction(topStrip, bookmarked ? "★" : "☆", bookmarked ? "Spremljeno" : "Bookmark", v -> {
             dialog.dismiss();
             toggleBookmark(tab.title, tab.url);
         });
-        box.addView(navRow);
+        addMinimalTopAction(topStrip, "🔍", "Pronađi", v -> {
+            dialog.dismiss();
+            showFindBar();
+        });
 
-        // 3-WAY USER AGENT SWITCHER
-        addSectionDivider(box, "USER-AGENT (" + (hasHost ? host : "GLOBALNO") + ")");
+        wrapper.addView(topStrip);
+
+        // Subtle status caption when on a webpage
+        if (hasHost) {
+            TextView hostInfo = new TextView(this);
+            hostInfo.setText(host + "   •   Blokirano oglasa: " + tab.blockedAds);
+            hostInfo.setTextColor(cMuted());
+            hostInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            hostInfo.setGravity(Gravity.CENTER);
+            hostInfo.setPadding(dp(12), 0, dp(12), dp(8));
+            wrapper.addView(hostInfo);
+        }
+
+        addHairlineDivider(wrapper);
+
+        // 2. Spacious Minimal Vertical List separated by subtle 1px hairline dividers
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(14), dp(4), dp(14), dp(14));
+
+        // --- Core Data & Pages ---
+        addMinimalListRow(list, "★", "Zabilješke (Bookmarks)", null, v -> {
+            dialog.dismiss();
+            showBookmarksDialog();
+        });
+        addMinimalListRow(list, "🕒", "Povijest (History)", null, v -> {
+            dialog.dismiss();
+            showHistoryDialog();
+        });
+        addMinimalListRow(list, "⬇", "Preuzimanja (Downloads)", null, v -> {
+            dialog.dismiss();
+            showDownloadsDialog();
+        });
+        addMinimalListRow(list, "📥", "Offline stranice", null, v -> {
+            dialog.dismiss();
+            showOfflinePagesDialog();
+        });
+        addMinimalListRow(list, "🔑", "Lozinke (Passwords)", null, v -> {
+            dialog.dismiss();
+            showPasswordManagerDialog();
+        });
+        if (!closedTabsHistory.isEmpty()) {
+            addMinimalListRow(list, "↩", "Vrati zatvoreni tab", String.valueOf(closedTabsHistory.size()), v -> {
+                dialog.dismiss();
+                undoCloseLastTab();
+            });
+        }
+
+        // --- Quick Toggles (Right-aligned monochrome switches) ---
+        addMinimalSectionLabel(list, "BRZE OPCIJE");
+
+        addMinimalSwitchRow(list, "◐", "Force Dark za webove", globalForceDark, checked -> {
+            globalForceDark = checked;
+            prefs.edit().putBoolean("global_force_dark", checked).apply();
+            applyForceDarkToAllTabs();
+            updateBottomBarUi();
+        });
+
+        addMinimalSwitchRow(list, "🛡", "AdBlocker", globalAdblockEnabled, checked -> {
+            globalAdblockEnabled = checked;
+            prefs.edit().putBoolean("global_adblock", checked).apply();
+            updateBottomBarUi();
+            if (hasHost) tab.webView.reload();
+        });
+
+        addMinimalSwitchRow(list, "⛶", "Puni zaslon (Full Screen)", isFullScreenMode, checked -> {
+            if (isFullScreenMode != checked) {
+                dialog.dismiss();
+                toggleFullScreenMode();
+            }
+        });
+
+        addMinimalSwitchRow(list, "✋", "Jednoručni rad (One Hand)", isOneHandMode, checked -> {
+            if (isOneHandMode != checked) {
+                dialog.dismiss();
+                toggleOneHandMode();
+            }
+        });
+
+        addMinimalSwitchRow(list, "↕", "Auto-sakrij donju traku", autoHideBottomBar, checked -> {
+            autoHideBottomBar = checked;
+            prefs.edit().putBoolean("auto_hide_bottom_bar", checked).apply();
+            if (!checked) setBottomBarAutoHidden(false);
+        });
+
         String activeUa = getEffectiveUaMode(host);
-        LinearLayout uaRow = new LinearLayout(this);
-        uaRow.setOrientation(LinearLayout.HORIZONTAL);
-        uaRow.setPadding(dp(3), dp(3), dp(3), dp(3));
-        uaRow.setBackground(pillBg(cBg(), cBorder(), 1, 14));
+        addMinimalSwitchRow(list, "🖥", "Stolno računalo (Desktop)", UA_MODE_DESKTOP.equals(activeUa), checked -> {
+            String nextUa = checked ? UA_MODE_DESKTOP : UA_MODE_CHROME;
+            setUaModeForCurrentContext(host, nextUa);
+            applyPerSiteSettingsBeforeLoad(tab, host);
+            dialog.dismiss();
+            if (hasHost) tab.webView.reload();
+            Toast.makeText(this, checked ? "User-Agent: Desktop" : "User-Agent: Android Chrome", Toast.LENGTH_SHORT).show();
+        });
 
-        addUaPill(uaRow, "Android Chrome", UA_MODE_CHROME.equals(activeUa), v -> {
+        // Clean 3-way User-Agent selector pill (Android Chrome | Googlebot | Desktop)
+        LinearLayout uaWrap = new LinearLayout(this);
+        uaWrap.setOrientation(LinearLayout.HORIZONTAL);
+        uaWrap.setPadding(dp(3), dp(3), dp(3), dp(3));
+        uaWrap.setBackground(pillBg(cBg(), cBorder(), 1, 12));
+
+        addUaPill(uaWrap, "Android", UA_MODE_CHROME.equals(activeUa), v -> {
             setUaModeForCurrentContext(host, UA_MODE_CHROME);
             applyPerSiteSettingsBeforeLoad(tab, host);
             dialog.dismiss();
             if (hasHost) tab.webView.reload();
             Toast.makeText(this, "User-Agent: Android Chrome", Toast.LENGTH_SHORT).show();
         });
-        addUaPill(uaRow, "Googlebot", UA_MODE_GOOGLEBOT.equals(activeUa), v -> {
+        addUaPill(uaWrap, "Googlebot", UA_MODE_GOOGLEBOT.equals(activeUa), v -> {
             setUaModeForCurrentContext(host, UA_MODE_GOOGLEBOT);
             applyPerSiteSettingsBeforeLoad(tab, host);
             dialog.dismiss();
             if (hasHost) tab.webView.reload();
             Toast.makeText(this, "User-Agent: Googlebot", Toast.LENGTH_SHORT).show();
         });
-        addUaPill(uaRow, "Desktop", UA_MODE_DESKTOP.equals(activeUa), v -> {
+        addUaPill(uaWrap, "Desktop", UA_MODE_DESKTOP.equals(activeUa), v -> {
             setUaModeForCurrentContext(host, UA_MODE_DESKTOP);
             applyPerSiteSettingsBeforeLoad(tab, host);
             dialog.dismiss();
             if (hasHost) tab.webView.reload();
             Toast.makeText(this, "User-Agent: Desktop", Toast.LENGTH_SHORT).show();
         });
-        box.addView(uaRow, marginBottom(dp(8)));
+        LinearLayout.LayoutParams uaLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        uaLp.setMargins(0, dp(8), 0, dp(6));
+        list.addView(uaWrap, uaLp);
 
-        // Core Data Managers
-        LinearLayout dataRow = new LinearLayout(this);
-        dataRow.setOrientation(LinearLayout.HORIZONTAL);
-        dataRow.setPadding(0, 0, 0, dp(8));
+        // --- Page Tools ---
+        addMinimalSectionLabel(list, "ALATI STRANICE");
 
-        addQuickBtn(dataRow, "🔑 Lozinke", v -> {
+        addMinimalListRow(list, "📥", "Spremi za offline čitanje", null, v -> {
             dialog.dismiss();
-            showPasswordManagerDialog();
+            saveCurrentPageOffline();
         });
-        addQuickBtn(dataRow, "★ Bookmarks", v -> {
+        addMinimalListRow(list, "🌐", "Google Translate", translateTargetLang.toUpperCase(Locale.ROOT), v -> {
             dialog.dismiss();
-            showBookmarksDialog();
+            toggleFullPageTranslate();
         });
-        addQuickBtn(dataRow, "🕒 History", v -> {
+        addMinimalListRow(list, "📖", "Način čitanja (Reader Mode)", null, v -> {
             dialog.dismiss();
-            showHistoryDialog();
+            tab.webView.evaluateJavascript("if(window.__hudToggleReader){window.__hudToggleReader();}", null);
         });
-        box.addView(dataRow);
+        addMinimalListRow(list, "📄", "Izvezi stranicu u PDF", null, v -> {
+            dialog.dismiss();
+            exportCurrentPageToPdf();
+        });
+        addMinimalListRow(list, "🎯", "Blokiraj element (Picker)", null, v -> {
+            dialog.dismiss();
+            if (!hasHost) {
+                Toast.makeText(this, "Otvori web stranicu prvo", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            tab.webView.evaluateJavascript("if(window.__hudStartPicker){window.__hudStartPicker();}", null);
+        });
 
-        // Quick Display Modes Row (Full Screen + One Hand)
-        LinearLayout modeRow = new LinearLayout(this);
-        modeRow.setOrientation(LinearLayout.HORIZONTAL);
-        modeRow.setPadding(0, 0, 0, dp(8));
+        int customBlockedCount = hasHost ? getSiteBlockedSelectors(host).length() : 0;
+        if (customBlockedCount > 0) {
+            addMinimalListRow(list, "🚫", "Blokirani elementi", String.valueOf(customBlockedCount), v -> {
+                dialog.dismiss();
+                showBlockedElementsDialog(tab, host);
+            });
+        }
 
-        addQuickBtn(modeRow, isFullScreenMode ? "⛶ Full Screen: ON" : "⛶ Full Screen", v -> {
-            dialog.dismiss();
-            toggleFullScreenMode();
-        });
-        addQuickBtn(modeRow, isOneHandMode ? "✋ One Hand: ON" : "✋ One Hand", v -> {
-            dialog.dismiss();
-            toggleOneHandMode();
-        });
-        box.addView(modeRow);
+        if (hasHost) {
+            addMinimalListRow(list, "📌", "Dodaj u Speed Dial", null, v -> {
+                dialog.dismiss();
+                addSpeedDialEntry(TextUtils.isEmpty(tab.title) ? host : tab.title, tab.url);
+                Toast.makeText(this, "Dodano u Speed Dial", Toast.LENGTH_SHORT).show();
+            });
+        }
 
-        // Backup Export / Universal Import Row
-        addSectionDivider(box, "BACKUP (JSON / HTML BOOKMARKS / CSV LOZINKE)");
+        // --- Per-Site Controls ---
+        if (hasHost) {
+            addMinimalSectionLabel(list, "DOMENA: " + host.toUpperCase(Locale.ROOT));
+
+            addMinimalSwitchRow(list, "◐", "Force Dark na ovoj domeni", isSiteForceDark(host), checked -> {
+                setSiteForceDark(host, checked);
+                applyPerSiteSettingsBeforeLoad(tab, host);
+                updateBottomBarUi();
+                tab.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + checked + ", false);}", null);
+            });
+
+            addMinimalSwitchRow(list, "🛡", "AdBlock na ovoj domeni", isSiteAdblockEnabled(host), checked -> {
+                setSiteAdblockEnabled(host, checked);
+                updateBottomBarUi();
+                tab.webView.reload();
+            });
+
+            addMinimalSwitchRow(list, "🌐", "Automatski prevedi domenu", isSiteAutoTranslate(host), checked -> {
+                setSiteAutoTranslate(host, checked);
+                if (checked && !tab.isTranslated) {
+                    dialog.dismiss();
+                    translateTabUrl(tab, tab.url);
+                }
+            });
+        }
+
+        // --- Settings & System ---
+        addMinimalSectionLabel(list, "POSTAVKE I SUSTAV");
+
+        addMinimalListRow(list, "🛡", "Ad filteri i ažuriranje", "8 lista", v -> {
+            dialog.dismiss();
+            showAdFilterManagerDialog();
+        });
+
+        addMinimalListRow(list, "⚙", "Ikone donje trake", null, v -> {
+            dialog.dismiss();
+            showToolbarCustomizerDialog();
+        });
+
+        addMinimalListRow(list, "🏠", "Home stranica", BUILTIN_HOME_URL.equals(customHomeUrl) ? "Speed Dial" : extractHost(customHomeUrl), v -> {
+            dialog.dismiss();
+            showEditHomeUrlDialog();
+        });
+
+        addMinimalSwitchRow(list, "🔄", "Otvori zadnju sesiju pri pokretanju", restoreLastSession, checked -> {
+            restoreLastSession = checked;
+            prefs.edit().putBoolean("startup_restore_session", checked).apply();
+        });
+
+        addMinimalSwitchRow(list, "🌙", "Tamna tema sučelja", isDarkTheme, checked -> {
+            isDarkTheme = checked;
+            prefs.edit().putBoolean("ui_dark_theme", checked).apply();
+            applyUiTheme();
+            dialog.dismiss();
+            showMainMenuDialog();
+        });
+
+        addMinimalSwitchRow(list, "🍪", "Cookie-Banner Killer", globalCookieKiller, checked -> {
+            globalCookieKiller = checked;
+            prefs.edit().putBoolean("global_cookie_killer", checked).apply();
+        });
+
+        addMinimalSwitchRow(list, "⊘", "Blokada skočnih prozora", globalPopupBlocker, checked -> {
+            globalPopupBlocker = checked;
+            prefs.edit().putBoolean("global_popup_blocker", checked).apply();
+        });
+
+        addMinimalSwitchRow(list, "▶", "Pozadinska reprodukcija", globalBackgroundPlay, checked -> {
+            globalBackgroundPlay = checked;
+            prefs.edit().putBoolean("global_bg_play", checked).apply();
+            for (BrowserTab t : tabs) t.webView.backgroundPlayEnabled = checked;
+        });
+
+        // Backup row
         LinearLayout backupRow = new LinearLayout(this);
         backupRow.setOrientation(LinearLayout.HORIZONTAL);
-        backupRow.setPadding(0, 0, 0, dp(8));
+        backupRow.setPadding(0, dp(10), 0, dp(6));
 
         Button btnExport = makePillActionButton("⬇ Export JSON", cPrimary(), cOnPrimary());
         btnExport.setOnClickListener(v -> {
@@ -4736,151 +5762,20 @@ public class MainActivity extends AppCompatActivity {
         backupRow.addView(btnExport, exLp);
 
         Button btnImport = makePillActionButton("⬆ Import File", cSurfaceAlt(), cText());
-        btnImport.setBackground(pillBg(cSurfaceAlt(), cPrimary(), 1, 20));
+        btnImport.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 20));
         btnImport.setOnClickListener(v -> {
             dialog.dismiss();
             startImportBackup();
         });
         backupRow.addView(btnImport, new LinearLayout.LayoutParams(0, dp(36), 1f));
-        box.addView(backupRow);
+        list.addView(backupRow);
 
-        // Page Tools
-        addSectionDivider(box, "ALATI STRANICE");
-
-        addMenuActionRow(box, "🎯 Blokiraj element na stranici (Picker)", cDanger(), v -> {
-            dialog.dismiss();
-            if (!hasHost) {
-                Toast.makeText(this, "Otvori web stranicu prvo", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            tab.webView.evaluateJavascript("if(window.__hudStartPicker){window.__hudStartPicker();}", null);
-        });
-
-        int customBlockedCount = hasHost ? getSiteBlockedSelectors(host).length() : 0;
-        if (customBlockedCount > 0) {
-            addMenuActionRow(box, "🚫 Blokirani elementi (" + customBlockedCount + ") — briši pojedinačno", cSecondary(), v -> {
-                dialog.dismiss();
-                showBlockedElementsDialog(tab, host);
-            });
-        }
-
-        addMenuActionRow(box, "🌐 Google Translate (" + translateTargetLang.toUpperCase(Locale.ROOT) + ")  •  dugi klik za jezik", cPrimary(), v -> {
-            dialog.dismiss();
-            toggleFullPageTranslate();
-        });
-
-        addMenuActionRow(box, "📖 Reader Mode (čisto čitanje)", cText(), v -> {
-            dialog.dismiss();
-            tab.webView.evaluateJavascript("if(window.__hudToggleReader){window.__hudToggleReader();}", null);
-        });
-
-        addMenuActionRow(box, "📄 Izvezi stranicu u PDF", cText(), v -> {
-            dialog.dismiss();
-            exportCurrentPageToPdf();
-        });
-
-        if (hasHost) {
-            addMenuActionRow(box, "📌 Dodaj trenutnu stranicu u Speed Dial", cText(), v -> {
-                dialog.dismiss();
-                addSpeedDialEntry(TextUtils.isEmpty(tab.title) ? host : tab.title, tab.url);
-                Toast.makeText(this, "Dodano u Speed Dial", Toast.LENGTH_SHORT).show();
-            });
-        }
-
-        // Interface, Ad Filters & Startup
-        addSectionDivider(box, "SUČELJE, AD FILTERI I POKRETANJE");
-
-        addSwitchRow(box, "🌙 Tamna tema sučelja (Dark / Light)", isDarkTheme, checked -> {
-            isDarkTheme = checked;
-            prefs.edit().putBoolean("ui_dark_theme", checked).apply();
-            applyUiTheme();
-            dialog.dismiss();
-            showMainMenuDialog();
-        });
-
-        addSwitchRow(box, "🌑 Force Dark za webove (Smart Darken)", globalForceDark, checked -> {
-            globalForceDark = checked;
-            prefs.edit().putBoolean("global_force_dark", checked).apply();
-            applyForceDarkToAllTabs();
-            updateBottomBarUi();
-        });
-
-        addSwitchRow(box, "🛡 Globalni AdBlocker", globalAdblockEnabled, checked -> {
-            globalAdblockEnabled = checked;
-            prefs.edit().putBoolean("global_adblock", checked).apply();
-            updateBottomBarUi();
-            if (hasHost) tab.webView.reload();
-        });
-
-        addMenuActionRow(box, "🛡 Ad filteri i ažuriranje (8 lista)", cPrimary(), v -> {
-            dialog.dismiss();
-            showAdFilterManagerDialog();
-        });
-
-        addSwitchRow(box, "🔄 Pri pokretanju otvori zadnju sesiju (OFF = čisti Home)", restoreLastSession, checked -> {
-            restoreLastSession = checked;
-            prefs.edit().putBoolean("startup_restore_session", checked).apply();
-        });
-
-        addMenuActionRow(box, "🏠 Promijeni Home URL (" + (BUILTIN_HOME_URL.equals(customHomeUrl) ? "Speed Dial" : extractHost(customHomeUrl)) + ")", cSecondary(), v -> {
-            dialog.dismiss();
-            showEditHomeUrlDialog();
-        });
-
-        addMenuActionRow(box, "⚙ Razmještaj ikona donje trake (History, Full Screen...)", cSecondary(), v -> {
-            dialog.dismiss();
-            showToolbarCustomizerDialog();
-        });
-
-        if (hasHost) {
-            addSectionDivider(box, "POSTAVKE ZA DOMENU: " + host.toUpperCase(Locale.ROOT));
-
-            addSwitchRow(box, "AdBlock na ovoj domeni", isSiteAdblockEnabled(host), checked -> {
-                setSiteAdblockEnabled(host, checked);
-                updateBottomBarUi();
-                tab.webView.reload();
-            });
-
-            addSwitchRow(box, "🌑 Force Dark na ovoj domeni", isSiteForceDark(host), checked -> {
-                setSiteForceDark(host, checked);
-                applyPerSiteSettingsBeforeLoad(tab, host);
-                updateBottomBarUi();
-                tab.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + checked + ", false);}", null);
-            });
-
-            addSwitchRow(box, "Automatski prevedi ovu domenu", isSiteAutoTranslate(host), checked -> {
-                setSiteAutoTranslate(host, checked);
-                if (checked && !tab.isTranslated) {
-                    dialog.dismiss();
-                    translateTabUrl(tab, tab.url);
-                }
-            });
-        }
-
-        addSectionDivider(box, "NAPREDNO");
-
-        addSwitchRow(box, "Auto Cookie-Banner Killer", globalCookieKiller, checked -> {
-            globalCookieKiller = checked;
-            prefs.edit().putBoolean("global_cookie_killer", checked).apply();
-        });
-
-        addSwitchRow(box, "Blokada skočnih prozora i app-redirecta", globalPopupBlocker, checked -> {
-            globalPopupBlocker = checked;
-            prefs.edit().putBoolean("global_popup_blocker", checked).apply();
-        });
-
-        addSwitchRow(box, "Pozadinska reprodukcija (Background Play)", globalBackgroundPlay, checked -> {
-            globalBackgroundPlay = checked;
-            prefs.edit().putBoolean("global_bg_play", checked).apply();
-            for (BrowserTab t : tabs) t.webView.backgroundPlayEnabled = checked;
-        });
-
-        addMenuActionRow(box, "🕵️ Novi Incognito tab", cIncognito(), v -> {
+        addMinimalListRow(list, "🕵", "Novi Incognito tab", null, v -> {
             dialog.dismiss();
             createNewTab(BUILTIN_HOME_URL, true, true);
         });
 
-        addMenuActionRow(box, "🧹 Očisti cache i kolačiće", cMuted(), v -> {
+        addMinimalListRow(list, "🧹", "Očisti cache i kolačiće", null, v -> {
             dialog.dismiss();
             CookieManager.getInstance().removeAllCookies(null);
             CookieManager.getInstance().flush();
@@ -4888,12 +5783,133 @@ public class MainActivity extends AppCompatActivity {
             Toast.makeText(this, "Cache i kolačići očišćeni", Toast.LENGTH_SHORT).show();
         });
 
-        scroll.addView(box);
-        int maxMenuH = (int) (getResources().getDisplayMetrics().heightPixels * 0.78f);
+        scroll.addView(list);
+        int maxMenuH = (int) (getResources().getDisplayMetrics().heightPixels * 0.72f);
         wrapper.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxMenuH));
 
         dialog.show();
         styleBottomSheetDialog(dialog);
+    }
+
+    private void addMinimalTopAction(LinearLayout parent, String icon, String label, View.OnClickListener click) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER);
+        col.setPadding(dp(2), dp(4), dp(2), dp(4));
+        col.setClickable(true);
+        col.setFocusable(true);
+        col.setOnClickListener(click);
+
+        TextView tvIcon = new TextView(this);
+        tvIcon.setText(icon);
+        tvIcon.setTextColor(cPrimary());
+        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        tvIcon.setGravity(Gravity.CENTER);
+        col.addView(tvIcon);
+
+        TextView tvLabel = new TextView(this);
+        tvLabel.setText(label);
+        tvLabel.setTextColor(cMuted());
+        tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        tvLabel.setGravity(Gravity.CENTER);
+        tvLabel.setSingleLine(true);
+        tvLabel.setPadding(0, dp(3), 0, 0);
+        col.addView(tvLabel);
+
+        parent.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    }
+
+    private void addHairlineDivider(LinearLayout parent) {
+        View v = new View(this);
+        v.setBackgroundColor(cHairline());
+        parent.addView(v, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+    }
+
+    private void addMinimalSectionLabel(LinearLayout parent, String label) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(cMuted());
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        tv.setPadding(dp(2), dp(14), dp(2), dp(4));
+        parent.addView(tv);
+    }
+
+    private void addMinimalListRow(LinearLayout parent, String icon, String label, String badge, View.OnClickListener click) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(2), dp(12), dp(2), dp(12));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setOnClickListener(click);
+
+        TextView tvIcon = new TextView(this);
+        tvIcon.setText(icon);
+        tvIcon.setTextColor(cSecondary());
+        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        tvIcon.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT);
+        iLp.setMargins(0, 0, dp(8), 0);
+        row.addView(tvIcon, iLp);
+
+        TextView tvLabel = new TextView(this);
+        tvLabel.setText(label);
+        tvLabel.setTextColor(cText());
+        tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        row.addView(tvLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (!TextUtils.isEmpty(badge)) {
+            TextView tvBadge = new TextView(this);
+            tvBadge.setText(badge);
+            tvBadge.setTextColor(cMuted());
+            tvBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            tvBadge.setPadding(dp(6), 0, dp(6), 0);
+            row.addView(tvBadge);
+        }
+
+        TextView chev = new TextView(this);
+        chev.setText("›");
+        chev.setTextColor(cMuted());
+        chev.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        row.addView(chev);
+
+        parent.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        addHairlineDivider(parent);
+    }
+
+    private void addMinimalSwitchRow(LinearLayout parent, String icon, String label, boolean initial, BoolCallback cb) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(2), dp(9), dp(0), dp(9));
+
+        TextView tvIcon = new TextView(this);
+        tvIcon.setText(icon);
+        tvIcon.setTextColor(cSecondary());
+        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        tvIcon.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT);
+        iLp.setMargins(0, 0, dp(8), 0);
+        row.addView(tvIcon, iLp);
+
+        TextView tvLabel = new TextView(this);
+        tvLabel.setText(label);
+        tvLabel.setTextColor(cText());
+        tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        row.addView(tvLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Switch sw = new Switch(this);
+        sw.setChecked(initial);
+        sw.setOnCheckedChangeListener((btn, isChecked) -> cb.onChanged(isChecked));
+        row.addView(sw);
+
+        parent.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        addHairlineDivider(parent);
     }
 
     private void addUaPill(LinearLayout parent, String label, boolean selected, View.OnClickListener click) {
