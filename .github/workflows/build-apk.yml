@@ -1,0 +1,320 @@
+name: Build HUD Browser Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-browser-apk:
+    name: Build HUD Browser APK (In-Place Updatable)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17 JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Validate uploaded source files
+        run: |
+          for f in MainActivity.java hud_inject.js home.html adblock_domains.txt; do
+            if [ ! -f "$f" ]; then
+              echo "ERROR: Missing required file: $f"
+              exit 1
+            fi
+          done
+          python3 - << 'PY'
+          with open("home.html", "r", encoding="utf-8") as f:
+              if "</html>" not in f.read().lower():
+                  raise RuntimeError("home.html is incomplete!")
+          with open("MainActivity.java", "r", encoding="utf-8") as f:
+              txt = f.read()
+              if "class MainActivity" not in txt or txt.count("{") != txt.count("}"):
+                  raise RuntimeError("MainActivity.java appears truncated or has mismatched braces!")
+          PY
+
+      - name: Prepare persistent APK signing keystore (enables updates without uninstall)
+        env:
+          CUSTOM_KEYSTORE_B64: ${{ secrets.HUD_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$CUSTOM_KEYSTORE_B64" ]; then
+            echo "$CUSTOM_KEYSTORE_B64" | tr -d ' \t\r\n' | base64 -d > hud-signing.p12
+          else
+            cat << 'EOF' | tr -d ' \t\r\n' | base64 -d > hud-signing.p12
+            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
+            FBxVuV5BtDDlZm57B/N0LJ3Tqq2SAgInEA==
+          EOF
+          fi
+
+      - name: Scaffold Android Gradle project structure
+        run: |
+          mkdir -p app/src/main/java/hr/hudbrowser/app
+          mkdir -p app/src/main/assets
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/mipmap-mdpi app/src/main/res/mipmap-hdpi app/src/main/res/mipmap-xhdpi app/src/main/res/mipmap-xxhdpi app/src/main/res/mipmap-xxxhdpi app/src/main/res/mipmap-anydpi-v26
+
+          cp MainActivity.java app/src/main/java/hr/hudbrowser/app/MainActivity.java
+          cp hud_inject.js app/src/main/assets/hud_inject.js
+          cp home.html app/src/main/assets/home.html
+          cp adblock_domains.txt app/src/main/assets/adblock_domains.txt
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "HUDBrowser"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.enableJetifier=false
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+          }
+
+          def runNumber = (System.getenv("GITHUB_RUN_NUMBER")?.isInteger() ? System.getenv("GITHUB_RUN_NUMBER").toInteger() : 1)
+          def computedVersionCode = 100 + runNumber
+
+          android {
+              namespace 'hr.hudbrowser.app'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId 'hr.hudbrowser.app'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode computedVersionCode
+                  versionName "2.${runNumber}"
+              }
+
+              signingConfigs {
+                  persistent {
+                      storeFile file('../hud-signing.p12')
+                      storePassword System.getenv('HUD_STORE_PASS') ?: 'HudBrowser2026!'
+                      keyAlias System.getenv('HUD_KEY_ALIAS') ?: 'hudbrowser'
+                      keyPassword System.getenv('HUD_KEY_PASS') ?: 'HudBrowser2026!'
+                      storeType 'PKCS12'
+                  }
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                      signingConfig signingConfigs.persistent
+                  }
+                  debug {
+                      minifyEnabled false
+                      signingConfig signingConfigs.persistent
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+
+          dependencies {
+              implementation 'androidx.appcompat:appcompat:1.7.0'
+              implementation 'androidx.webkit:webkit:1.11.0'
+              implementation 'androidx.core:core:1.13.1'
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/styles.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.HUDBrowser" parent="Theme.AppCompat.NoActionBar">
+                  <item name="android:windowBackground">#05070b</item>
+                  <item name="android:statusBarColor">#05070b</item>
+                  <item name="android:navigationBarColor">#0b1117</item>
+                  <item name="colorAccent">#34d399</item>
+              </style>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+              <application
+                  android:allowBackup="true"
+                  android:hardwareAccelerated="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:label="HUD Browser"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.HUDBrowser"
+                  android:usesCleartextTraffic="true">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="http" />
+                          <data android:scheme="https" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+      - name: Generate and integrate HUD Browser app icon
+        run: |
+          sudo apt-get update && sudo apt-get install -y librsvg2-bin
+
+          cat << 'EOF' > /tmp/hud_browser_full.svg
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+            <rect width="512" height="512" fill="#05070b"/>
+            <circle cx="256" cy="256" r="184" fill="none" stroke="#34d399" stroke-width="20"/>
+            <circle cx="256" cy="256" r="134" fill="none" stroke="#38bdf8" stroke-width="10" stroke-dasharray="22 14"/>
+            <line x1="72" y1="256" x2="440" y2="256" stroke="#34d399" stroke-opacity="0.35" stroke-width="8"/>
+            <line x1="256" y1="72" x2="256" y2="440" stroke="#34d399" stroke-opacity="0.35" stroke-width="8"/>
+            <polygon points="256,126 306,256 256,386 206,256" fill="#0b1117" stroke="#34d399" stroke-width="14"/>
+            <polygon points="256,144 292,256 256,256" fill="#34d399"/>
+            <polygon points="256,368 220,256 256,256" fill="#38bdf8"/>
+            <circle cx="256" cy="256" r="20" fill="#ffffff"/>
+          </svg>
+          EOF
+
+          cat << 'EOF' > /tmp/hud_browser_fg.svg
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+            <g transform="translate(256,256) scale(0.68) translate(-256,-256)">
+              <circle cx="256" cy="256" r="184" fill="none" stroke="#34d399" stroke-width="22"/>
+              <circle cx="256" cy="256" r="134" fill="none" stroke="#38bdf8" stroke-width="11" stroke-dasharray="22 14"/>
+              <polygon points="256,126 306,256 256,386 206,256" fill="#0b1117" stroke="#34d399" stroke-width="14"/>
+              <polygon points="256,144 292,256 256,256" fill="#34d399"/>
+              <polygon points="256,368 220,256 256,256" fill="#38bdf8"/>
+              <circle cx="256" cy="256" r="20" fill="#ffffff"/>
+            </g>
+          </svg>
+          EOF
+
+          RES_DIR="app/src/main/res"
+          rsvg-convert -w 48 -h 48 /tmp/hud_browser_full.svg -o "$RES_DIR/mipmap-mdpi/ic_launcher.png"
+          rsvg-convert -w 72 -h 72 /tmp/hud_browser_full.svg -o "$RES_DIR/mipmap-hdpi/ic_launcher.png"
+          rsvg-convert -w 96 -h 96 /tmp/hud_browser_full.svg -o "$RES_DIR/mipmap-xhdpi/ic_launcher.png"
+          rsvg-convert -w 144 -h 144 /tmp/hud_browser_full.svg -o "$RES_DIR/mipmap-xxhdpi/ic_launcher.png"
+          rsvg-convert -w 192 -h 192 /tmp/hud_browser_full.svg -o "$RES_DIR/mipmap-xxxhdpi/ic_launcher.png"
+
+          for dir in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
+            cp "$RES_DIR/$dir/ic_launcher.png" "$RES_DIR/$dir/ic_launcher_round.png"
+          done
+
+          rsvg-convert -w 108 -h 108 /tmp/hud_browser_fg.svg -o "$RES_DIR/mipmap-mdpi/ic_launcher_foreground.png"
+          rsvg-convert -w 162 -h 162 /tmp/hud_browser_fg.svg -o "$RES_DIR/mipmap-hdpi/ic_launcher_foreground.png"
+          rsvg-convert -w 216 -h 216 /tmp/hud_browser_fg.svg -o "$RES_DIR/mipmap-xhdpi/ic_launcher_foreground.png"
+          rsvg-convert -w 324 -h 324 /tmp/hud_browser_fg.svg -o "$RES_DIR/mipmap-xxhdpi/ic_launcher_foreground.png"
+          rsvg-convert -w 432 -h 432 /tmp/hud_browser_fg.svg -o "$RES_DIR/mipmap-xxxhdpi/ic_launcher_foreground.png"
+
+          printf '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#05070b</color>\n</resources>\n' > "$RES_DIR/values/ic_launcher_background.xml"
+          printf '<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/ic_launcher_background"/>\n    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n    <monochrome android:drawable="@mipmap/ic_launcher_foreground"/>\n</adaptive-icon>\n' > "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml"
+          cp "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml" "$RES_DIR/mipmap-anydpi-v26/ic_launcher_round.xml"
+
+      - name: Compile Signed Android Release APK
+        run: gradle assembleRelease --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HUD-Browser-v2-APK
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 30
