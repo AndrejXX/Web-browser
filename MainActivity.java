@@ -142,7 +142,7 @@ public class MainActivity extends AppCompatActivity {
             "var bg=(window.HudBridge.getDarkBgHex?window.HudBridge.getDarkBgHex():'#000000');" +
             "var s=document.createElement('style');" +
             "s.id='__hud_pre_dark';" +
-            "s.textContent='html,body{background-color:'+bg+'!important;color:#dde1e6;color-scheme:dark!important;}';" +
+            "s.textContent='html,body{background-color:'+bg+'!important;color-scheme:dark!important;}';" +
             "(document.head||document.documentElement).appendChild(s);" +
             "}" +
             "}catch(e){}" +
@@ -208,6 +208,7 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout rootLayout;
     private TextView oneHandSpacer;
     private FrameLayout webContainer;
+    private View pageCoverView;
     private TextView gestureIndicator;
     private TextView pullRefreshIndicator;
     private TextView fullScreenExitBtn;
@@ -278,7 +279,6 @@ public class MainActivity extends AppCompatActivity {
     // Global Browser Preferences
     private boolean isDarkTheme = true;
     private String darkBgStyle = "black";
-    private String weatherCity = "Zagreb";
     private volatile Set<String> adblockWhitelistHosts = Collections.emptySet();
     private boolean globalForceDark = true;
     private boolean globalAdblockEnabled = true;
@@ -304,6 +304,7 @@ public class MainActivity extends AppCompatActivity {
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private Runnable hideUndoRunnable;
+    private Runnable hideCoverRunnable;
 
     private static class ClosedTabRecord {
         final String title;
@@ -430,7 +431,6 @@ public class MainActivity extends AppCompatActivity {
         customHomeUrl = prefs.getString("custom_home_url", BUILTIN_HOME_URL);
         autoHideBottomBar = prefs.getBoolean("auto_hide_bottom_bar", false);
         darkBgStyle = prefs.getString("dark_bg_style", "black");
-        weatherCity = prefs.getString("weather_city_v1", "Zagreb");
         reloadAdblockWhitelistCache();
         loadToolbarOrder();
 
@@ -627,6 +627,14 @@ public class MainActivity extends AppCompatActivity {
 
         webContainer = new FrameLayout(this);
         swipeWrapper.addView(webContainer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        pageCoverView = new View(this);
+        pageCoverView.setBackgroundColor(cBg());
+        pageCoverView.setVisibility(View.GONE);
+        pageCoverView.setClickable(false);
+        swipeWrapper.addView(pageCoverView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ));
 
@@ -2482,6 +2490,7 @@ public class MainActivity extends AppCompatActivity {
         if (outerRoot != null) outerRoot.setBackgroundColor(cBg());
         if (rootLayout != null) rootLayout.setBackgroundColor(cBg());
         if (webContainer != null) webContainer.setBackgroundColor(cBg());
+        if (pageCoverView != null) pageCoverView.setBackgroundColor(cBg());
         if (bottomBar != null) bottomBar.setBackgroundColor(cSurface());
         if (bottomDivider != null) bottomDivider.setBackgroundColor(cBorder());
         if (oneHandSpacer != null) {
@@ -2626,6 +2635,57 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // =========================================================================
+    // NATIVE ANTI-WHITE-FLASH TRANSITION COVER
+    // =========================================================================
+    private void showPageDarkCover(String targetUrl) {
+        if (pageCoverView == null || !isDarkTheme || TextUtils.isEmpty(targetUrl)) return;
+        if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) return;
+        String host = extractHost(targetUrl);
+        if (TextUtils.isEmpty(host) || !isSiteForceDark(host)) return;
+
+        if (hideCoverRunnable != null) {
+            uiHandler.removeCallbacks(hideCoverRunnable);
+            hideCoverRunnable = null;
+        }
+        pageCoverView.setBackgroundColor(cBg());
+        pageCoverView.setVisibility(View.VISIBLE);
+
+        // Safety auto-hide so slow sites never stay covered
+        hideCoverRunnable = () -> {
+            if (pageCoverView != null) pageCoverView.setVisibility(View.GONE);
+            hideCoverRunnable = null;
+        };
+        uiHandler.postDelayed(hideCoverRunnable, 800L);
+    }
+
+    private void hidePageDarkCover(long delayMs) {
+        if (pageCoverView == null) return;
+        if (hideCoverRunnable != null) {
+            uiHandler.removeCallbacks(hideCoverRunnable);
+            hideCoverRunnable = null;
+        }
+        if (delayMs <= 0L) {
+            pageCoverView.setVisibility(View.GONE);
+        } else {
+            hideCoverRunnable = () -> {
+                if (pageCoverView != null) pageCoverView.setVisibility(View.GONE);
+                hideCoverRunnable = null;
+            };
+            uiHandler.postDelayed(hideCoverRunnable, delayMs);
+        }
+    }
+
+    private void openMagnetLink(Uri uri) {
+        try {
+            Intent magIntent = new Intent(Intent.ACTION_VIEW, uri);
+            magIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(magIntent);
+        } catch (Exception e) {
+            Toast.makeText(MainActivity.this, "Nije pronađena aplikacija za magnet:// linkove", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // =========================================================================
     // TAB LIFECYCLE, DOCUMENT-START ANTI-FLASH & LONG-PRESS HANDLER
     // =========================================================================
     @SuppressLint({"SetJavaScriptEnabled", "ClickableViewAccessibility"})
@@ -2711,6 +2771,10 @@ public class MainActivity extends AppCompatActivity {
                 Uri uri = request.getUrl();
                 if (uri == null) return false;
                 String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.ROOT) : "";
+                if ("magnet".equals(scheme)) {
+                    openMagnetLink(uri);
+                    return true;
+                }
                 if ("http".equals(scheme) || "https".equals(scheme) || "file".equals(scheme)) {
                     String host = extractHost(uri.toString());
                     applyPerSiteSettingsBeforeLoad(tab, host);
@@ -2733,13 +2797,19 @@ public class MainActivity extends AppCompatActivity {
                 if (!loadedUrl.contains("translate.google.com/translate") && !loadedUrl.contains(".translate.goog")) {
                     tab.isTranslated = false;
                 }
-                if (tab == getCurrentTab()) updateBottomBarUi();
+                if (tab == getCurrentTab()) {
+                    if (BUILTIN_HOME_URL.equals(loadedUrl)) hidePageDarkCover(0L);
+                    else showPageDarkCover(loadedUrl);
+                    updateBottomBarUi();
+                }
             }
 
             @Override
             public void onPageCommitVisible(WebView view, String loadedUrl) {
                 super.onPageCommitVisible(view, loadedUrl);
-                if (!BUILTIN_HOME_URL.equals(loadedUrl)) {
+                if (BUILTIN_HOME_URL.equals(loadedUrl)) {
+                    if (tab == getCurrentTab()) hidePageDarkCover(0L);
+                } else {
                     injectHudScript(tab);
                 }
             }
@@ -2755,8 +2825,15 @@ public class MainActivity extends AppCompatActivity {
                     view.evaluateJavascript("if(window.__hudSetUiTheme){window.__hudSetUiTheme(" + isDarkTheme + ");}", null);
                     view.evaluateJavascript("if(window.__hudSetDarkStyle){window.__hudSetDarkStyle(" + JSONObject.quote(darkBgStyle) + ");}", null);
                     view.evaluateJavascript("if(window.__hudSetAdblockBadge){window.__hudSetAdblockBadge(" + globalAdblockEnabled + ");}", null);
+                    if (tab == getCurrentTab()) hidePageDarkCover(0L);
                 } else {
                     injectHudScript(tab);
+                    uiHandler.postDelayed(() -> {
+                        if (tab.webView != null && !BUILTIN_HOME_URL.equals(tab.url)) {
+                            tab.webView.evaluateJavascript("if(window.__hudRefreshDark){window.__hudRefreshDark();}", null);
+                        }
+                    }, 450L);
+                    if (tab == getCurrentTab()) hidePageDarkCover(80L);
                     if (!tab.incognito && !loadedUrl.contains("translate.google.com/translate")) {
                         recordHistory(tab.title, loadedUrl);
                     }
@@ -2801,6 +2878,10 @@ public class MainActivity extends AppCompatActivity {
                 }
                 WebView.HitTestResult res = view.getHitTestResult();
                 String extra = res != null ? res.getExtra() : null;
+                if (!TextUtils.isEmpty(extra) && extra.toLowerCase(Locale.ROOT).startsWith("magnet:")) {
+                    openMagnetLink(Uri.parse(extra));
+                    return true;
+                }
                 if (!TextUtils.isEmpty(extra) && (extra.startsWith("http://") || extra.startsWith("https://"))) {
                     createNewTab(extra, tab.incognito, true);
                     return true;
@@ -2881,6 +2962,7 @@ public class MainActivity extends AppCompatActivity {
             tabs.get(i).webView.setVisibility(i == index ? View.VISIBLE : View.GONE);
         }
         currentTabIndex = index;
+        hidePageDarkCover(0L);
         closeFindBar();
         hideAutocomplete();
         setBottomBarAutoHidden(false);
@@ -2980,6 +3062,7 @@ public class MainActivity extends AppCompatActivity {
         String uaMode = getEffectiveUaMode(host);
         finalUrl = rewriteUrlForDesktopIfNeeded(finalUrl, uaMode);
         setBottomBarAutoHidden(false);
+        showPageDarkCover(finalUrl);
         applyPerSiteSettingsBeforeLoad(tab, extractHost(finalUrl));
         tab.webView.loadUrl(finalUrl);
     }
@@ -4123,119 +4206,6 @@ public class MainActivity extends AppCompatActivity {
 
         dialog.show();
         styleBottomSheetDialog(dialog);
-    }
-
-    // =========================================================================
-    // HRT WEATHER FETCHER (https://vrijeme-i-promet.hrt.hr)
-    // =========================================================================
-    private void fetchHrtWeatherAsync(final BrowserTab tab, final String city, final boolean forceNetwork) {
-        final String targetCity = TextUtils.isEmpty(city) ? "Zagreb" : city.trim();
-        long lastTs = prefs.getLong("weather_cache_ts", 0L);
-        String cachedCity = prefs.getString("weather_cache_city", "");
-        String cachedJson = prefs.getString("weather_cache_json", "");
-
-        if (!forceNetwork && targetCity.equalsIgnoreCase(cachedCity) && !TextUtils.isEmpty(cachedJson)
-                && (System.currentTimeMillis() - lastTs) < 20L * 60L * 1000L) {
-            dispatchWeatherToTab(tab, cachedJson);
-            return;
-        }
-
-        bgExecutor.execute(() -> {
-            JSONObject res = new JSONObject();
-            try {
-                res.put("city", targetCity);
-                String temp = "--°C";
-                String cond = "HRT Vrijeme i promet";
-                String forecast = "";
-
-                String hrtHtml = httpGetText("https://vrijeme-i-promet.hrt.hr/");
-                if (!TextUtils.isEmpty(hrtHtml)) {
-                    String plain = hrtHtml.replaceAll("(?s)<script[^>]*>.*?</script>", " ")
-                            .replaceAll("(?s)<style[^>]*>.*?</style>", " ")
-                            .replaceAll("<[^>]+>", " ")
-                            .replace("&nbsp;", " ")
-                            .replace("&deg;", "°")
-                            .replaceAll("\\s+", " ");
-
-                    Matcher cm = Pattern.compile(Pattern.quote(targetCity) + ".{0,90}?(-?\\d{1,2}(?:[.,]\\d)?\\s*°\\s*C?)", Pattern.CASE_INSENSITIVE).matcher(plain);
-                    if (cm.find() && cm.group(1) != null) {
-                        temp = cm.group(1).replaceAll("\\s+", "");
-                        if (!temp.endsWith("C")) temp += "C";
-                    }
-
-                    Matcher fm = Pattern.compile("(?:Vremenska prognoza|Prognoza vremena|Danas\\s+će|Pretežno|Djelomice|Oblačno|Sunčano)[^.]{15,240}\\.", Pattern.CASE_INSENSITIVE).matcher(plain);
-                    if (fm.find()) {
-                        forecast = fm.group(0).trim();
-                    }
-                }
-
-                if ("--°C".equals(temp)) {
-                    String wttr = httpGetText("https://wttr.in/" + URLEncoder.encode(targetCity + ",Croatia", "UTF-8") + "?format=%t|%C&lang=hr");
-                    if (!TextUtils.isEmpty(wttr) && wttr.contains("|")) {
-                        String[] parts = wttr.trim().split("\\|", 2);
-                        if (parts[0].contains("°")) temp = parts[0].replace("+", "").trim();
-                        if (parts.length > 1 && !parts[1].trim().isEmpty()) cond = parts[1].trim();
-                    }
-                }
-
-                String updatedAt = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
-                res.put("temp", temp);
-                res.put("condition", cond);
-                res.put("forecast", forecast);
-                res.put("updatedAt", updatedAt);
-
-                String jsonStr = res.toString();
-                prefs.edit()
-                        .putString("weather_cache_city", targetCity)
-                        .putString("weather_cache_json", jsonStr)
-                        .putLong("weather_cache_ts", System.currentTimeMillis())
-                        .apply();
-                dispatchWeatherToTab(tab, jsonStr);
-            } catch (Exception e) {
-                try {
-                    res.put("city", targetCity);
-                    res.put("temp", "--°C");
-                    res.put("condition", "Prognoza trenutno nedostupna");
-                    dispatchWeatherToTab(tab, res.toString());
-                } catch (Exception ignored) {}
-            }
-        });
-    }
-
-    private String httpGetText(String urlStr) {
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL(urlStr).openConnection();
-            conn.setConnectTimeout(7000);
-            conn.setReadTimeout(9000);
-            conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", UA_ANDROID_CHROME);
-            if (conn.getResponseCode() != 200) return "";
-            StringBuilder sb = new StringBuilder();
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                int maxChars = 180000;
-                while ((line = br.readLine()) != null && sb.length() < maxChars) {
-                    sb.append(line).append('\n');
-                }
-            }
-            return sb.toString();
-        } catch (Exception e) {
-            return "";
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-    }
-
-    private void dispatchWeatherToTab(final BrowserTab tab, final String jsonStr) {
-        runOnUiThread(() -> {
-            if (tab != null && tab.webView != null && BUILTIN_HOME_URL.equals(tab.url)) {
-                tab.webView.evaluateJavascript(
-                        "if(window.__hudOnWeatherData){window.__hudOnWeatherData(" + JSONObject.quote(jsonStr) + ");}",
-                        null
-                );
-            }
-        });
     }
 
     private void showAdFilterManagerDialog() {
@@ -5603,7 +5573,6 @@ public class MainActivity extends AppCompatActivity {
             settings.put("customHomeUrl", customHomeUrl);
             settings.put("autoHideBottomBar", autoHideBottomBar);
             settings.put("darkBgStyle", darkBgStyle);
-            settings.put("weatherCity", weatherCity);
             backup.put("adblockWhitelist", getAdblockWhitelistArray());
             backup.put("settings", settings);
 
@@ -5780,7 +5749,6 @@ public class MainActivity extends AppCompatActivity {
                 customHomeUrl = st.optString("customHomeUrl", customHomeUrl);
                 autoHideBottomBar = st.optBoolean("autoHideBottomBar", autoHideBottomBar);
                 darkBgStyle = st.optString("darkBgStyle", darkBgStyle);
-                weatherCity = st.optString("weatherCity", weatherCity);
 
                 prefs.edit()
                         .putBoolean("ui_dark_theme", isDarkTheme)
@@ -5796,7 +5764,6 @@ public class MainActivity extends AppCompatActivity {
                         .putString("custom_home_url", customHomeUrl)
                         .putBoolean("auto_hide_bottom_bar", autoHideBottomBar)
                         .putString("dark_bg_style", darkBgStyle)
-                        .putString("weather_city_v1", weatherCity)
                         .apply();
                 applyUiTheme();
                 applyForceDarkToAllTabs();
@@ -6001,7 +5968,7 @@ public class MainActivity extends AppCompatActivity {
         box.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         TextView title = new TextView(this);
-        title.setText("⬇ Preuzimanje datoteke");
+        title.setText("↓ Preuzimanje datoteke");
         title.setTextColor(cPrimary());
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
@@ -6020,7 +5987,7 @@ public class MainActivity extends AppCompatActivity {
 
         AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
 
-        Button btnDefault = makePillActionButton("⬇ Spremi u Downloads", cPrimary(), cOnPrimary());
+        Button btnDefault = makePillActionButton("↓ Spremi u Downloads", cPrimary(), cOnPrimary());
         btnDefault.setOnClickListener(v -> {
             String finalName = etName.getText().toString().trim();
             if (TextUtils.isEmpty(finalName)) finalName = suggestedName;
@@ -6030,8 +5997,8 @@ public class MainActivity extends AppCompatActivity {
         });
         box.addView(btnDefault, marginBottom(dp(8)));
 
-        Button btnPickLoc = makePillActionButton("📁 Promijeni lokaciju...", cSurfaceAlt(), cMint());
-        btnPickLoc.setBackground(pillBg(cSurfaceAlt(), cMint(), 1, 20));
+        Button btnPickLoc = makePillActionButton("⊞ Promijeni lokaciju...", cSurfaceAlt(), cText());
+        btnPickLoc.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 20));
         btnPickLoc.setOnClickListener(v -> {
             String finalName = etName.getText().toString().trim();
             if (TextUtils.isEmpty(finalName)) finalName = suggestedName;
@@ -6405,10 +6372,10 @@ public class MainActivity extends AppCompatActivity {
 
         AlertDialog dialog = new AlertDialog.Builder(this).setView(wrapper).create();
 
-        // 1. Top Quick-Nav Strip (Naprijed | Osvježi | Početna | Bookmark | Pronađi)
+        // 1. Top Row 1: Navigation (Naprijed | Osvježi | Početna | Bookmark | Pronađi)
         LinearLayout topStrip = new LinearLayout(this);
         topStrip.setOrientation(LinearLayout.HORIZONTAL);
-        topStrip.setPadding(dp(8), dp(12), dp(8), dp(8));
+        topStrip.setPadding(dp(8), dp(12), dp(8), dp(6));
 
         addMinimalTopAction(topStrip, "→", "Naprijed", v -> {
             dialog.dismiss();
@@ -6423,36 +6390,36 @@ public class MainActivity extends AppCompatActivity {
             navigateCurrentTab(getEffectiveHomeUrl());
         });
         boolean bookmarked = hasHost && isBookmarked(tab.url);
-        addMinimalTopAction(topStrip, bookmarked ? "★" : "☆", bookmarked ? "Spremljeno" : "Bookmark", v -> {
+        addMinimalTopToggle(topStrip, bookmarked ? "★" : "☆", bookmarked ? "Spremljeno" : "Bookmark", bookmarked, v -> {
             dialog.dismiss();
             toggleBookmark(tab.title, tab.url);
         });
-        addMinimalTopAction(topStrip, "🔍", "Pronađi", v -> {
+        addMinimalTopAction(topStrip, "⌕", "Pronađi", v -> {
             dialog.dismiss();
             showFindBar();
         });
-
         wrapper.addView(topStrip);
 
-        // 2. NEW TOP QUICK-OPTION ROWS (Active options glow in MINT #34d399)
+        // 2. Top Row 2 & Row 3: Matching clean monochrome style (active options glow in MINT #34d399)
         String activeUa = getEffectiveUaMode(host);
         boolean adActive = globalAdblockEnabled && (!hasHost || (isSiteAdblockEnabled(host) && !isHostWhitelisted(host)));
         boolean desktopActive = UA_MODE_DESKTOP.equals(activeUa);
+        boolean googlebotActive = UA_MODE_GOOGLEBOT.equals(activeUa);
 
         LinearLayout quickRow1 = new LinearLayout(this);
         quickRow1.setOrientation(LinearLayout.HORIZONTAL);
-        quickRow1.setPadding(dp(10), dp(4), dp(10), dp(4));
+        quickRow1.setPadding(dp(8), dp(4), dp(8), dp(4));
 
-        addMintQuickTile(quickRow1, "🛡", "AdBlocker", adActive, v -> {
+        addMinimalTopToggle(quickRow1, "⊘", "AdBlocker", adActive, v -> {
             toggleGlobalAdblock();
             dialog.dismiss();
             if (hasHost) tab.webView.reload();
         });
-        addMintQuickTile(quickRow1, "🌐", "Translate", tab.isTranslated, v -> {
+        addMinimalTopToggle(quickRow1, "Aあ", "Translate", tab.isTranslated, v -> {
             dialog.dismiss();
             toggleFullPageTranslate();
         });
-        addMintQuickTile(quickRow1, "🖥", "Desktop", desktopActive, v -> {
+        addMinimalTopToggle(quickRow1, "▭", "Desktop", desktopActive, v -> {
             String nextUa = desktopActive ? UA_MODE_CHROME : UA_MODE_DESKTOP;
             setUaModeForCurrentContext(host, nextUa);
             applyPerSiteSettingsBeforeLoad(tab, host);
@@ -6463,9 +6430,9 @@ public class MainActivity extends AppCompatActivity {
                 if (!targetUrl.equals(tab.url)) tab.webView.loadUrl(targetUrl);
                 else tab.webView.reload();
             }
-            Toast.makeText(this, !desktopActive ? "🖥 Desktop način UKLJUČEN" : "Desktop način ISKLJUČEN", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, !desktopActive ? "Desktop način UKLJUČEN" : "Desktop način ISKLJUČEN", Toast.LENGTH_SHORT).show();
         });
-        addMintQuickTile(quickRow1, "🕒", "History", false, v -> {
+        addMinimalTopToggle(quickRow1, "↺", "History", false, v -> {
             dialog.dismiss();
             showHistoryDialog();
         });
@@ -6473,17 +6440,17 @@ public class MainActivity extends AppCompatActivity {
 
         LinearLayout quickRow2 = new LinearLayout(this);
         quickRow2.setOrientation(LinearLayout.HORIZONTAL);
-        quickRow2.setPadding(dp(10), dp(2), dp(10), dp(8));
+        quickRow2.setPadding(dp(8), dp(4), dp(8), dp(8));
 
-        addMintQuickTile(quickRow2, "⛶", "Full Screen", isFullScreenMode, v -> {
+        addMinimalTopToggle(quickRow2, "⛶", "Full Screen", isFullScreenMode, v -> {
             dialog.dismiss();
             toggleFullScreenMode();
         });
-        addMintQuickTile(quickRow2, "✋", "One Hand", isOneHandMode, v -> {
+        addMinimalTopToggle(quickRow2, "◱", "One Hand", isOneHandMode, v -> {
             dialog.dismiss();
             toggleOneHandMode();
         });
-        addMintQuickTile(quickRow2, "🎯", "Picker", false, v -> {
+        addMinimalTopToggle(quickRow2, "⌖", "Picker", false, v -> {
             dialog.dismiss();
             if (!hasHost) {
                 Toast.makeText(this, "Otvori web stranicu prvo", Toast.LENGTH_SHORT).show();
@@ -6491,15 +6458,20 @@ public class MainActivity extends AppCompatActivity {
             }
             tab.webView.evaluateJavascript("if(window.__hudStartPicker){window.__hudStartPicker();}", null);
         });
-        addMintQuickTile(quickRow2, "✓", "Whitelist", hasHost && isHostWhitelisted(host), v -> {
+        addMinimalTopToggle(quickRow2, "◈", "Googlebot", googlebotActive, v -> {
+            String nextUa = googlebotActive ? UA_MODE_CHROME : UA_MODE_GOOGLEBOT;
+            setUaModeForCurrentContext(host, nextUa);
+            applyPerSiteSettingsBeforeLoad(tab, host);
+            updateBottomBarUi();
             dialog.dismiss();
-            showAdblockWhitelistDialog();
+            if (hasHost) tab.webView.reload();
+            Toast.makeText(this, !googlebotActive ? "User-Agent: Googlebot" : "User-Agent: Android Chrome", Toast.LENGTH_SHORT).show();
         });
         wrapper.addView(quickRow2);
 
         if (hasHost) {
-            String uaTag = UA_MODE_GOOGLEBOT.equals(activeUa) ? "   •   🤖 Googlebot"
-                    : (desktopActive ? "   •   🖥 Desktop" : "");
+            String uaTag = googlebotActive ? "   •   Googlebot"
+                    : (desktopActive ? "   •   Desktop" : "");
             TextView hostInfo = new TextView(this);
             hostInfo.setText(host + "   •   Blokirano oglasa: " + tab.blockedAds + uaTag);
             hostInfo.setTextColor(cMuted());
@@ -6511,7 +6483,7 @@ public class MainActivity extends AppCompatActivity {
 
         addHairlineDivider(wrapper);
 
-        // 3. Clean Minimal Vertical List
+        // 3. Clean Minimal Vertical List (strictly monochrome icons matching row 1)
         ScrollView scroll = new ScrollView(this);
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -6521,15 +6493,15 @@ public class MainActivity extends AppCompatActivity {
             dialog.dismiss();
             showBookmarksDialog();
         });
-        addMinimalListRow(list, "⬇", "Preuzimanja (Downloads)", null, v -> {
+        addMinimalListRow(list, "↓", "Preuzimanja (Downloads)", null, v -> {
             dialog.dismiss();
             showDownloadsDialog();
         });
-        addMinimalListRow(list, "📥", "Offline stranice", null, v -> {
+        addMinimalListRow(list, "▤", "Offline stranice", null, v -> {
             dialog.dismiss();
             showOfflinePagesDialog();
         });
-        addMinimalListRow(list, "🔑", "Lozinke (Passwords)", null, v -> {
+        addMinimalListRow(list, "⌘", "Lozinke (Passwords)", null, v -> {
             dialog.dismiss();
             showPasswordManagerDialog();
         });
@@ -6549,16 +6521,6 @@ public class MainActivity extends AppCompatActivity {
             updateBottomBarUi();
         });
 
-        addMinimalSwitchRow(list, "🤖", "Googlebot (User-Agent)", UA_MODE_GOOGLEBOT.equals(activeUa), checked -> {
-            String nextUa = checked ? UA_MODE_GOOGLEBOT : UA_MODE_CHROME;
-            setUaModeForCurrentContext(host, nextUa);
-            applyPerSiteSettingsBeforeLoad(tab, host);
-            updateBottomBarUi();
-            dialog.dismiss();
-            if (hasHost) tab.webView.reload();
-            Toast.makeText(this, checked ? "🤖 User-Agent: Googlebot" : "User-Agent: Android Chrome", Toast.LENGTH_SHORT).show();
-        });
-
         addMinimalSwitchRow(list, "↕", "Auto-sakrij donju traku", autoHideBottomBar, checked -> {
             autoHideBottomBar = checked;
             prefs.edit().putBoolean("auto_hide_bottom_bar", checked).apply();
@@ -6567,29 +6529,29 @@ public class MainActivity extends AppCompatActivity {
 
         addMinimalSectionLabel(list, "ALATI STRANICE");
 
-        addMinimalListRow(list, "📥", "Spremi za offline čitanje", null, v -> {
+        addMinimalListRow(list, "⇩", "Spremi za offline čitanje", null, v -> {
             dialog.dismiss();
             saveCurrentPageOffline();
         });
-        addMinimalListRow(list, "📖", "Način čitanja (Reader Mode)", null, v -> {
+        addMinimalListRow(list, "≡", "Način čitanja (Reader Mode)", null, v -> {
             dialog.dismiss();
             tab.webView.evaluateJavascript("if(window.__hudToggleReader){window.__hudToggleReader();}", null);
         });
-        addMinimalListRow(list, "📄", "Izvezi stranicu u PDF", null, v -> {
+        addMinimalListRow(list, "◫", "Izvezi stranicu u PDF", null, v -> {
             dialog.dismiss();
             exportCurrentPageToPdf();
         });
 
         int customBlockedCount = hasHost ? getSiteBlockedSelectors(host).length() : 0;
         if (customBlockedCount > 0) {
-            addMinimalListRow(list, "🚫", "Blokirani elementi", String.valueOf(customBlockedCount), v -> {
+            addMinimalListRow(list, "⊘", "Blokirani elementi", String.valueOf(customBlockedCount), v -> {
                 dialog.dismiss();
                 showBlockedElementsDialog(tab, host);
             });
         }
 
         if (hasHost) {
-            addMinimalListRow(list, "📌", "Dodaj u Speed Dial", null, v -> {
+            addMinimalListRow(list, "⊕", "Dodaj u Speed Dial", null, v -> {
                 dialog.dismiss();
                 addSpeedDialEntry(TextUtils.isEmpty(tab.title) ? host : tab.title, tab.url);
                 Toast.makeText(this, "Dodano u Speed Dial", Toast.LENGTH_SHORT).show();
@@ -6606,13 +6568,13 @@ public class MainActivity extends AppCompatActivity {
                 tab.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + checked + ", false);}", null);
             });
 
-            addMinimalSwitchRow(list, "🛡", "AdBlock na ovoj domeni", isSiteAdblockEnabled(host), checked -> {
+            addMinimalSwitchRow(list, "⊘", "AdBlock na ovoj domeni", isSiteAdblockEnabled(host), checked -> {
                 setSiteAdblockEnabled(host, checked);
                 updateBottomBarUi();
                 tab.webView.reload();
             });
 
-            addMinimalSwitchRow(list, "🌐", "Automatski prevedi domenu", isSiteAutoTranslate(host), checked -> {
+            addMinimalSwitchRow(list, "Aあ", "Automatski prevedi domenu", isSiteAutoTranslate(host), checked -> {
                 setSiteAutoTranslate(host, checked);
                 if (checked && !tab.isTranslated) {
                     dialog.dismiss();
@@ -6623,7 +6585,7 @@ public class MainActivity extends AppCompatActivity {
 
         addMinimalSectionLabel(list, "POSTAVKE I SUSTAV");
 
-        addMinimalListRow(list, "🛡", "Ad filteri i ažuriranje", "8 lista", v -> {
+        addMinimalListRow(list, "≡", "Ad filteri i ažuriranje", "8 lista", v -> {
             dialog.dismiss();
             showAdFilterManagerDialog();
         });
@@ -6633,22 +6595,22 @@ public class MainActivity extends AppCompatActivity {
             showAdblockWhitelistDialog();
         });
 
-        addMinimalListRow(list, "⚙", "Ikone donje trake", null, v -> {
+        addMinimalListRow(list, "⚙\uFE0E", "Ikone donje trake", null, v -> {
             dialog.dismiss();
             showToolbarCustomizerDialog();
         });
 
-        addMinimalListRow(list, "🏠", "Home stranica", BUILTIN_HOME_URL.equals(customHomeUrl) ? "Speed Dial" : extractHost(customHomeUrl), v -> {
+        addMinimalListRow(list, "⌂", "Home stranica", BUILTIN_HOME_URL.equals(customHomeUrl) ? "Speed Dial" : extractHost(customHomeUrl), v -> {
             dialog.dismiss();
             showEditHomeUrlDialog();
         });
 
-        addMinimalSwitchRow(list, "🔄", "Otvori zadnju sesiju pri pokretanju", restoreLastSession, checked -> {
+        addMinimalSwitchRow(list, "↻", "Otvori zadnju sesiju pri pokretanju", restoreLastSession, checked -> {
             restoreLastSession = checked;
             prefs.edit().putBoolean("startup_restore_session", checked).apply();
         });
 
-        addMinimalSwitchRow(list, "🌙", "Tamna tema sučelja", isDarkTheme, checked -> {
+        addMinimalSwitchRow(list, "☾", "Tamna tema sučelja", isDarkTheme, checked -> {
             isDarkTheme = checked;
             prefs.edit().putBoolean("ui_dark_theme", checked).apply();
             applyUiTheme();
@@ -6691,17 +6653,17 @@ public class MainActivity extends AppCompatActivity {
             list.addView(bgStyleRow, bgLp);
         }
 
-        addMinimalSwitchRow(list, "🍪", "Cookie-Banner Killer", globalCookieKiller, checked -> {
+        addMinimalSwitchRow(list, "⊘", "Cookie-Banner Killer", globalCookieKiller, checked -> {
             globalCookieKiller = checked;
             prefs.edit().putBoolean("global_cookie_killer", checked).apply();
         });
 
-        addMinimalSwitchRow(list, "⊘", "Blokada skočnih prozora", globalPopupBlocker, checked -> {
+        addMinimalSwitchRow(list, "⊠", "Blokada skočnih prozora", globalPopupBlocker, checked -> {
             globalPopupBlocker = checked;
             prefs.edit().putBoolean("global_popup_blocker", checked).apply();
         });
 
-        addMinimalSwitchRow(list, "▶", "Pozadinska reprodukcija", globalBackgroundPlay, checked -> {
+        addMinimalSwitchRow(list, "▷", "Pozadinska reprodukcija", globalBackgroundPlay, checked -> {
             globalBackgroundPlay = checked;
             prefs.edit().putBoolean("global_bg_play", checked).apply();
             for (BrowserTab t : tabs) t.webView.backgroundPlayEnabled = checked;
@@ -6711,7 +6673,7 @@ public class MainActivity extends AppCompatActivity {
         backupRow.setOrientation(LinearLayout.HORIZONTAL);
         backupRow.setPadding(0, dp(10), 0, dp(6));
 
-        Button btnExport = makePillActionButton("⬇ Export JSON", cPrimary(), cOnPrimary());
+        Button btnExport = makePillActionButton("↓ Export JSON", cPrimary(), cOnPrimary());
         btnExport.setOnClickListener(v -> {
             dialog.dismiss();
             startExportBackup();
@@ -6720,7 +6682,7 @@ public class MainActivity extends AppCompatActivity {
         exLp.setMargins(0, 0, dp(6), 0);
         backupRow.addView(btnExport, exLp);
 
-        Button btnImport = makePillActionButton("⬆ Import File", cSurfaceAlt(), cText());
+        Button btnImport = makePillActionButton("↑ Import File", cSurfaceAlt(), cText());
         btnImport.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 20));
         btnImport.setOnClickListener(v -> {
             dialog.dismiss();
@@ -6729,12 +6691,12 @@ public class MainActivity extends AppCompatActivity {
         backupRow.addView(btnImport, new LinearLayout.LayoutParams(0, dp(36), 1f));
         list.addView(backupRow);
 
-        addMinimalListRow(list, "🕵", "Novi Incognito tab", null, v -> {
+        addMinimalListRow(list, "◎", "Novi Incognito tab", null, v -> {
             dialog.dismiss();
             createNewTab(BUILTIN_HOME_URL, true, true);
         });
 
-        addMinimalListRow(list, "🧹", "Očisti cache i kolačiće", null, v -> {
+        addMinimalListRow(list, "⌫", "Očisti cache i kolačiće", null, v -> {
             dialog.dismiss();
             CookieManager.getInstance().removeAllCookies(null);
             CookieManager.getInstance().flush();
@@ -6750,22 +6712,22 @@ public class MainActivity extends AppCompatActivity {
         styleBottomSheetDialog(dialog);
     }
 
-    private void addMintQuickTile(LinearLayout parent, String icon, String label, boolean active, View.OnClickListener click) {
-        LinearLayout tile = new LinearLayout(this);
-        tile.setOrientation(LinearLayout.VERTICAL);
-        tile.setGravity(Gravity.CENTER);
-        tile.setPadding(dp(4), dp(8), dp(4), dp(8));
-        tile.setClickable(true);
-        tile.setFocusable(true);
-        tile.setBackground(pillBg(active ? cMintBg() : cBg(), active ? cMint() : cBorder(), 1, 12));
-        tile.setOnClickListener(click);
+    private void addMinimalTopToggle(LinearLayout parent, String icon, String label, boolean active, View.OnClickListener click) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER);
+        col.setPadding(dp(2), dp(4), dp(2), dp(4));
+        col.setClickable(true);
+        col.setFocusable(true);
+        col.setOnClickListener(click);
 
         TextView tvIcon = new TextView(this);
         tvIcon.setText(icon);
-        tvIcon.setTextColor(active ? cMint() : cText());
-        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        tvIcon.setTextColor(active ? cMint() : cPrimary());
+        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, icon.length() > 1 ? 13.5f : 17f);
+        tvIcon.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         tvIcon.setGravity(Gravity.CENTER);
-        tile.addView(tvIcon);
+        col.addView(tvIcon);
 
         TextView tvLabel = new TextView(this);
         tvLabel.setText(label);
@@ -6776,11 +6738,9 @@ public class MainActivity extends AppCompatActivity {
         tvLabel.setSingleLine(true);
         tvLabel.setEllipsize(TextUtils.TruncateAt.END);
         tvLabel.setPadding(0, dp(3), 0, 0);
-        tile.addView(tvLabel);
+        col.addView(tvLabel);
 
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        lp.setMargins(dp(3), 0, dp(3), 0);
-        parent.addView(tile, lp);
+        parent.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     }
 
     private void addMinimalTopAction(LinearLayout parent, String icon, String label, View.OnClickListener click) {
@@ -7116,33 +7076,25 @@ public class MainActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
+        public void onDarkReady() {
+            runOnUiThread(() -> {
+                if (tab == getCurrentTab()) {
+                    hidePageDarkCover(70L);
+                }
+            });
+        }
+
+        @JavascriptInterface
         public String getUiState() {
             try {
                 JSONObject o = new JSONObject();
                 o.put("darkTheme", isDarkTheme);
                 o.put("darkBgStyle", darkBgStyle);
                 o.put("globalAdblock", globalAdblockEnabled);
-                o.put("weatherCity", weatherCity);
-                String wCache = prefs.getString("weather_cache_json", "");
-                if (!TextUtils.isEmpty(wCache)) {
-                    o.put("weatherCache", new JSONObject(wCache));
-                }
                 return o.toString();
             } catch (Exception e) {
                 return "{}";
             }
-        }
-
-        @JavascriptInterface
-        public void requestWeather(final String city, final boolean forceNetwork) {
-            fetchHrtWeatherAsync(tab, city, forceNetwork);
-        }
-
-        @JavascriptInterface
-        public void setWeatherCity(final String city) {
-            if (TextUtils.isEmpty(city)) return;
-            weatherCity = city.trim();
-            prefs.edit().putString("weather_city_v1", weatherCity).apply();
         }
 
         @JavascriptInterface
