@@ -30,6 +30,7 @@ import android.os.Message;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.text.Editable;
 import android.text.InputType;
@@ -338,6 +339,7 @@ public class MainActivity extends AppCompatActivity {
     private String currentClipboardText = "";
     private boolean urlUserTyped = false;
     private final Map<String, Bitmap> faviconCache = new ConcurrentHashMap<>();
+    private final Set<String> dismissedAutocompleteUrls = new HashSet<>();
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private Runnable hideUndoRunnable;
@@ -475,6 +477,7 @@ public class MainActivity extends AppCompatActivity {
         reloadAdblockWhitelistCache();
         loadToolbarOrder();
         loadMenuOrder();
+        loadDismissedAutocomplete();
 
         registerBackupLaunchers();
         loadBuiltinAdblockList();
@@ -828,18 +831,18 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout overlayContentHost = new LinearLayout(this);
         overlayContentHost.setOrientation(LinearLayout.VERTICAL);
 
+        autocompleteContainer = new LinearLayout(this);
+        autocompleteContainer.setOrientation(LinearLayout.VERTICAL);
+        autocompleteContainer.setVisibility(View.GONE);
+        autocompleteContainer.setPadding(dp(10), dp(6), dp(10), dp(6));
+        overlayContentHost.addView(autocompleteContainer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
         quickDialGridContainer = new LinearLayout(this);
         quickDialGridContainer.setOrientation(LinearLayout.VERTICAL);
         quickDialGridContainer.setPadding(dp(8), dp(6), dp(8), dp(14));
         overlayContentHost.addView(quickDialGridContainer, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-
-        autocompleteContainer = new LinearLayout(this);
-        autocompleteContainer.setOrientation(LinearLayout.VERTICAL);
-        autocompleteContainer.setVisibility(View.GONE);
-        autocompleteContainer.setPadding(dp(10), dp(6), dp(10), dp(10));
-        overlayContentHost.addView(autocompleteContainer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
@@ -1311,6 +1314,73 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void loadDismissedAutocomplete() {
+        dismissedAutocompleteUrls.clear();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString("dismissed_autocomplete_v1", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                String u = arr.optString(i, "");
+                if (!TextUtils.isEmpty(u)) dismissedAutocompleteUrls.add(u);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void saveDismissedAutocomplete() {
+        JSONArray arr = new JSONArray();
+        int count = 0;
+        for (String u : dismissedAutocompleteUrls) {
+            arr.put(u);
+            if (++count >= 300) break;
+        }
+        prefs.edit().putString("dismissed_autocomplete_v1", arr.toString()).apply();
+    }
+
+    private void removeUrlFromHistory(String targetUrl) {
+        if (TextUtils.isEmpty(targetUrl)) return;
+        JSONArray hist = getHistoryArray();
+        JSONArray next = new JSONArray();
+        boolean changed = false;
+        for (int i = 0; i < hist.length(); i++) {
+            JSONObject o = hist.optJSONObject(i);
+            if (o != null && targetUrl.equals(o.optString("url"))) {
+                changed = true;
+            } else if (o != null) {
+                next.put(o);
+            }
+        }
+        if (changed) saveHistoryArray(next);
+    }
+
+    private void deleteSingleAutocompleteEntry(String targetUrl) {
+        if (TextUtils.isEmpty(targetUrl)) return;
+        removeUrlFromHistory(targetUrl);
+        dismissedAutocompleteUrls.add(targetUrl);
+        saveDismissedAutocomplete();
+        String curQ = urlInput != null && urlInput.getText() != null ? urlInput.getText().toString().trim() : "";
+        if (!curQ.isEmpty()) {
+            updateAutocompleteSuggestions(curQ);
+        } else {
+            showUrlOverlayPanel(true);
+        }
+    }
+
+    private void clearEntireAutocompleteList(List<UrlSuggestion> currentMatches) {
+        saveHistoryArray(new JSONArray());
+        if (currentMatches != null) {
+            for (UrlSuggestion s : currentMatches) {
+                if (s != null && !TextUtils.isEmpty(s.url)) {
+                    dismissedAutocompleteUrls.add(s.url);
+                }
+            }
+            saveDismissedAutocomplete();
+        }
+        if (autocompleteContainer != null) {
+            autocompleteContainer.removeAllViews();
+            autocompleteContainer.setVisibility(View.GONE);
+        }
+        Toast.makeText(this, "Autocomplete list cleared", Toast.LENGTH_SHORT).show();
+    }
+
     private void updateUrlClearButtonVisibility() {
         if (btnUrlClear == null || urlInput == null) return;
         boolean show = urlInput.hasFocus() && urlInput.getText() != null && urlInput.getText().length() > 0;
@@ -1351,9 +1421,12 @@ public class MainActivity extends AppCompatActivity {
 
     private int getDialBrandColor(String host, String title) {
         String h = host == null ? "" : host.toLowerCase(Locale.ROOT);
-        if (h.equals("index.hr") || h.endsWith(".index.hr")) return Color.parseColor("#d92121");
-        if (h.equals("google.com") || h.endsWith(".google.com")) return Color.parseColor("#4285f4");
+        if (h.equals("google.com") || h.endsWith(".google.com")) {
+            if (h.equals("translate.google.com")) return Color.parseColor("#1a73e8");
+            return Color.parseColor("#4285f4");
+        }
         if (h.equals("youtube.com") || h.endsWith(".youtube.com")) return Color.parseColor("#ff0000");
+        if (h.equals("index.hr") || h.endsWith(".index.hr")) return Color.parseColor("#d92121");
         if (h.equals("jutarnji.hr") || h.endsWith(".jutarnji.hr")) return Color.parseColor("#0284c7");
         if (h.equals("njuskalo.hr") || h.endsWith(".njuskalo.hr")) return Color.parseColor("#eab308");
         if (h.equals("github.com") || h.endsWith(".github.com")) return Color.parseColor("#6366f1");
@@ -1363,14 +1436,17 @@ public class MainActivity extends AppCompatActivity {
         if (h.equals("facebook.com") || h.endsWith(".facebook.com")) return Color.parseColor("#1877f2");
         if (h.equals("instagram.com") || h.endsWith(".instagram.com")) return Color.parseColor("#e1306c");
         if (h.equals("reddit.com") || h.endsWith(".reddit.com")) return Color.parseColor("#ff4500");
+        if (h.equals("amazon.com") || h.endsWith(".amazon.com")) return Color.parseColor("#f97316");
+        if (h.equals("ebay.com") || h.endsWith(".ebay.com")) return Color.parseColor("#2563eb");
         if (h.equals("telegram.org") || h.endsWith(".telegram.org") || h.equals("t.me")) return Color.parseColor("#229ed9");
 
         int[] palette = new int[] {
                 Color.parseColor("#3b82f6"), Color.parseColor("#ef4444"), Color.parseColor("#10b981"),
                 Color.parseColor("#f59e0b"), Color.parseColor("#8b5cf6"), Color.parseColor("#ec4899"),
-                Color.parseColor("#06b6d4"), Color.parseColor("#f97316"), Color.parseColor("#22c55e")
+                Color.parseColor("#06b6d4"), Color.parseColor("#f97316"), Color.parseColor("#22c55e"),
+                Color.parseColor("#6366f1")
         };
-        String seed = !TextUtils.isEmpty(h) ? h : (title == null ? "w" : title);
+        String seed = !TextUtils.isEmpty(h) ? h : (title == null ? "a" : title);
         int hash = 0;
         for (int i = 0; i < seed.length(); i++) {
             hash = ((hash << 5) - hash) + seed.charAt(i);
@@ -1382,11 +1458,18 @@ public class MainActivity extends AppCompatActivity {
         return Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color));
     }
 
-    private void loadFaviconIntoView(final String host, final ImageView imgView, final TextView letterView, final FrameLayout boxHolder, final int brandColor) {
+    private void loadFaviconIntoView(
+            final String host,
+            final ImageView imgView,
+            final TextView letterView,
+            final FrameLayout boxHolder,
+            final int brandColor,
+            final boolean isCustomColor
+    ) {
         if (TextUtils.isEmpty(host)) return;
         imgView.setTag(host);
-        final int tintBg = tintBrandColor(brandColor, 52);
-        final int tintBorder = tintBrandColor(brandColor, 95);
+        final int tintBg = tintBrandColor(brandColor, isCustomColor ? 87 : 51);
+        final int tintBorder = tintBrandColor(brandColor, isCustomColor ? 170 : 85);
         Bitmap cached = faviconCache.get(host);
         if (cached != null) {
             imgView.setImageBitmap(cached);
@@ -1432,12 +1515,24 @@ public class MainActivity extends AppCompatActivity {
 
         JSONArray dials = getSpeedDialArray();
         int total = dials.length();
-        int cols = 4;
+        if (total == 0) {
+            quickDialGridContainer.setVisibility(View.GONE);
+            return;
+        }
 
+        TextView sdHdr = new TextView(this);
+        sdHdr.setText("SPEED DIAL");
+        sdHdr.setTextColor(cMuted());
+        sdHdr.setTypeface(Typeface.DEFAULT_BOLD);
+        sdHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        sdHdr.setPadding(dp(6), dp(2), dp(6), dp(6));
+        quickDialGridContainer.addView(sdHdr);
+
+        int cols = 4;
         for (int rowStart = 0; rowStart < total; rowStart += cols) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setPadding(0, dp(4), 0, dp(6));
+            row.setPadding(0, dp(3), 0, dp(5));
 
             for (int c = 0; c < cols; c++) {
                 int idx = rowStart + c;
@@ -1459,7 +1554,9 @@ public class MainActivity extends AppCompatActivity {
                 final String title = item.optString("title", "");
                 final String url = item.optString("url", "");
                 final String host = extractHost(url);
-                final int brandColor = getDialBrandColor(host, title);
+                final String customHex = item.optString("color", "").trim();
+                boolean hasCustomColor = customHex.matches("^#[0-9a-fA-F]{6}$");
+                final int brandColor = hasCustomColor ? Color.parseColor(customHex) : getDialBrandColor(host, title);
                 final String letter = (!TextUtils.isEmpty(title) ? title : (!TextUtils.isEmpty(host) ? host : "?"))
                         .trim().substring(0, 1).toUpperCase(Locale.ROOT);
 
@@ -1467,7 +1564,8 @@ public class MainActivity extends AppCompatActivity {
                 tile.setOrientation(LinearLayout.VERTICAL);
                 tile.setGravity(Gravity.CENTER_HORIZONTAL);
                 tile.setPadding(dp(6), dp(11), dp(6), dp(9));
-                tile.setBackground(pillBg(cSurface(), cBorder(), 1, 14));
+                int tileStroke = hasCustomColor ? tintBrandColor(brandColor, 85) : cBorder();
+                tile.setBackground(pillBg(cSurface(), tileStroke, 1, 14));
                 tile.setClickable(true);
                 tile.setFocusable(true);
                 tile.setOnClickListener(v -> {
@@ -1475,8 +1573,9 @@ public class MainActivity extends AppCompatActivity {
                     navigateCurrentTab(url);
                 });
 
+                // Generic letter icon matching home.html (44dp rounded square, 12dp radius, white bold letter)
                 FrameLayout avatarBox = new FrameLayout(this);
-                avatarBox.setBackground(pillBg(brandColor, tintBrandColor(brandColor, 95), 1, 12));
+                avatarBox.setBackground(pillBg(brandColor, Color.argb(26, 255, 255, 255), 1, 12));
 
                 TextView tvLetter = new TextView(this);
                 tvLetter.setText(letter);
@@ -1495,7 +1594,7 @@ public class MainActivity extends AppCompatActivity {
                 imgLp.gravity = Gravity.CENTER;
                 avatarBox.addView(ivFav, imgLp);
 
-                loadFaviconIntoView(host, ivFav, tvLetter, avatarBox, brandColor);
+                loadFaviconIntoView(host, ivFav, tvLetter, avatarBox, brandColor, hasCustomColor);
 
                 tile.addView(avatarBox, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
@@ -1517,6 +1616,7 @@ public class MainActivity extends AppCompatActivity {
             }
             quickDialGridContainer.addView(row);
         }
+        quickDialGridContainer.setVisibility(View.VISIBLE);
     }
 
     private void showUrlOverlayPanel(boolean showQuickDial) {
@@ -1524,10 +1624,7 @@ public class MainActivity extends AppCompatActivity {
         setBottomBarAutoHidden(false);
         closeFindBar();
 
-        if (quickDialGridContainer != null) {
-            quickDialGridContainer.removeAllViews();
-            quickDialGridContainer.setVisibility(View.GONE);
-        }
+        populateQuickDialOverlayGrid();
 
         View sheet = urlOverlayPanel.findViewWithTag("overlay_sheet");
         if (sheet != null) sheet.setBackgroundColor(cBg());
@@ -1542,12 +1639,15 @@ public class MainActivity extends AppCompatActivity {
             copiedTextRow.setVisibility(hasClip ? View.VISIBLE : View.GONE);
         }
 
-        boolean hasAc = autocompleteContainer != null && autocompleteContainer.getChildCount() > 0 && !showQuickDial;
-        if (autocompleteContainer != null) {
-            autocompleteContainer.setVisibility(hasAc ? View.VISIBLE : View.GONE);
+        if (showQuickDial && autocompleteContainer != null) {
+            autocompleteContainer.removeAllViews();
+            autocompleteContainer.setVisibility(View.GONE);
         }
 
-        if (hasClip || hasAc) {
+        boolean hasAc = autocompleteContainer != null && autocompleteContainer.getChildCount() > 0;
+        boolean hasSd = quickDialGridContainer != null && quickDialGridContainer.getVisibility() == View.VISIBLE;
+
+        if (hasClip || hasAc || hasSd) {
             urlOverlayPanel.setVisibility(View.VISIBLE);
             if (urlOverlayScroll != null) urlOverlayScroll.scrollTo(0, 0);
         } else {
@@ -1568,6 +1668,10 @@ public class MainActivity extends AppCompatActivity {
             autocompleteContainer.removeAllViews();
             autocompleteContainer.setVisibility(View.GONE);
         }
+        if (quickDialGridContainer != null) {
+            quickDialGridContainer.removeAllViews();
+            quickDialGridContainer.setVisibility(View.GONE);
+        }
         if (urlOverlayPanel != null) {
             urlOverlayPanel.setVisibility(View.GONE);
         }
@@ -1575,17 +1679,22 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateAutocompleteSuggestions(String query) {
         if (autocompleteContainer == null || urlOverlayPanel == null) return;
-        if (quickDialGridContainer != null) {
-            quickDialGridContainer.setVisibility(View.GONE);
-        }
         String q = query.toLowerCase(Locale.ROOT).trim();
         if (q.length() < 1) {
             autocompleteContainer.removeAllViews();
+            autocompleteContainer.setVisibility(View.GONE);
             showUrlOverlayPanel(true);
             return;
         }
 
-        List<UrlSuggestion> matches = new ArrayList<>();
+        // Always keep all Speed Dial icons from Home page visible while typing (Option 2)
+        if (quickDialGridContainer != null && quickDialGridContainer.getChildCount() == 0) {
+            populateQuickDialOverlayGrid();
+        } else if (quickDialGridContainer != null && quickDialGridContainer.getChildCount() > 0) {
+            quickDialGridContainer.setVisibility(View.VISIBLE);
+        }
+
+        final List<UrlSuggestion> matches = new ArrayList<>();
         Set<String> seen = new HashSet<>();
 
         collectSuggestions(getBookmarksArray(), q, 30, matches, seen);
@@ -1600,12 +1709,6 @@ public class MainActivity extends AppCompatActivity {
 
         Collections.sort(matches, (a, b) -> Integer.compare(b.score, a.score));
 
-        autocompleteContainer.removeAllViews();
-        if (matches.isEmpty()) {
-            showUrlOverlayPanel(true);
-            return;
-        }
-
         View sheet = urlOverlayPanel.findViewWithTag("overlay_sheet");
         if (sheet != null) sheet.setBackgroundColor(cBg());
         boolean hasClip = !TextUtils.isEmpty(currentClipboardText);
@@ -1614,13 +1717,46 @@ public class MainActivity extends AppCompatActivity {
             copiedTextRow.setVisibility(hasClip ? View.VISIBLE : View.GONE);
         }
 
+        autocompleteContainer.removeAllViews();
+        if (matches.isEmpty()) {
+            autocompleteContainer.setVisibility(View.GONE);
+            boolean hasSd = quickDialGridContainer != null && quickDialGridContainer.getVisibility() == View.VISIBLE;
+            urlOverlayPanel.setVisibility((hasClip || hasSd) ? View.VISIBLE : View.GONE);
+            return;
+        }
+
+        // Autocomplete header with "Clear all" button
+        LinearLayout acHeader = new LinearLayout(this);
+        acHeader.setOrientation(LinearLayout.HORIZONTAL);
+        acHeader.setGravity(Gravity.CENTER_VERTICAL);
+        acHeader.setPadding(dp(4), dp(2), dp(2), dp(6));
+
+        TextView acTitle = new TextView(this);
+        acTitle.setText("SUGGESTIONS (" + Math.min(8, matches.size()) + ")");
+        acTitle.setTextColor(cMuted());
+        acTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        acTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        acHeader.addView(acTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnClearAll = makeBarButton("Clear all", 10.5f, cDanger());
+        btnClearAll.setPadding(dp(9), dp(3), dp(9), dp(3));
+        btnClearAll.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+        btnClearAll.setOnClickListener(v -> clearEntireAutocompleteList(matches));
+        acHeader.addView(btnClearAll);
+
+        autocompleteContainer.addView(acHeader);
+
         int count = Math.min(8, matches.size());
         for (int i = 0; i < count; i++) {
             final UrlSuggestion s = matches.get(i);
             LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.VERTICAL);
-            row.setPadding(dp(12), dp(9), dp(12), dp(9));
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), dp(8), dp(6), dp(8));
             row.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
+
+            LinearLayout textCol = new LinearLayout(this);
+            textCol.setOrientation(LinearLayout.VERTICAL);
 
             TextView tvTitle = new TextView(this);
             tvTitle.setText(TextUtils.isEmpty(s.title) ? extractHost(s.url) : s.title);
@@ -1637,8 +1773,17 @@ public class MainActivity extends AppCompatActivity {
             tvUrl.setSingleLine(true);
             tvUrl.setEllipsize(TextUtils.TruncateAt.END);
 
-            row.addView(tvTitle);
-            row.addView(tvUrl);
+            textCol.addView(tvTitle);
+            textCol.addView(tvUrl);
+            row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView delSingleBtn = makeBarButton("×", 17f, cMuted());
+            delSingleBtn.setBackground(pillBg(cBg(), cBorder(), 1, 9));
+            delSingleBtn.setOnClickListener(v -> deleteSingleAutocompleteEntry(s.url));
+            LinearLayout.LayoutParams delLp = new LinearLayout.LayoutParams(dp(30), dp(30));
+            delLp.setMargins(dp(8), 0, 0, 0);
+            row.addView(delSingleBtn, delLp);
+
             row.setOnClickListener(v -> {
                 dismissUrlOverlayPanel();
                 navigateCurrentTab(s.url);
@@ -1656,7 +1801,7 @@ public class MainActivity extends AppCompatActivity {
             if (o == null) continue;
             String url = o.optString("url", "");
             String title = o.optString("title", "");
-            if (TextUtils.isEmpty(url) || url.startsWith("file://") || seen.contains(url)) continue;
+            if (TextUtils.isEmpty(url) || url.startsWith("file://") || seen.contains(url) || dismissedAutocompleteUrls.contains(url)) continue;
 
             String host = extractHost(url);
             String lowUrl = url.toLowerCase(Locale.ROOT);
@@ -3162,6 +3307,14 @@ public class MainActivity extends AppCompatActivity {
                     Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                     intent.addCategory(Intent.CATEGORY_OPENABLE);
                     intent.setType("*/*");
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        try {
+                            Uri downloadDirUri = DocumentsContract.buildDocumentUri(
+                                    "com.android.externalstorage.documents", "primary:Download"
+                            );
+                            intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, downloadDirUri);
+                        } catch (Exception ignored) {}
+                    }
                     if (fileChooserParams != null && fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
                         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                     }
@@ -5726,6 +5879,9 @@ public class MainActivity extends AppCompatActivity {
 
     private void recordHistory(String title, String url) {
         if (TextUtils.isEmpty(url) || url.startsWith("file://")) return;
+        if (dismissedAutocompleteUrls.remove(url)) {
+            saveDismissedAutocomplete();
+        }
         JSONArray arr = getHistoryArray();
         if (arr.length() > 0) {
             JSONObject last = arr.optJSONObject(arr.length() - 1);
