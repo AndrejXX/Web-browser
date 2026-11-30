@@ -1,3 +1,4 @@
+# Web Browser v16
 name: Build Web Browser Android APK
 
 on:
@@ -12,7 +13,7 @@ permissions:
 
 jobs:
   build-browser-apk:
-    name: Build Web Browser v15 APK (In-Place Updatable)
+    name: Build Web Browser v16 APK (In-Place Updatable)
     runs-on: ubuntu-latest
 
     steps:
@@ -32,7 +33,7 @@ jobs:
 
       - name: Validate uploaded source files
         run: |
-          for f in MainActivity.java hud_inject.js home.html adblock_domains.txt; do
+          for f in MainActivity.java hud_inject.js home.html timer.html adblock_domains.txt; do
             if [ ! -f "$f" ]; then
               echo "ERROR: Missing required file: $f"
               exit 1
@@ -118,6 +119,7 @@ jobs:
           cp MainActivity.java app/src/main/java/hr/hudbrowser/app/MainActivity.java
           cp hud_inject.js app/src/main/assets/hud_inject.js
           cp home.html app/src/main/assets/home.html
+          cp timer.html app/src/main/assets/timer.html
           cp adblock_domains.txt app/src/main/assets/adblock_domains.txt
 
           cat << 'EOF' > settings.gradle
@@ -170,7 +172,7 @@ jobs:
                   minSdk 26
                   targetSdk 34
                   versionCode computedVersionCode
-                  versionName "15.${runNumber}"
+                  versionName "16.${runNumber}"
               }
 
               signingConfigs {
@@ -236,6 +238,7 @@ jobs:
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
               <uses-permission android:name="android.permission.WAKE_LOCK" />
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
               <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
               <application
@@ -1742,6 +1745,6 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Web-Browser-v15-APK
+          name: Web-Browser-v16-APK
           path: app/build/outputs/apk/release/app-release.apk
           retention-days: 30
