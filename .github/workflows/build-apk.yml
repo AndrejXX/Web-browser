@@ -33,7 +33,7 @@ jobs:
 
       - name: Validate uploaded source files
         run: |
-          for f in MainActivity.java hud_inject.js home.html timer.html adblock_domains.txt; do
+          for f in MainActivity.java TimerForegroundService.java hud_inject.js home.html timer.html adblock_domains.txt; do
             if [ ! -f "$f" ]; then
               echo "ERROR: Missing required file: $f"
               exit 1
@@ -117,6 +117,7 @@ jobs:
           mkdir -p app/src/main/res/mipmap-mdpi app/src/main/res/mipmap-hdpi app/src/main/res/mipmap-xhdpi app/src/main/res/mipmap-xxhdpi app/src/main/res/mipmap-xxxhdpi
 
           cp MainActivity.java app/src/main/java/hr/hudbrowser/app/MainActivity.java
+          cp TimerForegroundService.java app/src/main/java/hr/hudbrowser/app/TimerForegroundService.java
           cp hud_inject.js app/src/main/assets/hud_inject.js
           cp home.html app/src/main/assets/home.html
           cp timer.html app/src/main/assets/timer.html
@@ -239,6 +240,9 @@ jobs:
               <uses-permission android:name="android.permission.WAKE_LOCK" />
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
               <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
               <application
@@ -279,6 +283,15 @@ jobs:
                           <data android:scheme="https" />
                       </intent-filter>
                   </activity>
+
+                  <service
+                      android:name=".TimerForegroundService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaPlayback|specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="Workout and interval countdown timer with voice announcements" />
+                  </service>
               </application>
           </manifest>
           EOF
