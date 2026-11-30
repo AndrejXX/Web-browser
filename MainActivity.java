@@ -163,7 +163,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             "back", "home", "url", "embeds", "js", "bookmarks", "history", "downloads",
             "offline", "find", "translate", "adblock", "darken", "googlebot",
             "fullscreen", "onehand", "timer", "ip_whois", "clear_urls", "site_notes",
-            "consent_matic", "sidebery", "single_file", "stylus", "tabs", "menu"
+            "consent_matic", "single_file", "tools_bar", "tabs", "menu"
     );
 
     private static final List<String> DEFAULT_MENU_TOP_ORDER = Arrays.asList(
@@ -174,7 +174,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private static final List<String> DEFAULT_TOOLS_GRID_ORDER = Arrays.asList(
             "timer", "ip_whois", "clear_urls", "site_notes",
-            "consent_matic", "sidebery", "single_file", "stylus"
+            "consent_matic", "single_file"
     );
 
     private static final List<String> DEFAULT_MENU_LIST_ORDER = Arrays.asList(
@@ -185,8 +185,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             "ad_filters", "ad_whitelist", "bottom_bar_icons", "home_page",
             "restore_session", "dark_ui_theme", "cookie_killer", "popup_blocker",
             "bg_play", "ext_timer", "ext_ip_whois", "ext_clear_urls",
-            "ext_site_notes", "ext_consent_matic", "ext_sidebery", "ext_single_file",
-            "ext_stylus", "backup_buttons", "incognito_tab", "clear_cache"
+            "ext_site_notes", "ext_consent_matic", "ext_single_file",
+            "backup_buttons", "incognito_tab", "clear_cache"
     );
 
     private static class AdFilterDef {
@@ -362,9 +362,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private TextView btnClearUrls;
     private TextView btnSiteNotes;
     private TextView btnConsentMatic;
-    private TextView btnSidebery;
     private TextView btnSingleFile;
-    private TextView btnStylus;
+    private TextView btnToolsBar;
+    private LinearLayout inBrowserToolsStrip;
+    private boolean inBrowserToolsStripVisible = false;
 
     // v16 extension toggles & preferences
     private boolean extTimerEnabled = true;
@@ -373,10 +374,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private boolean extSiteNotesEnabled = true;
     private boolean extConsentMaticEnabled = true;
     private String consentMaticMode = "reject";
-    private boolean extSideberyEnabled = true;
-    private String activeSideberyPanel = "All";
     private boolean extSingleFileEnabled = true;
-    private boolean extStylusEnabled = true;
 
     // Chunked blob/data stream buffer (prevents Binder freeze/crash on large generated PDFs)
     private static class BlobStreamSession {
@@ -567,9 +565,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         extSiteNotesEnabled = prefs.getBoolean("ext_site_notes_enabled", true);
         extConsentMaticEnabled = prefs.getBoolean("ext_consent_matic_enabled", true);
         consentMaticMode = prefs.getString("consent_matic_mode", "reject");
-        extSideberyEnabled = prefs.getBoolean("ext_sidebery_enabled", true);
         extSingleFileEnabled = prefs.getBoolean("ext_single_file_enabled", true);
-        extStylusEnabled = prefs.getBoolean("ext_stylus_enabled", true);
 
         registerBackupLaunchers();
         loadBuiltinAdblockList();
@@ -1127,6 +1123,16 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
+        // 2b. In-browser Tools Strip (toggled by Tools icon in Bottom Bars)
+        inBrowserToolsStrip = new LinearLayout(this);
+        inBrowserToolsStrip.setOrientation(LinearLayout.HORIZONTAL);
+        inBrowserToolsStrip.setGravity(Gravity.CENTER_VERTICAL);
+        inBrowserToolsStrip.setPadding(dp(8), dp(5), dp(8), dp(5));
+        inBrowserToolsStrip.setVisibility(View.GONE);
+        rootLayout.addView(inBrowserToolsStrip, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
         // 3. Progress Bar above Bottom Address Bar
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(100);
@@ -1406,17 +1412,11 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             Toast.makeText(this, extConsentMaticEnabled ? "Consent-O-Matic ON" : "Consent-O-Matic OFF", Toast.LENGTH_SHORT).show();
         });
 
-        btnSidebery = makeBarButton("☰", 14.5f, cText());
-        btnSidebery.setOnClickListener(v -> showSideberyTreeDialog());
-
         btnSingleFile = makeBarButton("▤", 14.5f, cText());
         btnSingleFile.setOnClickListener(v -> saveCurrentPageAsSingleFileHtml());
 
-        btnStylus = makeBarButton("✦", 14.5f, cText());
-        btnStylus.setOnClickListener(v -> {
-            BrowserTab ct = getCurrentTab();
-            showStylusManagerDialog(ct != null ? extractHost(ct.url) : "");
-        });
+        btnToolsBar = makeBarButton("⊞", 15f, cText());
+        btnToolsBar.setOnClickListener(v -> toggleInBrowserToolsStrip());
 
         btnMenu = makeBarButton("⋮", 20, cText());
         btnMenu.setOnClickListener(v -> showMainMenuDialog());
@@ -1511,18 +1511,14 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
                 lp.setMargins(dp(2), 0, dp(2), 0);
                 bottomBar.addView(btnConsentMatic, lp);
-            } else if ("sidebery".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnSidebery, lp);
             } else if ("single_file".equals(id)) {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
                 lp.setMargins(dp(2), 0, dp(2), 0);
                 bottomBar.addView(btnSingleFile, lp);
-            } else if ("stylus".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+            } else if ("tools_bar".equals(id)) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
                 lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnStylus, lp);
+                bottomBar.addView(btnToolsBar, lp);
             } else if ("tabs".equals(id)) {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(32));
                 lp.setMargins(dp(2), 0, dp(2), 0);
@@ -2070,6 +2066,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
         if (bottomBar != null) bottomBar.setVisibility(hideBar ? View.GONE : View.VISIBLE);
         if (bottomDivider != null) bottomDivider.setVisibility(hideBar ? View.GONE : View.VISIBLE);
+        if (inBrowserToolsStrip != null && (isFullScreenMode || !inBrowserToolsStripVisible)) {
+            inBrowserToolsStrip.setVisibility(View.GONE);
+        }
 
         if (fullScreenExitBtn != null) {
             fullScreenExitBtn.setVisibility(isFullScreenMode ? View.VISIBLE : View.GONE);
@@ -3780,16 +3779,15 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             btnConsentMatic.setTextColor(extConsentMaticEnabled ? cMint() : cMuted());
             btnConsentMatic.setBackground(pillBg(cSurfaceAlt(), extConsentMaticEnabled ? cMint() : cBorder(), 1, 11));
         }
-        if (btnSidebery != null) {
-            btnSidebery.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
-        }
         if (btnSingleFile != null) {
             btnSingleFile.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
         }
-        if (btnStylus != null) {
-            boolean hasStyle = !TextUtils.isEmpty(getStylusCssForUrlAndHost(tab.url, host));
-            btnStylus.setTextColor(hasStyle ? cMint() : cText());
-            btnStylus.setBackground(pillBg(cSurfaceAlt(), hasStyle ? cMint() : cBorder(), 1, 11));
+        if (btnToolsBar != null) {
+            btnToolsBar.setTextColor(inBrowserToolsStripVisible ? cOnPrimary() : cText());
+            btnToolsBar.setBackground(pillBg(inBrowserToolsStripVisible ? cPrimary() : cSurfaceAlt(), cBorder(), 1, 11));
+        }
+        if (inBrowserToolsStripVisible) {
+            renderInBrowserToolsStrip();
         }
     }
 
@@ -5470,10 +5468,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "ip_whois": return "🌐 Country Flag / IP Whois";
             case "clear_urls": return "✂ ClearURLs";
             case "site_notes": return "📝 Domain & Page Notes";
-            case "consent_matic": return "🍪 Consent-O-Matic";
-            case "sidebery": return "🌲 Sidebery Tree Tabs";
-            case "single_file": return "📄 SingleFile HTML";
-            case "stylus": return "🎨 Stylus UserCSS";
+            case "consent_matic": return "⛨ Consent-O-Matic";
+            case "single_file": return "▤ SingleFile HTML";
+            case "tools_bar": return "⊞ Tools strip";
             case "tabs": return "❏ Tab count";
             case "menu": return "⋮ Menu";
             default: return id;
@@ -7341,9 +7338,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "clear_urls": return "✂\uFE0E";
             case "site_notes": return "✎";
             case "consent_matic": return "⛨";
-            case "sidebery": return "☰";
             case "single_file": return "▤";
-            case "stylus": return "✦";
             default: return menuListIconFor(id);
         }
     }
@@ -7368,9 +7363,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "clear_urls": return "ClearURLs";
             case "site_notes": return "Notes";
             case "consent_matic": return "Consent";
-            case "sidebery": return "Sidebery";
             case "single_file": return "SingleFile";
-            case "stylus": return "Stylus";
             case "bookmarks": return "Bookmarks";
             case "downloads": return "Downloads";
             case "offline_pages": return "Offline";
@@ -7406,9 +7399,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "ext_clear_urls": return "ClearURLs";
             case "ext_site_notes": return "Notes Ext";
             case "ext_consent_matic": return "Consent";
-            case "ext_sidebery": return "Sidebery";
             case "ext_single_file": return "SingleFile";
-            case "ext_stylus": return "Stylus Ext";
             case "backup_buttons": return "Backup";
             case "incognito_tab": return "Incognito";
             case "clear_cache": return "Clear Data";
@@ -7453,9 +7444,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "ext_clear_urls": return "✂\uFE0E";
             case "ext_site_notes": return "✎";
             case "ext_consent_matic": return "⛨";
-            case "ext_sidebery": return "☰";
             case "ext_single_file": return "▤";
-            case "ext_stylus": return "✦";
             case "backup_buttons": return "⇅";
             case "incognito_tab": return "◎";
             case "clear_cache": return "⌫";
@@ -7500,9 +7489,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "ext_clear_urls": return "ClearURLs";
             case "ext_site_notes": return "Domain & Page Notes";
             case "ext_consent_matic": return "Consent-O-Matic";
-            case "ext_sidebery": return "Sidebery Tree Tabs & Panels";
             case "ext_single_file": return "SingleFile HTML Saver";
-            case "ext_stylus": return "Stylus UserCSS";
             case "backup_buttons": return "Export JSON / Import File";
             case "incognito_tab": return "New Incognito tab";
             case "clear_cache": return "Clear cache & cookies";
@@ -7965,23 +7952,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     showConsentMaticSettingsDialog();
                 });
                 break;
-            case "sidebery":
-                addMinimalTopAction(parent, "☰", "Sidebery", v -> {
-                    dialog.dismiss();
-                    showSideberyTreeDialog();
-                });
-                break;
             case "single_file":
                 addMinimalTopAction(parent, "▤", "SingleFile", v -> {
                     dialog.dismiss();
                     saveCurrentPageAsSingleFileHtml();
-                });
-                break;
-            case "stylus":
-                addMinimalTopToggle(parent, "✦", "Stylus", !TextUtils.isEmpty(getStylusCssForUrlAndHost(tab.url, host)), v -> {
-                    dialog.dismiss();
-                    returnToMenuOnClose = true;
-                    showStylusManagerDialog(host);
                 });
                 break;
             default:
@@ -8234,26 +8208,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     dialog.dismiss();
                 });
                 break;
-            case "ext_sidebery":
-                addMinimalTopToggle(parent, icon, label, extSideberyEnabled, v -> {
-                    extSideberyEnabled = !extSideberyEnabled;
-                    prefs.edit().putBoolean("ext_sidebery_enabled", extSideberyEnabled).apply();
-                    updateBottomBarUi();
-                    dialog.dismiss();
-                });
-                break;
             case "ext_single_file":
                 addMinimalTopToggle(parent, icon, label, extSingleFileEnabled, v -> {
                     extSingleFileEnabled = !extSingleFileEnabled;
                     prefs.edit().putBoolean("ext_single_file_enabled", extSingleFileEnabled).apply();
-                    updateBottomBarUi();
-                    dialog.dismiss();
-                });
-                break;
-            case "ext_stylus":
-                addMinimalTopToggle(parent, icon, label, extStylusEnabled, v -> {
-                    extStylusEnabled = !extStylusEnabled;
-                    prefs.edit().putBoolean("ext_stylus_enabled", extStylusEnabled).apply();
                     updateBottomBarUi();
                     dialog.dismiss();
                 });
@@ -8726,24 +8684,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     updateBottomBarUi();
                 });
                 break;
-            case "ext_sidebery":
-                addMinimalSwitchRow(list, "🌲", "Sidebery Tree Tabs & Panels", extSideberyEnabled, checked -> {
-                    extSideberyEnabled = checked;
-                    prefs.edit().putBoolean("ext_sidebery_enabled", checked).apply();
-                    updateBottomBarUi();
-                });
-                break;
             case "ext_single_file":
-                addMinimalSwitchRow(list, "📄", "SingleFile HTML Saver", extSingleFileEnabled, checked -> {
+                addMinimalSwitchRow(list, "▤", "SingleFile HTML Saver", extSingleFileEnabled, checked -> {
                     extSingleFileEnabled = checked;
                     prefs.edit().putBoolean("ext_single_file_enabled", checked).apply();
-                    updateBottomBarUi();
-                });
-                break;
-            case "ext_stylus":
-                addMinimalSwitchRow(list, "🎨", "Stylus UserCSS", extStylusEnabled, checked -> {
-                    extStylusEnabled = checked;
-                    prefs.edit().putBoolean("ext_stylus_enabled", checked).apply();
                     updateBottomBarUi();
                 });
                 break;
@@ -9240,7 +9184,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 o.put("targetLang", translateTargetLang);
                 o.put("blockedSelectors", getSiteBlockedSelectors(eff));
                 o.put("adFilterCss", getCosmeticCssForHost(eff));
-                o.put("stylusCss", getStylusCssForUrlAndHost(tab.url, eff));
+                o.put("stylusCss", "");
                 o.put("clearUrlsEnabled", extClearUrlsEnabled);
                 o.put("consentMaticEnabled", extConsentMaticEnabled);
                 o.put("consentMaticMode", consentMaticMode);
@@ -9927,540 +9871,105 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         styleBottomSheetDialog(dialog);
     }
 
-    private String classifySideberyPanel(BrowserTab t) {
-        if (t == null) return "General";
-        if (t.incognito) return "Incognito";
-        String u = (t.url == null ? "" : t.url).toLowerCase(Locale.ROOT);
-        if (u.contains("timer.html")) return "Timer";
-        if (u.contains("github.com") || u.contains("docs") || u.contains("mail")) return "Work";
-        if (u.contains("amazon.") || u.contains("njuskalo") || u.contains("ebay")) return "Shop";
-        return "General";
+    private void toggleInBrowserToolsStrip() {
+        inBrowserToolsStripVisible = !inBrowserToolsStripVisible;
+        renderInBrowserToolsStrip();
+        updateBottomBarUi();
     }
 
-    private void showSideberyTreeDialog() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(bottomSheetBg());
-        box.setPadding(dp(14), dp(14), dp(14), dp(14));
-
-        TextView hdr = new TextView(this);
-        hdr.setText("☰ SIDEBERY TREE TABS (" + tabs.size() + ")");
-        hdr.setTextColor(cMint());
-        hdr.setTypeface(Typeface.DEFAULT_BOLD);
-        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        hdr.setPadding(0, 0, 0, dp(8));
-        box.addView(hdr);
-
-        String[] panels = new String[] { "All", "General", "Work", "Shop", "Timer", "Incognito" };
-        LinearLayout panelBar = new LinearLayout(this);
-        panelBar.setOrientation(LinearLayout.HORIZONTAL);
-        for (final String pName : panels) {
-            boolean sel = pName.equals(activeSideberyPanel);
-            TextView pb = makeBarButton(pName, 10f, sel ? cOnPrimary() : cText());
-            pb.setBackground(pillBg(sel ? cMint() : cSurfaceAlt(), sel ? cMint() : cBorder(), 1, 9));
-            pb.setOnClickListener(v -> {
-                activeSideberyPanel = pName;
-                showSideberyTreeDialog();
-            });
-            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, dp(28), 1f);
-            pLp.setMargins(dp(1), 0, dp(1), 0);
-            panelBar.addView(pb, pLp);
-        }
-        box.addView(panelBar, marginBottom(dp(8)));
-
-        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
-
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-
-        for (int i = 0; i < tabs.size(); i++) {
-            final int idx = i;
-            BrowserTab t = tabs.get(i);
-            String pOfTab = classifySideberyPanel(t);
-            if (!"All".equals(activeSideberyPanel) && !activeSideberyPanel.equals(pOfTab)) continue;
-
-            boolean isChild = (i > 0 && !BUILTIN_HOME_URL.equals(t.url));
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(isChild ? 20 : 10), dp(8), dp(8), dp(8));
-            row.setBackground(pillBg(i == currentTabIndex ? cSurfaceAlt() : cBg(), cBorder(), 1, 10));
-
-            TextView tv = new TextView(this);
-            String prefix = isChild ? "└─ " : "● ";
-            String lbl = prefix + (TextUtils.isEmpty(t.title) ? extractHost(t.url) : t.title) + "  [" + pOfTab + "]";
-            tv.setText(lbl);
-            tv.setTextColor(i == currentTabIndex ? cMint() : cText());
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            tv.setSingleLine(true);
-            tv.setEllipsize(TextUtils.TruncateAt.END);
-            row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            TextView closeB = makeBarButton("×", 16, cDanger());
-            closeB.setOnClickListener(v -> {
-                dialog.dismiss();
-                closeTab(idx);
-            });
-            row.addView(closeB, new LinearLayout.LayoutParams(dp(28), dp(28)));
-
-            row.setOnClickListener(v -> {
-                dialog.dismiss();
-                selectTab(idx);
-            });
-            list.addView(row, marginBottom(dp(5)));
-        }
-
-        scroll.addView(list);
-        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(250)));
-
-        Button btnNew = makePillActionButton("+ New Tab in " + ("All".equals(activeSideberyPanel) ? "General" : activeSideberyPanel), cPrimary(), cOnPrimary());
-        btnNew.setOnClickListener(v -> {
-            dialog.dismiss();
-            createNewTab("Timer".equals(activeSideberyPanel) ? "file:///android_asset/timer.html" : getEffectiveHomeUrl(),
-                    "Incognito".equals(activeSideberyPanel), true);
-        });
-        box.addView(btnNew, marginBottom(dp(6)));
-
-        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
-        btnClose.setOnClickListener(v -> dialog.dismiss());
-        box.addView(btnClose);
-
-        dialog.show();
-        styleBottomSheetDialog(dialog);
-    }
-
-    private void saveCurrentPageAsSingleFileHtml() {
-        BrowserTab tab = getCurrentTab();
-        if (tab == null || tab.webView == null || TextUtils.isEmpty(tab.url) || tab.url.startsWith("file://")) {
-            Toast.makeText(this, "Open a web page to save as SingleFile HTML", Toast.LENGTH_SHORT).show();
+    private void renderInBrowserToolsStrip() {
+        if (inBrowserToolsStrip == null) return;
+        inBrowserToolsStrip.removeAllViews();
+        if (!inBrowserToolsStripVisible || isFullScreenMode) {
+            inBrowserToolsStrip.setVisibility(View.GONE);
             return;
         }
-        Toast.makeText(this, "Exporting SingleFile HTML...", Toast.LENGTH_SHORT).show();
+        BrowserTab tab = getCurrentTab();
+        if (tab == null) {
+            inBrowserToolsStrip.setVisibility(View.GONE);
+            return;
+        }
         final String host = extractHost(tab.url);
-        final String baseName = (TextUtils.isEmpty(host) ? "page" : host).replaceAll("[^a-zA-Z0-9._-]", "_") + "_singlefile.html";
 
-        tab.webView.evaluateJavascript(
-                "(function(){try{return '<!DOCTYPE html>\\n' + document.documentElement.outerHTML;}catch(e){return '';}})()",
-                val -> {
-                    if (val == null || "null".equals(val) || val.length() < 20) {
-                        Toast.makeText(this, "Cannot serialize page HTML", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    try {
-                        String htmlStr = new JSONArray("[" + val + "]").getString(0);
-                        String dataUrl = "data:text/html;charset=utf-8," + URLEncoder.encode(htmlStr, "UTF-8").replace("+", "%20");
-                        saveDataUrlToDownloads(dataUrl, baseName);
-                    } catch (Exception e) {
-                        Toast.makeText(this, "SingleFile export failed", Toast.LENGTH_SHORT).show();
-                    }
-                }
-        );
-    }
+        inBrowserToolsStrip.setBackgroundColor(cSurface());
 
-    private JSONArray getStylusStylesArray() {
-        try {
-            return new JSONArray(prefs.getString("stylus_styles_v1", "[]"));
-        } catch (Exception e) {
-            return new JSONArray();
-        }
-    }
+        for (final String tid : menuToolsOrder) {
+            String icon = menuTopIconFor(tid, false);
+            String label = menuTopLabelFor(tid, false);
+            TextView pill = makeBarButton(icon + " " + label, 10.5f, cText());
+            pill.setPadding(dp(9), dp(5), dp(9), dp(5));
+            pill.setSingleLine(true);
 
-    private void saveStylusStylesArray(JSONArray arr) {
-        prefs.edit().putString("stylus_styles_v1", arr.toString()).apply();
-    }
+            boolean activeTint = false;
+            View.OnClickListener click = null;
 
-    private String getStylusCssForUrlAndHost(String url, String host) {
-        if (!extStylusEnabled) return "";
-        JSONArray arr = getStylusStylesArray();
-        StringBuilder sb = new StringBuilder();
-        String hLow = host == null ? "" : host.toLowerCase(Locale.ROOT);
-        String uLow = url == null ? "" : url.toLowerCase(Locale.ROOT);
-        for (int i = 0; i < arr.length(); i++) {
-            JSONObject o = arr.optJSONObject(i);
-            if (o == null || !o.optBoolean("enabled", true)) continue;
-            String dom = o.optString("domain", "").trim().toLowerCase(Locale.ROOT);
-            String css = o.optString("css", "");
-            if (TextUtils.isEmpty(css)) continue;
-            if (TextUtils.isEmpty(dom) || "*".equals(dom)
-                    || (!TextUtils.isEmpty(hLow) && (hLow.equals(dom) || hLow.endsWith("." + dom)))
-                    || (!TextUtils.isEmpty(uLow) && uLow.contains(dom))) {
-                sb.append(css).append("\n");
+            switch (tid) {
+                case "timer":
+                    click = v -> {
+                        inBrowserToolsStripVisible = false;
+                        renderInBrowserToolsStrip();
+                        updateBottomBarUi();
+                        openVoiceTimerTab();
+                    };
+                    break;
+                case "ip_whois":
+                    click = v -> {
+                        inBrowserToolsStripVisible = false;
+                        renderInBrowserToolsStrip();
+                        updateBottomBarUi();
+                        showServerIpWhoisDialog(host);
+                    };
+                    break;
+                case "clear_urls":
+                    activeTint = extClearUrlsEnabled;
+                    click = v -> {
+                        extClearUrlsEnabled = !extClearUrlsEnabled;
+                        prefs.edit().putBoolean("ext_clear_urls_enabled", extClearUrlsEnabled).apply();
+                        renderInBrowserToolsStrip();
+                        updateBottomBarUi();
+                        Toast.makeText(this, extClearUrlsEnabled ? "ClearURLs ON" : "ClearURLs OFF", Toast.LENGTH_SHORT).show();
+                    };
+                    break;
+                case "site_notes":
+                    activeTint = hasNoteForUrlOrHost(tab.url, host);
+                    click = v -> {
+                        inBrowserToolsStripVisible = false;
+                        renderInBrowserToolsStrip();
+                        updateBottomBarUi();
+                        showWebsiteNotesDialog(tab.url);
+                    };
+                    break;
+                case "consent_matic":
+                    activeTint = extConsentMaticEnabled;
+                    click = v -> {
+                        inBrowserToolsStripVisible = false;
+                        renderInBrowserToolsStrip();
+                        updateBottomBarUi();
+                        showConsentMaticSettingsDialog();
+                    };
+                    break;
+                case "single_file":
+                    click = v -> {
+                        inBrowserToolsStripVisible = false;
+                        renderInBrowserToolsStrip();
+                        updateBottomBarUi();
+                        saveCurrentPageAsSingleFileHtml();
+                    };
+                    break;
+                default:
+                    continue;
             }
-        }
-        return sb.toString();
-    }
 
-    private void showStylusManagerDialog(final String currentHost) {
-        JSONArray arr = getStylusStylesArray();
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(bottomSheetBg());
-        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+            pill.setTextColor(activeTint ? cOnPrimary() : cText());
+            pill.setBackground(pillBg(activeTint ? cPrimary() : cSurfaceAlt(), cBorder(), 1, 12));
+            pill.setOnClickListener(click);
 
-        TextView hdr = new TextView(this);
-        hdr.setText("✦ STYLUS USERCSS (" + arr.length() + ")");
-        hdr.setTextColor(cPrimary());
-        hdr.setTypeface(Typeface.DEFAULT_BOLD);
-        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        hdr.setPadding(0, 0, 0, dp(8));
-        box.addView(hdr);
-
-        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
-
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-
-        for (int i = 0; i < arr.length(); i++) {
-            final int idx = i;
-            JSONObject o = arr.optJSONObject(i);
-            if (o == null) continue;
-            String stName = o.optString("name", "Style #" + (i + 1));
-            String stDom = o.optString("domain", "*");
-            boolean stEn = o.optBoolean("enabled", true);
-
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(10), dp(8), dp(6), dp(8));
-            row.setBackground(pillBg(cBg(), cBorder(), 1, 10));
-
-            TextView tv = new TextView(this);
-            tv.setText(stName + " (" + stDom + ")");
-            tv.setTextColor(cText());
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-            row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            Switch sw = new Switch(this);
-            styleGreenSwitch(sw);
-            sw.setChecked(stEn);
-            sw.setOnCheckedChangeListener((b, ch) -> {
-                try { o.put("enabled", ch); } catch (Exception ignored) {}
-                saveStylusStylesArray(arr);
-                applyStylusToCurrentTab();
-                updateBottomBarUi();
-            });
-            row.addView(sw);
-
-            TextView del = makeBarButton("×", 17, cDanger());
-            del.setOnClickListener(v -> {
-                JSONArray nxt = new JSONArray();
-                for (int k = 0; k < arr.length(); k++) {
-                    if (k != idx) nxt.put(arr.opt(k));
-                }
-                saveStylusStylesArray(nxt);
-                applyStylusToCurrentTab();
-                updateBottomBarUi();
-                dialog.dismiss();
-                showStylusManagerDialog(currentHost);
-            });
-            row.addView(del, new LinearLayout.LayoutParams(dp(30), dp(30)));
-            list.addView(row, marginBottom(dp(5)));
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, dp(32), 1f);
+            pLp.setMargins(dp(2), 0, dp(2), 0);
+            inBrowserToolsStrip.addView(pill, pLp);
         }
 
-        scroll.addView(list);
-        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
-
-        Button btnNewStyle = makePillActionButton("+ New UserCSS Style", cPrimary(), cOnPrimary());
-        btnNewStyle.setOnClickListener(v -> {
-            dialog.dismiss();
-            showEditStylusStyleDialog(currentHost);
-        });
-        box.addView(btnNewStyle, marginBottom(dp(6)));
-
-        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
-        btnClose.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
-        box.addView(btnClose);
-
-        attachReturnToMenuOnCancel(dialog);
-        dialog.show();
-        styleBottomSheetDialog(dialog);
-    }
-
-    private void showEditStylusStyleDialog(final String defaultDomain) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(bottomSheetBg());
-        box.setPadding(dp(16), dp(14), dp(16), dp(14));
-
-        TextView title = new TextView(this);
-        title.setText("New Stylus UserCSS");
-        title.setTextColor(cPrimary());
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        title.setPadding(0, 0, 0, dp(8));
-        box.addView(title);
-
-        EditText etName = styledDialogInput("Style name", "", false);
-        EditText etDom = styledDialogInput("Domain or * for all", TextUtils.isEmpty(defaultDomain) ? "*" : defaultDomain, false);
-        EditText etCss = new EditText(this);
-        etCss.setHint("body { font-size: 16px !important; }");
-        etCss.setTextColor(cText());
-        etCss.setHintTextColor(cMuted());
-        etCss.setTypeface(Typeface.MONOSPACE);
-        etCss.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        etCss.setMinLines(4);
-        etCss.setGravity(Gravity.TOP | Gravity.START);
-        etCss.setPadding(dp(10), dp(8), dp(10), dp(8));
-        etCss.setBackground(pillBg(cBg(), cBorder(), 1, 10));
-
-        box.addView(etName, marginBottom(dp(6)));
-        box.addView(etDom, marginBottom(dp(6)));
-        box.addView(etCss, marginBottom(dp(10)));
-
-        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
-
-        LinearLayout btns = new LinearLayout(this);
-        btns.setOrientation(LinearLayout.HORIZONTAL);
-        Button btnCancel = makePillActionButton("Cancel", cSurfaceAlt(), cText());
-        btnCancel.setOnClickListener(v -> {
-            dialog.dismiss();
-            showStylusManagerDialog(defaultDomain);
-        });
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
-        cLp.setMargins(0, 0, dp(6), 0);
-        btns.addView(btnCancel, cLp);
-
-        Button btnSave = makePillActionButton("Save CSS", cPrimary(), cOnPrimary());
-        btnSave.setOnClickListener(v -> {
-            String css = etCss.getText().toString().trim();
-            if (TextUtils.isEmpty(css)) return;
-            String nm = etName.getText().toString().trim();
-            if (TextUtils.isEmpty(nm)) nm = "Custom CSS";
-            String dm = etDom.getText().toString().trim();
-            if (TextUtils.isEmpty(dm)) dm = "*";
-
-            JSONArray arr = getStylusStylesArray();
-            try {
-                JSONObject o = new JSONObject();
-                o.put("id", UUID.randomUUID().toString());
-                o.put("name", nm);
-                o.put("domain", dm);
-                o.put("css", css);
-                o.put("enabled", true);
-                arr.put(o);
-            } catch (Exception ignored) {}
-            saveStylusStylesArray(arr);
-            applyStylusToCurrentTab();
-            updateBottomBarUi();
-            dialog.dismiss();
-            Toast.makeText(this, "✓ Stylus CSS saved", Toast.LENGTH_SHORT).show();
-            showStylusManagerDialog(defaultDomain);
-        });
-        btns.addView(btnSave, new LinearLayout.LayoutParams(0, dp(38), 1f));
-        box.addView(btns);
-
-        dialog.show();
-        styleBottomSheetDialog(dialog);
-    }
-
-    private void applyStylusToCurrentTab() {
-        BrowserTab t = getCurrentTab();
-        if (t == null || t.webView == null) return;
-        String h = extractHost(t.url);
-        String css = getStylusCssForUrlAndHost(t.url, h);
-        t.webView.evaluateJavascript("if(window.__hudApplyStylusCss){window.__hudApplyStylusCss(" + JSONObject.quote(css) + ");}", null);
-    }
-
-
-    // =========================================================================
-    // COLOR VOICE TIMER NATIVE BRIDGE & FOREGROUND SERVICE SYNC
-    // =========================================================================
-    @Override
-    public void onServiceStateChanged(String stateJson) {
-        pushTimerStateToTabs(stateJson);
-    }
-
-    @Override
-    public void onServiceTtsState(boolean speaking) {
-        pushTimerTtsStateToTabs(speaking);
-    }
-
-    private void pushTimerStateToTabs(String stateJson) {
-        if (stateJson == null) return;
-        final String js = "if (window.onNativeTimerSync) { window.onNativeTimerSync(" + JSONObject.quote(stateJson) + "); }";
-        runOnUiThread(() -> {
-            for (BrowserTab t : tabs) {
-                if (t.webView != null && t.url != null && t.url.contains("timer.html")) {
-                    t.webView.evaluateJavascript(js, null);
-                }
-            }
-        });
-    }
-
-    private void pushTimerTtsStateToTabs(boolean speaking) {
-        final String js = "if (window.onNativeTtsState) { window.onNativeTtsState(" + speaking + "); }";
-        runOnUiThread(() -> {
-            for (BrowserTab t : tabs) {
-                if (t.webView != null && t.url != null && t.url.contains("timer.html")) {
-                    t.webView.evaluateJavascript(js, null);
-                }
-            }
-        });
-    }
-
-    private void startTimerServiceCompat(Intent intent) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ContextCompat.startForegroundService(this, intent);
-        } else {
-            startService(intent);
-        }
-    }
-
-    private class TimerNativeBridge {
-        @JavascriptInterface
-        public void speak(final String text, final String langTag, final String gender, final float fallbackPitch) {
-            if (TimerForegroundService.sMuted) return;
-            runOnUiThread(() -> {
-                if (timerTts != null && timerTtsReady) {
-                    Locale locale = Locale.forLanguageTag(langTag);
-                    timerTts.setLanguage(locale);
-                    boolean exactGenderMatch = TimerForegroundService.selectVoiceForGender(timerTts, locale, gender);
-                    boolean wantMale = "male".equalsIgnoreCase(gender);
-
-                    if (wantMale) {
-                        timerTts.setPitch(exactGenderMatch ? 1.0f : fallbackPitch);
-                        timerTts.setSpeechRate(exactGenderMatch ? 1.0f : 0.95f);
-                    } else {
-                        timerTts.setPitch(exactGenderMatch ? 1.0f : fallbackPitch);
-                        timerTts.setSpeechRate(1.0f);
-                    }
-
-                    Bundle params = new Bundle();
-                    params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
-                    params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f);
-                    timerTts.speak(text, TextToSpeech.QUEUE_FLUSH, params, "vt_" + System.currentTimeMillis());
-                }
-            });
-        }
-
-        @JavascriptInterface
-        public void stopSpeech() {
-            runOnUiThread(() -> {
-                if (timerTts != null) {
-                    timerTts.stop();
-                }
-                pushTimerTtsStateToTabs(false);
-            });
-        }
-
-        @JavascriptInterface
-        public void setKeepScreenOn(final boolean keepOn) {
-            runOnUiThread(() -> {
-                if (keepOn) {
-                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                } else {
-                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                }
-            });
-        }
-
-        @JavascriptInterface
-        public void startTimerService(
-                final String mode,
-                final long totalDurationMs,
-                final long currentMs,
-                final int announceIntervalSec,
-                final String voiceLang,
-                final String voiceGender,
-                final boolean muted
-        ) {
-            startTimerService(mode, totalDurationMs, currentMs, announceIntervalSec, voiceLang, voiceGender, muted, TimerForegroundService.sBgVoiceEnabled);
-        }
-
-        @JavascriptInterface
-        public void startTimerService(
-                final String mode,
-                final long totalDurationMs,
-                final long currentMs,
-                final int announceIntervalSec,
-                final String voiceLang,
-                final String voiceGender,
-                final boolean muted,
-                final boolean bgVoiceEnabled
-        ) {
-            runOnUiThread(() -> {
-                ensureNotificationPermissionIfNeeded();
-                Intent i = new Intent(MainActivity.this, TimerForegroundService.class);
-                i.setAction(TimerForegroundService.ACTION_START);
-                i.putExtra(TimerForegroundService.EXTRA_MODE, mode);
-                i.putExtra(TimerForegroundService.EXTRA_TOTAL_MS, totalDurationMs);
-                i.putExtra(TimerForegroundService.EXTRA_CURRENT_MS, currentMs);
-                i.putExtra(TimerForegroundService.EXTRA_INTERVAL_SEC, announceIntervalSec);
-                i.putExtra(TimerForegroundService.EXTRA_LANG, voiceLang);
-                i.putExtra(TimerForegroundService.EXTRA_GENDER, voiceGender);
-                i.putExtra(TimerForegroundService.EXTRA_MUTED, muted);
-                i.putExtra(TimerForegroundService.EXTRA_BG_VOICE, bgVoiceEnabled);
-                startTimerServiceCompat(i);
-            });
-        }
-
-        @JavascriptInterface
-        public void pauseTimerService() {
-            runOnUiThread(() -> {
-                if (!TimerForegroundService.sActive) return;
-                Intent i = new Intent(MainActivity.this, TimerForegroundService.class);
-                i.setAction(TimerForegroundService.ACTION_PAUSE);
-                startService(i);
-            });
-        }
-
-        @JavascriptInterface
-        public void stopTimerService() {
-            runOnUiThread(() -> {
-                Intent i = new Intent(MainActivity.this, TimerForegroundService.class);
-                i.setAction(TimerForegroundService.ACTION_STOP);
-                startService(i);
-            });
-        }
-
-        @JavascriptInterface
-        public void updateTimerSettings(
-                final int announceIntervalSec,
-                final String voiceLang,
-                final String voiceGender,
-                final boolean muted
-        ) {
-            updateTimerSettings(announceIntervalSec, voiceLang, voiceGender, muted, TimerForegroundService.sBgVoiceEnabled);
-        }
-
-        @JavascriptInterface
-        public void updateTimerSettings(
-                final int announceIntervalSec,
-                final String voiceLang,
-                final String voiceGender,
-                final boolean muted,
-                final boolean bgVoiceEnabled
-        ) {
-            TimerForegroundService.sAnnounceIntervalSec = Math.max(5, announceIntervalSec);
-            if ("hr".equals(voiceLang) || "en".equals(voiceLang)) TimerForegroundService.sVoiceLang = voiceLang;
-            if ("male".equals(voiceGender) || "female".equals(voiceGender)) TimerForegroundService.sVoiceGender = voiceGender;
-            TimerForegroundService.sMuted = muted;
-            TimerForegroundService.sBgVoiceEnabled = bgVoiceEnabled;
-
-            runOnUiThread(() -> {
-                if (muted && timerTts != null) {
-                    timerTts.stop();
-                    pushTimerTtsStateToTabs(false);
-                }
-                if (TimerForegroundService.sActive) {
-                    Intent i = new Intent(MainActivity.this, TimerForegroundService.class);
-                    i.setAction(TimerForegroundService.ACTION_UPDATE_SETTINGS);
-                    i.putExtra(TimerForegroundService.EXTRA_INTERVAL_SEC, announceIntervalSec);
-                    i.putExtra(TimerForegroundService.EXTRA_LANG, voiceLang);
-                    i.putExtra(TimerForegroundService.EXTRA_GENDER, voiceGender);
-                    i.putExtra(TimerForegroundService.EXTRA_MUTED, muted);
-                    i.putExtra(TimerForegroundService.EXTRA_BG_VOICE, bgVoiceEnabled);
-                    startService(i);
-                }
-            });
-        }
-
-        @JavascriptInterface
-        public String getTimerStateJson() {
-            return TimerForegroundService.buildStateJson(false);
-        }
+        inBrowserToolsStrip.setVisibility(View.VISIBLE);
     }
 
     private String fetchGoogleTranslation(String text, String targetLang) {
