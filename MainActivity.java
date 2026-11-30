@@ -27,11 +27,14 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.media.AudioManager;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -120,7 +123,7 @@ import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-public class MainActivity extends AppCompatActivity {
+public class MainActivity extends AppCompatActivity implements TimerForegroundService.UiListener {
 
     private static final String BUILTIN_HOME_URL = "file:///android_asset/home.html";
     private static final String PREFS_NAME = "hud_browser_prefs_v1";
@@ -173,7 +176,7 @@ public class MainActivity extends AppCompatActivity {
 
     private static final List<String> DEFAULT_MENU_LIST_ORDER = Arrays.asList(
             "bookmarks", "downloads", "offline_pages", "passwords", "reopen_tab",
-            "force_dark", "auto_hide_bar", "font_size", "block_embeds", "js_enabled",
+            "force_dark", "auto_hide_bar", "edge_gestures", "font_size", "block_embeds", "js_enabled",
             "save_offline", "reader_mode", "export_pdf", "blocked_elements", "add_speed_dial",
             "site_dark", "site_adblock", "site_embeds", "site_js", "site_autotrans",
             "ad_filters", "ad_whitelist", "bottom_bar_icons", "home_page",
@@ -336,6 +339,9 @@ public class MainActivity extends AppCompatActivity {
     private boolean isFullScreenMode = false;
     private boolean isOneHandMode = false;
     private boolean autoHideBottomBar = false;
+    private boolean edgeGesturesEnabled = true;
+    private TextToSpeech timerTts;
+    private boolean timerTtsReady = false;
     private int textZoomPercent = 100;
     private boolean bottomBarAutoHidden = false;
     private int scrollAccumY = 0;
@@ -544,6 +550,7 @@ public class MainActivity extends AppCompatActivity {
         restoreLastSession = prefs.getBoolean("startup_restore_session", true);
         customHomeUrl = prefs.getString("custom_home_url", BUILTIN_HOME_URL);
         autoHideBottomBar = prefs.getBoolean("auto_hide_bottom_bar", false);
+        edgeGesturesEnabled = prefs.getBoolean("edge_gestures_enabled", true);
         textZoomPercent = Math.max(70, Math.min(160, prefs.getInt("text_zoom_percent", 100)));
         darkBgStyle = "gray";
         reloadAdblockWhitelistCache();
@@ -572,8 +579,28 @@ public class MainActivity extends AppCompatActivity {
         applyUiTheme();
         setupBackNavigation();
 
+        TimerForegroundService.sAppInForeground = true;
+        TimerForegroundService.setUiListener(this);
+        timerTts = new TextToSpeech(this, status -> {
+            if (status == TextToSpeech.SUCCESS && timerTts != null) {
+                timerTtsReady = true;
+                try {
+                    timerTts.setAudioAttributes(TimerForegroundService.buildSpeechAudioAttributes());
+                } catch (Exception ignored) {}
+                timerTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override public void onStart(String utteranceId) { pushTimerTtsStateToTabs(true); }
+                    @Override public void onDone(String utteranceId) { pushTimerTtsStateToTabs(false); }
+                    @Override public void onError(String utteranceId) { pushTimerTtsStateToTabs(false); }
+                    @Override public void onError(String utteranceId, int errorCode) { pushTimerTtsStateToTabs(false); }
+                });
+            }
+        });
+
         Intent intent = getIntent();
-        if (intent != null && Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
+        if (intent != null && "hr.hudbrowser.app.OPEN_TIMER".equals(intent.getAction())) {
+            if (restoreLastSession) restoreSavedSessionOrOpenHome();
+            openVoiceTimerTab();
+        } else if (intent != null && Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
             createNewTab(intent.getDataString(), false, true);
         } else if (restoreLastSession) {
             restoreSavedSessionOrOpenHome();
@@ -642,9 +669,15 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (intent != null && Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
+        setIntent(intent);
+        TimerForegroundService.sAppInForeground = true;
+        TimerForegroundService.setUiListener(this);
+        if (intent != null && "hr.hudbrowser.app.OPEN_TIMER".equals(intent.getAction())) {
+            openVoiceTimerTab();
+        } else if (intent != null && Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
             createNewTab(intent.getDataString(), false, true);
         }
+        pushTimerStateToTabs(TimerForegroundService.buildStateJson(false));
     }
 
     @Override
@@ -658,15 +691,35 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        TimerForegroundService.sAppInForeground = true;
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        TimerForegroundService.sAppInForeground = true;
+        TimerForegroundService.setUiListener(this);
+        pushTimerStateToTabs(TimerForegroundService.buildStateJson(false));
         if (isFullScreenMode) applyFullScreenState();
         BrowserTab t = getCurrentTab();
         if (t != null && t.webView != null) t.webView.onResume();
     }
 
     @Override
+    protected void onStop() {
+        TimerForegroundService.sAppInForeground = false;
+        super.onStop();
+    }
+
+    @Override
     protected void onDestroy() {
+        TimerForegroundService.sAppInForeground = false;
+        TimerForegroundService.setUiListener(null);
+        if (timerTts != null) {
+            try { timerTts.stop(); timerTts.shutdown(); } catch (Exception ignored) {}
+        }
         saveSessionState();
         bgExecutor.shutdownNow();
         for (BrowserTab tab : tabs) {
@@ -2591,6 +2644,11 @@ public class MainActivity extends AppCompatActivity {
     // EDGE-SWIPE (BACK/FORWARD), PULL-TO-REFRESH & BOTTOM BAR GESTURES
     // =========================================================================
     private boolean handleEdgeSwipe(MotionEvent ev, boolean intercept) {
+        if (!edgeGesturesEnabled) {
+            edgeSide = 0;
+            edgeDragging = false;
+            return false;
+        }
         int edgeZone = dp(54);
         int triggerDist = dp(64);
         int width = webContainer.getWidth();
@@ -3203,6 +3261,7 @@ public class MainActivity extends AppCompatActivity {
 
         tab.webView = wv;
         wv.addJavascriptInterface(new HudJsBridge(tab), "HudBridge");
+        wv.addJavascriptInterface(new TimerNativeBridge(), "AndroidNative");
 
         // Document-start scripts run in ALL frames (main + cross-origin iframes) before first paint!
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
@@ -6260,6 +6319,7 @@ public class MainActivity extends AppCompatActivity {
             settings.put("restoreLastSession", restoreLastSession);
             settings.put("customHomeUrl", customHomeUrl);
             settings.put("autoHideBottomBar", autoHideBottomBar);
+            settings.put("edgeGesturesEnabled", edgeGesturesEnabled);
             settings.put("darkBgStyle", darkBgStyle);
             settings.put("textZoomPercent", textZoomPercent);
             settings.put("globalBlockEmbeds", globalBlockEmbeds);
@@ -6448,6 +6508,7 @@ public class MainActivity extends AppCompatActivity {
                 restoreLastSession = st.optBoolean("restoreLastSession", restoreLastSession);
                 customHomeUrl = st.optString("customHomeUrl", customHomeUrl);
                 autoHideBottomBar = st.optBoolean("autoHideBottomBar", autoHideBottomBar);
+                edgeGesturesEnabled = st.optBoolean("edgeGesturesEnabled", edgeGesturesEnabled);
                 darkBgStyle = st.optString("darkBgStyle", darkBgStyle);
                 textZoomPercent = Math.max(70, Math.min(160, st.optInt("textZoomPercent", textZoomPercent)));
                 globalBlockEmbeds = st.optBoolean("globalBlockEmbeds", globalBlockEmbeds);
@@ -6466,6 +6527,7 @@ public class MainActivity extends AppCompatActivity {
                         .putBoolean("startup_restore_session", restoreLastSession)
                         .putString("custom_home_url", customHomeUrl)
                         .putBoolean("auto_hide_bottom_bar", autoHideBottomBar)
+                        .putBoolean("edge_gestures_enabled", edgeGesturesEnabled)
                         .putString("dark_bg_style", darkBgStyle)
                         .putInt("text_zoom_percent", textZoomPercent)
                         .putBoolean("global_block_embeds", globalBlockEmbeds)
@@ -7175,27 +7237,53 @@ public class MainActivity extends AppCompatActivity {
     // MAIN MENU / SETTINGS ORDER STORAGE
     // =========================================================================
     private void loadMenuOrder() {
-        menuTopOrder = loadOrderedIds("menu_top_order_v1", DEFAULT_MENU_TOP_ORDER);
-        menuListOrder = loadOrderedIds("menu_list_order_v1", DEFAULT_MENU_LIST_ORDER);
-    }
+        Set<String> allValid = new HashSet<>();
+        allValid.addAll(DEFAULT_MENU_TOP_ORDER);
+        allValid.addAll(DEFAULT_MENU_LIST_ORDER);
 
-    private List<String> loadOrderedIds(String prefKey, List<String> defaults) {
-        List<String> loaded = new ArrayList<>();
-        if (prefs.contains(prefKey)) {
+        List<String> topLoaded = new ArrayList<>();
+        if (prefs.contains("menu_top_order_v1")) {
             try {
-                JSONArray arr = new JSONArray(prefs.getString(prefKey, "[]"));
+                JSONArray arr = new JSONArray(prefs.getString("menu_top_order_v1", "[]"));
                 for (int i = 0; i < arr.length(); i++) {
                     String item = arr.optString(i);
-                    if (!TextUtils.isEmpty(item) && defaults.contains(item) && !loaded.contains(item)) {
-                        loaded.add(item);
+                    if (!TextUtils.isEmpty(item) && allValid.contains(item) && !topLoaded.contains(item)) {
+                        topLoaded.add(item);
+                    }
+                }
+            } catch (Exception ignored) {}
+        } else {
+            topLoaded.addAll(DEFAULT_MENU_TOP_ORDER);
+        }
+
+        List<String> listLoaded = new ArrayList<>();
+        if (prefs.contains("menu_list_order_v1")) {
+            try {
+                JSONArray arr = new JSONArray(prefs.getString("menu_list_order_v1", "[]"));
+                for (int i = 0; i < arr.length(); i++) {
+                    String item = arr.optString(i);
+                    if (!TextUtils.isEmpty(item) && allValid.contains(item)
+                            && !topLoaded.contains(item) && !listLoaded.contains(item)) {
+                        listLoaded.add(item);
                     }
                 }
             } catch (Exception ignored) {}
         }
-        for (String d : defaults) {
-            if (!loaded.contains(d)) loaded.add(d);
+
+        for (String d : DEFAULT_MENU_TOP_ORDER) {
+            if (!topLoaded.contains(d) && !listLoaded.contains(d)) {
+                if (topLoaded.size() < 25) topLoaded.add(d);
+                else listLoaded.add(d);
+            }
         }
-        return loaded;
+        for (String d : DEFAULT_MENU_LIST_ORDER) {
+            if (!topLoaded.contains(d) && !listLoaded.contains(d)) {
+                listLoaded.add(d);
+            }
+        }
+
+        menuTopOrder = topLoaded;
+        menuListOrder = listLoaded;
     }
 
     private void saveMenuOrder() {
@@ -7211,28 +7299,28 @@ public class MainActivity extends AppCompatActivity {
 
     private String menuTopIconFor(String id, boolean bookmarked) {
         switch (id) {
-            case "forward": return "→";
-            case "refresh": return "↻";
+            case "forward": return "→\uFE0E";
+            case "refresh": return "↻\uFE0E";
             case "home": return "⌂";
-            case "bookmark": return bookmarked ? "★" : "☆";
+            case "bookmark": return bookmarked ? "★\uFE0E" : "☆\uFE0E";
             case "find": return "⌕";
             case "adblock": return "⊘";
             case "translate": return "Aあ";
             case "desktop": return "▭";
-            case "history": return "↺";
+            case "history": return "↺\uFE0E";
             case "fullscreen": return "⛶";
             case "onehand": return "◱";
             case "picker": return "⌖";
             case "googlebot": return "◈";
-            case "timer": return "⏱";
-            case "ip_whois": return "🌐";
-            case "clear_urls": return "✂";
-            case "site_notes": return "📝";
-            case "consent_matic": return "🍪";
-            case "sidebery": return "🌲";
-            case "single_file": return "📄";
-            case "stylus": return "🎨";
-            default: return "•";
+            case "timer": return "◷";
+            case "ip_whois": return "⊕";
+            case "clear_urls": return "✂\uFE0E";
+            case "site_notes": return "✎";
+            case "consent_matic": return "⛨";
+            case "sidebery": return "☰";
+            case "single_file": return "▤";
+            case "stylus": return "✦";
+            default: return menuListIconFor(id);
         }
     }
 
@@ -7259,19 +7347,61 @@ public class MainActivity extends AppCompatActivity {
             case "sidebery": return "Sidebery";
             case "single_file": return "SingleFile";
             case "stylus": return "Stylus";
-            default: return id;
+            case "bookmarks": return "Bookmarks";
+            case "downloads": return "Downloads";
+            case "offline_pages": return "Offline";
+            case "passwords": return "Passwords";
+            case "reopen_tab": return "Reopen Tab";
+            case "force_dark": return "Force Dark";
+            case "auto_hide_bar": return "Auto-Hide";
+            case "edge_gestures": return "Gestures";
+            case "font_size": return "Font " + textZoomPercent + "%";
+            case "block_embeds": return "Embeds";
+            case "js_enabled": return "JavaScript";
+            case "save_offline": return "Save MHT";
+            case "reader_mode": return "Reader";
+            case "export_pdf": return "Export PDF";
+            case "blocked_elements": return "Blocked";
+            case "add_speed_dial": return "+ Dial";
+            case "site_dark": return "Site Dark";
+            case "site_adblock": return "Site Ads";
+            case "site_embeds": return "Site Embeds";
+            case "site_js": return "Site JS";
+            case "site_autotrans": return "Site Trans";
+            case "ad_filters": return "Ad Filters";
+            case "ad_whitelist": return "Whitelist";
+            case "bottom_bar_icons": return "Bar Icons";
+            case "home_page": return "Home URL";
+            case "restore_session": return "Session";
+            case "dark_ui_theme": return "Dark UI";
+            case "cookie_killer": return "Cookies";
+            case "popup_blocker": return "Pop-ups";
+            case "bg_play": return "BG Play";
+            case "ext_timer": return "Timer Ext";
+            case "ext_ip_whois": return "Geo/Whois";
+            case "ext_clear_urls": return "ClearURLs";
+            case "ext_site_notes": return "Notes Ext";
+            case "ext_consent_matic": return "Consent";
+            case "ext_sidebery": return "Sidebery";
+            case "ext_single_file": return "SingleFile";
+            case "ext_stylus": return "Stylus Ext";
+            case "backup_buttons": return "Backup";
+            case "incognito_tab": return "Incognito";
+            case "clear_cache": return "Clear Data";
+            default: return menuListLabelFor(id);
         }
     }
 
     private String menuListIconFor(String id) {
         switch (id) {
-            case "bookmarks": return "★";
+            case "bookmarks": return "★\uFE0E";
             case "downloads": return "↓";
             case "offline_pages": return "▤";
             case "passwords": return "⌘";
-            case "reopen_tab": return "↩";
+            case "reopen_tab": return "↩\uFE0E";
             case "force_dark": return "◐";
-            case "auto_hide_bar": return "↕";
+            case "auto_hide_bar": return "↕\uFE0E";
+            case "edge_gestures": return "⇄";
             case "font_size": return "Aa";
             case "block_embeds": return "⊞";
             case "js_enabled": return "JS";
@@ -7289,19 +7419,19 @@ public class MainActivity extends AppCompatActivity {
             case "ad_whitelist": return "✓";
             case "bottom_bar_icons": return "⚙\uFE0E";
             case "home_page": return "⌂";
-            case "restore_session": return "↻";
+            case "restore_session": return "↻\uFE0E";
             case "dark_ui_theme": return "☾";
             case "cookie_killer": return "⊘";
             case "popup_blocker": return "⊠";
             case "bg_play": return "▷";
-            case "ext_timer": return "⏱";
-            case "ext_ip_whois": return "🌐";
-            case "ext_clear_urls": return "✂";
-            case "ext_site_notes": return "📝";
-            case "ext_consent_matic": return "🍪";
-            case "ext_sidebery": return "🌲";
-            case "ext_single_file": return "📄";
-            case "ext_stylus": return "🎨";
+            case "ext_timer": return "◷";
+            case "ext_ip_whois": return "⊕";
+            case "ext_clear_urls": return "✂\uFE0E";
+            case "ext_site_notes": return "✎";
+            case "ext_consent_matic": return "⛨";
+            case "ext_sidebery": return "☰";
+            case "ext_single_file": return "▤";
+            case "ext_stylus": return "✦";
             case "backup_buttons": return "⇅";
             case "incognito_tab": return "◎";
             case "clear_cache": return "⌫";
@@ -7318,6 +7448,7 @@ public class MainActivity extends AppCompatActivity {
             case "reopen_tab": return "Reopen closed tab";
             case "force_dark": return "Force Dark for websites";
             case "auto_hide_bar": return "Auto-hide bottom bar";
+            case "edge_gestures": return "Edge swipe gestures (Back/Forward)";
             case "font_size": return "Font size";
             case "block_embeds": return "Block applets/embeds";
             case "js_enabled": return "JavaScript enabled";
@@ -7557,7 +7688,8 @@ public class MainActivity extends AppCompatActivity {
                                     renderMenu[0].run();
                                 }
                                 return true;
-                            });
+                            },
+                            renderMenu[0]);
                 } else {
                     if (isDefaultListOrder) {
                         if ("force_dark".equals(id)) {
@@ -7627,7 +7759,7 @@ public class MainActivity extends AppCompatActivity {
                 });
                 break;
             case "bookmark":
-                addMinimalTopToggle(parent, bookmarked ? "★" : "☆", bookmarked ? "Saved" : "Bookmark", bookmarked, v -> {
+                addMinimalTopToggle(parent, bookmarked ? "★\uFE0E" : "☆\uFE0E", bookmarked ? "Saved" : "Bookmark", bookmarked, v -> {
                     dialog.dismiss();
                     toggleBookmark(tab.title, tab.url);
                 });
@@ -7707,20 +7839,20 @@ public class MainActivity extends AppCompatActivity {
                 });
                 break;
             case "timer":
-                addMinimalTopAction(parent, "⏱", "Timer", v -> {
+                addMinimalTopAction(parent, "◷", "Timer", v -> {
                     dialog.dismiss();
                     openVoiceTimerTab();
                 });
                 break;
             case "ip_whois":
-                addMinimalTopAction(parent, "🌐", "Server IP", v -> {
+                addMinimalTopAction(parent, "⊕", "Server IP", v -> {
                     dialog.dismiss();
                     returnToMenuOnClose = true;
                     showServerIpWhoisDialog(host);
                 });
                 break;
             case "clear_urls":
-                addMinimalTopToggle(parent, "✂", "ClearURLs", extClearUrlsEnabled, v -> {
+                addMinimalTopToggle(parent, "✂\uFE0E", "ClearURLs", extClearUrlsEnabled, v -> {
                     extClearUrlsEnabled = !extClearUrlsEnabled;
                     prefs.edit().putBoolean("ext_clear_urls_enabled", extClearUrlsEnabled).apply();
                     updateBottomBarUi();
@@ -7729,37 +7861,329 @@ public class MainActivity extends AppCompatActivity {
                 });
                 break;
             case "site_notes":
-                addMinimalTopToggle(parent, "📝", "Notes", hasNoteForUrlOrHost(tab.url, host), v -> {
+                addMinimalTopToggle(parent, "✎", "Notes", hasNoteForUrlOrHost(tab.url, host), v -> {
                     dialog.dismiss();
                     returnToMenuOnClose = true;
                     showWebsiteNotesDialog(tab.url);
                 });
                 break;
             case "consent_matic":
-                addMinimalTopToggle(parent, "🍪", "Consent", extConsentMaticEnabled, v -> {
+                addMinimalTopToggle(parent, "⛨", "Consent", extConsentMaticEnabled, v -> {
                     dialog.dismiss();
                     returnToMenuOnClose = true;
                     showConsentMaticSettingsDialog();
                 });
                 break;
             case "sidebery":
-                addMinimalTopAction(parent, "🌲", "Sidebery", v -> {
+                addMinimalTopAction(parent, "☰", "Sidebery", v -> {
                     dialog.dismiss();
                     showSideberyTreeDialog();
                 });
                 break;
             case "single_file":
-                addMinimalTopAction(parent, "📄", "SingleFile", v -> {
+                addMinimalTopAction(parent, "▤", "SingleFile", v -> {
                     dialog.dismiss();
                     saveCurrentPageAsSingleFileHtml();
                 });
                 break;
             case "stylus":
-                addMinimalTopToggle(parent, "🎨", "Stylus", !TextUtils.isEmpty(getStylusCssForUrlAndHost(tab.url, host)), v -> {
+                addMinimalTopToggle(parent, "✦", "Stylus", !TextUtils.isEmpty(getStylusCssForUrlAndHost(tab.url, host)), v -> {
                     dialog.dismiss();
                     returnToMenuOnClose = true;
                     showStylusManagerDialog(host);
                 });
+                break;
+            default:
+                bindPromotedListItemInTopGrid(parent, id, tab, host, hasHost, dialog);
+                break;
+        }
+    }
+
+    private void bindPromotedListItemInTopGrid(
+            LinearLayout parent,
+            String id,
+            BrowserTab tab,
+            String host,
+            boolean hasHost,
+            AlertDialog dialog
+    ) {
+        String icon = menuTopIconFor(id, false);
+        String label = menuTopLabelFor(id, false);
+        switch (id) {
+            case "bookmarks":
+                addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); returnToMenuOnClose = true; showBookmarksDialog(); });
+                break;
+            case "downloads":
+                addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); returnToMenuOnClose = true; showDownloadsDialog(); });
+                break;
+            case "offline_pages":
+                addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); returnToMenuOnClose = true; showOfflinePagesDialog(); });
+                break;
+            case "passwords":
+                addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); returnToMenuOnClose = true; showPasswordManagerDialog(); });
+                break;
+            case "reopen_tab":
+                addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); undoCloseLastTab(); });
+                break;
+            case "force_dark":
+                addMinimalTopToggle(parent, icon, label, globalForceDark, v -> {
+                    globalForceDark = !globalForceDark;
+                    prefs.edit().putBoolean("global_force_dark", globalForceDark).apply();
+                    applyForceDarkToAllTabs();
+                    updateBottomBarUi();
+                    dialog.dismiss();
+                });
+                break;
+            case "auto_hide_bar":
+                addMinimalTopToggle(parent, icon, label, autoHideBottomBar, v -> {
+                    autoHideBottomBar = !autoHideBottomBar;
+                    prefs.edit().putBoolean("auto_hide_bottom_bar", autoHideBottomBar).apply();
+                    if (!autoHideBottomBar) setBottomBarAutoHidden(false);
+                    dialog.dismiss();
+                });
+                break;
+            case "edge_gestures":
+                addMinimalTopToggle(parent, icon, label, edgeGesturesEnabled, v -> {
+                    edgeGesturesEnabled = !edgeGesturesEnabled;
+                    prefs.edit().putBoolean("edge_gestures_enabled", edgeGesturesEnabled).apply();
+                    dialog.dismiss();
+                    Toast.makeText(this, edgeGesturesEnabled ? "Edge gestures ON" : "Edge gestures OFF", Toast.LENGTH_SHORT).show();
+                });
+                break;
+            case "font_size":
+                addMinimalTopAction(parent, icon, label, v -> {
+                    textZoomPercent = textZoomPercent >= 130 ? 100 : (textZoomPercent + 10);
+                    applyTextZoomToAllTabs();
+                    dialog.dismiss();
+                    Toast.makeText(this, "Font size: " + textZoomPercent + "%", Toast.LENGTH_SHORT).show();
+                });
+                break;
+            case "block_embeds":
+                addMinimalTopToggle(parent, icon, label, globalBlockEmbeds, v -> {
+                    toggleGlobalBlockEmbeds();
+                    dialog.dismiss();
+                });
+                break;
+            case "js_enabled":
+                addMinimalTopToggle(parent, icon, label, globalJsEnabled, v -> {
+                    toggleGlobalJsEnabled();
+                    dialog.dismiss();
+                });
+                break;
+            case "save_offline":
+                addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); saveCurrentPageOffline(); });
+                break;
+            case "reader_mode":
+                addMinimalTopAction(parent, icon, label, v -> {
+                    dialog.dismiss();
+                    tab.webView.evaluateJavascript("if(window.__hudToggleReader){window.__hudToggleReader();}", null);
+                });
+                break;
+            case "export_pdf":
+                addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); exportCurrentPageToPdf(); });
+                break;
+            case "blocked_elements":
+                addMinimalTopAction(parent, icon, label, v -> {
+                    dialog.dismiss();
+                    if (hasHost) { returnToMenuOnClose = true; showBlockedElementsDialog(tab, host); }
+                });
+                break;
+            case "add_speed_dial":
+                addMinimalTopAction(parent, icon, label, v -> {
+                    dialog.dismiss();
+                    if (hasHost) {
+                        addSpeedDialEntry(TextUtils.isEmpty(tab.title) ? host : tab.title, tab.url);
+                        Toast.makeText(this, "Added to Speed Dial", Toast.LENGTH_SHORT).show();
+                    }
+                });
+                break;
+            case "site_dark":
+                addMinimalTopToggle(parent, icon, label, hasHost && isSiteForceDark(host), v -> {
+                    dialog.dismiss();
+                    if (hasHost) {
+                        boolean next = !isSiteForceDark(host);
+                        setSiteForceDark(host, next);
+                        applyPerSiteSettingsBeforeLoad(tab, host);
+                        updateBottomBarUi();
+                        tab.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + next + ", false);}", null);
+                    }
+                });
+                break;
+            case "site_adblock":
+                addMinimalTopToggle(parent, icon, label, hasHost && isSiteAdblockEnabled(host), v -> {
+                    dialog.dismiss();
+                    if (hasHost) {
+                        setSiteAdblockEnabled(host, !isSiteAdblockEnabled(host));
+                        updateBottomBarUi();
+                        tab.webView.reload();
+                    }
+                });
+                break;
+            case "site_embeds":
+                addMinimalTopToggle(parent, icon, label, hasHost && isSiteBlockEmbeds(host), v -> {
+                    dialog.dismiss();
+                    if (hasHost) {
+                        boolean next = !isSiteBlockEmbeds(host);
+                        setSiteBlockEmbeds(host, next);
+                        updateBottomBarUi();
+                        if (next) tab.webView.evaluateJavascript("if(window.__hudSetBlockEmbeds){window.__hudSetBlockEmbeds(true);}", null);
+                        else tab.webView.reload();
+                    }
+                });
+                break;
+            case "site_js":
+                addMinimalTopToggle(parent, icon, label, hasHost && isSiteJsEnabled(host), v -> {
+                    dialog.dismiss();
+                    if (hasHost) {
+                        setSiteJsEnabled(host, !isSiteJsEnabled(host));
+                        applyPerSiteSettingsBeforeLoad(tab, host);
+                        updateBottomBarUi();
+                        tab.webView.reload();
+                    }
+                });
+                break;
+            case "site_autotrans":
+                addMinimalTopToggle(parent, icon, label, hasHost && isSiteAutoTranslate(host), v -> {
+                    dialog.dismiss();
+                    if (hasHost) {
+                        boolean next = !isSiteAutoTranslate(host);
+                        setSiteAutoTranslate(host, next);
+                        if (next && !tab.isTranslated) translateTabUrl(tab, tab.url);
+                    }
+                });
+                break;
+            case "ad_filters":
+                addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); returnToMenuOnClose = true; showAdFilterManagerDialog(); });
+                break;
+            case "ad_whitelist":
+                addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); returnToMenuOnClose = true; showAdblockWhitelistDialog(); });
+                break;
+            case "bottom_bar_icons":
+                addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); returnToMenuOnClose = true; showToolbarCustomizerDialog(); });
+                break;
+            case "home_page":
+                addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); returnToMenuOnClose = true; showEditHomeUrlDialog(); });
+                break;
+            case "restore_session":
+                addMinimalTopToggle(parent, icon, label, restoreLastSession, v -> {
+                    restoreLastSession = !restoreLastSession;
+                    prefs.edit().putBoolean("startup_restore_session", restoreLastSession).apply();
+                    dialog.dismiss();
+                });
+                break;
+            case "dark_ui_theme":
+                addMinimalTopToggle(parent, icon, label, isDarkTheme, v -> {
+                    isDarkTheme = !isDarkTheme;
+                    prefs.edit().putBoolean("ui_dark_theme", isDarkTheme).apply();
+                    applyUiTheme();
+                    dialog.dismiss();
+                    showMainMenuDialog();
+                });
+                break;
+            case "cookie_killer":
+                addMinimalTopToggle(parent, icon, label, globalCookieKiller, v -> {
+                    globalCookieKiller = !globalCookieKiller;
+                    prefs.edit().putBoolean("global_cookie_killer", globalCookieKiller).apply();
+                    dialog.dismiss();
+                });
+                break;
+            case "popup_blocker":
+                addMinimalTopToggle(parent, icon, label, globalPopupBlocker, v -> {
+                    globalPopupBlocker = !globalPopupBlocker;
+                    prefs.edit().putBoolean("global_popup_blocker", globalPopupBlocker).apply();
+                    dialog.dismiss();
+                });
+                break;
+            case "bg_play":
+                addMinimalTopToggle(parent, icon, label, globalBackgroundPlay, v -> {
+                    globalBackgroundPlay = !globalBackgroundPlay;
+                    prefs.edit().putBoolean("global_bg_play", globalBackgroundPlay).apply();
+                    for (BrowserTab t : tabs) t.webView.backgroundPlayEnabled = globalBackgroundPlay;
+                    dialog.dismiss();
+                });
+                break;
+            case "ext_timer":
+                addMinimalTopToggle(parent, icon, label, extTimerEnabled, v -> {
+                    extTimerEnabled = !extTimerEnabled;
+                    prefs.edit().putBoolean("ext_timer_enabled", extTimerEnabled).apply();
+                    updateBottomBarUi();
+                    dialog.dismiss();
+                });
+                break;
+            case "ext_ip_whois":
+                addMinimalTopToggle(parent, icon, label, extIpWhoisEnabled, v -> {
+                    extIpWhoisEnabled = !extIpWhoisEnabled;
+                    prefs.edit().putBoolean("ext_ip_whois_enabled", extIpWhoisEnabled).apply();
+                    if (extIpWhoisEnabled && hasHost) lookupServerGeoAsync(host);
+                    updateBottomBarUi();
+                    dialog.dismiss();
+                });
+                break;
+            case "ext_clear_urls":
+                addMinimalTopToggle(parent, icon, label, extClearUrlsEnabled, v -> {
+                    extClearUrlsEnabled = !extClearUrlsEnabled;
+                    prefs.edit().putBoolean("ext_clear_urls_enabled", extClearUrlsEnabled).apply();
+                    updateBottomBarUi();
+                    dialog.dismiss();
+                });
+                break;
+            case "ext_site_notes":
+                addMinimalTopToggle(parent, icon, label, extSiteNotesEnabled, v -> {
+                    extSiteNotesEnabled = !extSiteNotesEnabled;
+                    prefs.edit().putBoolean("ext_site_notes_enabled", extSiteNotesEnabled).apply();
+                    updateBottomBarUi();
+                    dialog.dismiss();
+                });
+                break;
+            case "ext_consent_matic":
+                addMinimalTopToggle(parent, icon, label, extConsentMaticEnabled, v -> {
+                    extConsentMaticEnabled = !extConsentMaticEnabled;
+                    prefs.edit().putBoolean("ext_consent_matic_enabled", extConsentMaticEnabled).apply();
+                    updateBottomBarUi();
+                    dialog.dismiss();
+                });
+                break;
+            case "ext_sidebery":
+                addMinimalTopToggle(parent, icon, label, extSideberyEnabled, v -> {
+                    extSideberyEnabled = !extSideberyEnabled;
+                    prefs.edit().putBoolean("ext_sidebery_enabled", extSideberyEnabled).apply();
+                    updateBottomBarUi();
+                    dialog.dismiss();
+                });
+                break;
+            case "ext_single_file":
+                addMinimalTopToggle(parent, icon, label, extSingleFileEnabled, v -> {
+                    extSingleFileEnabled = !extSingleFileEnabled;
+                    prefs.edit().putBoolean("ext_single_file_enabled", extSingleFileEnabled).apply();
+                    updateBottomBarUi();
+                    dialog.dismiss();
+                });
+                break;
+            case "ext_stylus":
+                addMinimalTopToggle(parent, icon, label, extStylusEnabled, v -> {
+                    extStylusEnabled = !extStylusEnabled;
+                    prefs.edit().putBoolean("ext_stylus_enabled", extStylusEnabled).apply();
+                    updateBottomBarUi();
+                    dialog.dismiss();
+                });
+                break;
+            case "backup_buttons":
+                addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); startExportBackup(); });
+                break;
+            case "incognito_tab":
+                addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); createNewTab(BUILTIN_HOME_URL, true, true); });
+                break;
+            case "clear_cache":
+                addMinimalTopAction(parent, icon, label, v -> {
+                    dialog.dismiss();
+                    CookieManager.getInstance().removeAllCookies(null);
+                    CookieManager.getInstance().flush();
+                    tab.webView.clearCache(true);
+                    Toast.makeText(this, "Cache and cookies cleared", Toast.LENGTH_SHORT).show();
+                });
+                break;
+            default:
+                addMinimalTopAction(parent, icon, label, v -> dialog.dismiss());
                 break;
         }
     }
@@ -7840,7 +8264,8 @@ public class MainActivity extends AppCompatActivity {
             View.OnClickListener onUp,
             View.OnClickListener onDown,
             View.OnLongClickListener onTop,
-            View.OnLongClickListener onBottom
+            View.OnLongClickListener onBottom,
+            Runnable onTopPromoteRefresh
     ) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -7900,7 +8325,7 @@ public class MainActivity extends AppCompatActivity {
                     menuTopOrder.add(itemId);
                 }
                 saveMenuOrder();
-                showMainMenuDialog();
+                if (onTopPromoteRefresh != null) onTopPromoteRefresh.run();
                 Toast.makeText(this, "Added to top icon zone", Toast.LENGTH_SHORT).show();
             }
         });
@@ -7964,10 +8389,16 @@ public class MainActivity extends AppCompatActivity {
                 });
                 break;
             case "auto_hide_bar":
-                addMinimalSwitchRow(list, "↕", "Auto-hide bottom bar", autoHideBottomBar, checked -> {
+                addMinimalSwitchRow(list, "↕\uFE0E", "Auto-hide bottom bar", autoHideBottomBar, checked -> {
                     autoHideBottomBar = checked;
                     prefs.edit().putBoolean("auto_hide_bottom_bar", checked).apply();
                     if (!checked) setBottomBarAutoHidden(false);
+                });
+                break;
+            case "edge_gestures":
+                addMinimalSwitchRow(list, "⇄", "Edge swipe gestures (Back/Forward)", edgeGesturesEnabled, checked -> {
+                    edgeGesturesEnabled = checked;
+                    prefs.edit().putBoolean("edge_gestures_enabled", checked).apply();
                 });
                 break;
             case "font_size":
@@ -9720,6 +10151,206 @@ public class MainActivity extends AppCompatActivity {
         String h = extractHost(t.url);
         String css = getStylusCssForUrlAndHost(t.url, h);
         t.webView.evaluateJavascript("if(window.__hudApplyStylusCss){window.__hudApplyStylusCss(" + JSONObject.quote(css) + ");}", null);
+    }
+
+
+    // =========================================================================
+    // COLOR VOICE TIMER NATIVE BRIDGE & FOREGROUND SERVICE SYNC
+    // =========================================================================
+    @Override
+    public void onServiceStateChanged(String stateJson) {
+        pushTimerStateToTabs(stateJson);
+    }
+
+    @Override
+    public void onServiceTtsState(boolean speaking) {
+        pushTimerTtsStateToTabs(speaking);
+    }
+
+    private void pushTimerStateToTabs(String stateJson) {
+        if (stateJson == null) return;
+        final String js = "if (window.onNativeTimerSync) { window.onNativeTimerSync(" + JSONObject.quote(stateJson) + "); }";
+        runOnUiThread(() -> {
+            for (BrowserTab t : tabs) {
+                if (t.webView != null && t.url != null && t.url.contains("timer.html")) {
+                    t.webView.evaluateJavascript(js, null);
+                }
+            }
+        });
+    }
+
+    private void pushTimerTtsStateToTabs(boolean speaking) {
+        final String js = "if (window.onNativeTtsState) { window.onNativeTtsState(" + speaking + "); }";
+        runOnUiThread(() -> {
+            for (BrowserTab t : tabs) {
+                if (t.webView != null && t.url != null && t.url.contains("timer.html")) {
+                    t.webView.evaluateJavascript(js, null);
+                }
+            }
+        });
+    }
+
+    private void startTimerServiceCompat(Intent intent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ContextCompat.startForegroundService(this, intent);
+        } else {
+            startService(intent);
+        }
+    }
+
+    private class TimerNativeBridge {
+        @JavascriptInterface
+        public void speak(final String text, final String langTag, final String gender, final float fallbackPitch) {
+            if (TimerForegroundService.sMuted) return;
+            runOnUiThread(() -> {
+                if (timerTts != null && timerTtsReady) {
+                    Locale locale = Locale.forLanguageTag(langTag);
+                    timerTts.setLanguage(locale);
+                    boolean exactGenderMatch = TimerForegroundService.selectVoiceForGender(timerTts, locale, gender);
+                    boolean wantMale = "male".equalsIgnoreCase(gender);
+
+                    if (wantMale) {
+                        timerTts.setPitch(exactGenderMatch ? 1.0f : fallbackPitch);
+                        timerTts.setSpeechRate(exactGenderMatch ? 1.0f : 0.95f);
+                    } else {
+                        timerTts.setPitch(exactGenderMatch ? 1.0f : fallbackPitch);
+                        timerTts.setSpeechRate(1.0f);
+                    }
+
+                    Bundle params = new Bundle();
+                    params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
+                    params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f);
+                    timerTts.speak(text, TextToSpeech.QUEUE_FLUSH, params, "vt_" + System.currentTimeMillis());
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void stopSpeech() {
+            runOnUiThread(() -> {
+                if (timerTts != null) {
+                    timerTts.stop();
+                }
+                pushTimerTtsStateToTabs(false);
+            });
+        }
+
+        @JavascriptInterface
+        public void setKeepScreenOn(final boolean keepOn) {
+            runOnUiThread(() -> {
+                if (keepOn) {
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                } else {
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void startTimerService(
+                final String mode,
+                final long totalDurationMs,
+                final long currentMs,
+                final int announceIntervalSec,
+                final String voiceLang,
+                final String voiceGender,
+                final boolean muted
+        ) {
+            startTimerService(mode, totalDurationMs, currentMs, announceIntervalSec, voiceLang, voiceGender, muted, TimerForegroundService.sBgVoiceEnabled);
+        }
+
+        @JavascriptInterface
+        public void startTimerService(
+                final String mode,
+                final long totalDurationMs,
+                final long currentMs,
+                final int announceIntervalSec,
+                final String voiceLang,
+                final String voiceGender,
+                final boolean muted,
+                final boolean bgVoiceEnabled
+        ) {
+            runOnUiThread(() -> {
+                ensureNotificationPermissionIfNeeded();
+                Intent i = new Intent(MainActivity.this, TimerForegroundService.class);
+                i.setAction(TimerForegroundService.ACTION_START);
+                i.putExtra(TimerForegroundService.EXTRA_MODE, mode);
+                i.putExtra(TimerForegroundService.EXTRA_TOTAL_MS, totalDurationMs);
+                i.putExtra(TimerForegroundService.EXTRA_CURRENT_MS, currentMs);
+                i.putExtra(TimerForegroundService.EXTRA_INTERVAL_SEC, announceIntervalSec);
+                i.putExtra(TimerForegroundService.EXTRA_LANG, voiceLang);
+                i.putExtra(TimerForegroundService.EXTRA_GENDER, voiceGender);
+                i.putExtra(TimerForegroundService.EXTRA_MUTED, muted);
+                i.putExtra(TimerForegroundService.EXTRA_BG_VOICE, bgVoiceEnabled);
+                startTimerServiceCompat(i);
+            });
+        }
+
+        @JavascriptInterface
+        public void pauseTimerService() {
+            runOnUiThread(() -> {
+                if (!TimerForegroundService.sActive) return;
+                Intent i = new Intent(MainActivity.this, TimerForegroundService.class);
+                i.setAction(TimerForegroundService.ACTION_PAUSE);
+                startService(i);
+            });
+        }
+
+        @JavascriptInterface
+        public void stopTimerService() {
+            runOnUiThread(() -> {
+                Intent i = new Intent(MainActivity.this, TimerForegroundService.class);
+                i.setAction(TimerForegroundService.ACTION_STOP);
+                startService(i);
+            });
+        }
+
+        @JavascriptInterface
+        public void updateTimerSettings(
+                final int announceIntervalSec,
+                final String voiceLang,
+                final String voiceGender,
+                final boolean muted
+        ) {
+            updateTimerSettings(announceIntervalSec, voiceLang, voiceGender, muted, TimerForegroundService.sBgVoiceEnabled);
+        }
+
+        @JavascriptInterface
+        public void updateTimerSettings(
+                final int announceIntervalSec,
+                final String voiceLang,
+                final String voiceGender,
+                final boolean muted,
+                final boolean bgVoiceEnabled
+        ) {
+            TimerForegroundService.sAnnounceIntervalSec = Math.max(5, announceIntervalSec);
+            if ("hr".equals(voiceLang) || "en".equals(voiceLang)) TimerForegroundService.sVoiceLang = voiceLang;
+            if ("male".equals(voiceGender) || "female".equals(voiceGender)) TimerForegroundService.sVoiceGender = voiceGender;
+            TimerForegroundService.sMuted = muted;
+            TimerForegroundService.sBgVoiceEnabled = bgVoiceEnabled;
+
+            runOnUiThread(() -> {
+                if (muted && timerTts != null) {
+                    timerTts.stop();
+                    pushTimerTtsStateToTabs(false);
+                }
+                if (TimerForegroundService.sActive) {
+                    Intent i = new Intent(MainActivity.this, TimerForegroundService.class);
+                    i.setAction(TimerForegroundService.ACTION_UPDATE_SETTINGS);
+                    i.putExtra(TimerForegroundService.EXTRA_INTERVAL_SEC, announceIntervalSec);
+                    i.putExtra(TimerForegroundService.EXTRA_LANG, voiceLang);
+                    i.putExtra(TimerForegroundService.EXTRA_GENDER, voiceGender);
+                    i.putExtra(TimerForegroundService.EXTRA_MUTED, muted);
+                    i.putExtra(TimerForegroundService.EXTRA_BG_VOICE, bgVoiceEnabled);
+                    startService(i);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String getTimerStateJson() {
+            return TimerForegroundService.buildStateJson(false);
+        }
     }
 
     private String fetchGoogleTranslation(String text, String targetLang) {
