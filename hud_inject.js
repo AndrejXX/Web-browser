@@ -1,3 +1,4 @@
+// Web Browser v16
 (function() {
   if (window.__hudInjected) {
     if (typeof window.__hudOnCommitVisible === 'function') {
@@ -32,7 +33,12 @@
       blockEmbeds: false,
       targetLang: 'hr',
       blockedSelectors: [],
-      adFilterCss: []
+      adFilterCss: [],
+      stylusCss: '',
+      clearUrlsEnabled: true,
+      consentMaticEnabled: true,
+      consentMaticMode: 'reject',
+      youtubeAdSkipEnabled: true
     };
   }
 
@@ -124,8 +130,25 @@
   if (!isInternal && !isSubFrame && cfg.adFilterCss && cfg.adFilterCss.length > 0) {
     applyAdFilterCss(cfg.adFilterCss);
   }
+  function applyStylusCss(cssText) {
+    let st = document.getElementById('__hud_stylus_css');
+    if (!cssText || typeof cssText !== 'string' || !cssText.trim()) {
+      if (st) st.remove();
+      return;
+    }
+    if (!st) {
+      st = document.createElement('style');
+      st.id = '__hud_stylus_css';
+      (document.head || document.documentElement).appendChild(st);
+    }
+    st.textContent = cssText;
+  }
+  if (!isInternal && !isSubFrame && cfg.stylusCss) {
+    applyStylusCss(cfg.stylusCss);
+  }
   window.__hudApplySelectors = applyBlockedSelectors;
   window.__hudApplyAdFilterCss = applyAdFilterCss;
+  window.__hudApplyStylusCss = applyStylusCss;
 
   // ---------------------------------------------------------------------------
   // 2b. EMBEDDED APPLETS / WIDGETS BLOCKER (PRESERVES VIDEO PLAYERS)
@@ -281,6 +304,103 @@
       } catch (e) {}
       if (checks >= 12) clearInterval(unlockScroll);
     }, 500);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3b. CONSENT-O-MATIC AUTO-CONSENT HANDLER
+  // ---------------------------------------------------------------------------
+  if (cfg.consentMaticEnabled && !isInternal && !isSubFrame) {
+    const wantAccept = cfg.consentMaticMode === 'accept';
+    const rejectBtnSelectors = [
+      '#onetrust-reject-all-handler', '.ot-pc-refuse-all-handler',
+      '#CybotCookiebotDialogBodyLevelButtonDecline', '#CybotCookiebotDialogBodyButtonDecline',
+      '.didomi-button-reject', '[data-testid="uc-deny-all-button"]',
+      '.fc-cta-do-not-consent', '.sp_choice_type_REJECT_ALL',
+      '#cmpwelcomebtno', '.qc-cmp2-summary-buttons button:first-child',
+      'button[aria-label*="Reject" i]', 'button[aria-label*="Decline" i]',
+      'button[aria-label*="Odbij" i]', 'button[aria-label*="Samo nuž" i]'
+    ];
+    const acceptBtnSelectors = [
+      '#onetrust-accept-btn-handler',
+      '#CybotCookiebotDialogBodyLevelButtonAccept', '#CybotCookiebotDialogBodyButtonAcceptAll',
+      '.didomi-button-accept', '[data-testid="uc-accept-all-button"]',
+      '.fc-cta-consent', '.sp_choice_type_ACCEPT_ALL',
+      '#cmpwelcomebtyes', 'button[aria-label*="Accept" i]', 'button[aria-label*="Prihvati" i]'
+    ];
+    const rejectTextRe = /^(reject all|decline all|deny all|only necessary|necessary only|odbij sve|samo nužni|samo nužni kolačići|ne prihvaćam)$/i;
+    const acceptTextRe = /^(accept all|allow all|agree|prihvati sve|dopusti sve|slažem se)$/i;
+
+    let consentRuns = 0;
+    const consentTimer = setInterval(function() {
+      consentRuns++;
+      try {
+        const sels = wantAccept ? acceptBtnSelectors : rejectBtnSelectors;
+        let clicked = false;
+        for (let i = 0; i < sels.length; i++) {
+          const el = document.querySelector(sels[i]);
+          if (el && el.offsetParent !== null) {
+            el.click();
+            clicked = true;
+            break;
+          }
+        }
+        if (!clicked) {
+          const btns = document.querySelectorAll('button, [role="button"]');
+          const re = wantAccept ? acceptTextRe : rejectTextRe;
+          for (let j = 0; j < btns.length; j++) {
+            const b = btns[j];
+            const txt = (b.innerText || b.textContent || '').trim();
+            if (txt && txt.length <= 36 && re.test(txt) && b.offsetParent !== null) {
+              b.click();
+              break;
+            }
+          }
+        }
+      } catch (e) {}
+      if (consentRuns >= 16) clearInterval(consentTimer);
+    }, 450);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3c. YOUTUBE AD-SKIPPER & STREAM PRESERVATION
+  // ---------------------------------------------------------------------------
+  if (cfg.youtubeAdSkipEnabled && !isInternal && !isSubFrame && /(^|\.)youtube\.com$/i.test(host)) {
+    const ytHideCss = document.createElement('style');
+    ytHideCss.id = '__hud_yt_ad_css';
+    ytHideCss.textContent =
+      'ytd-ad-slot-renderer, ytm-promoted-sparkles-web-renderer, ' +
+      'ytm-companion-slot, ytd-banner-promo-renderer, .ytp-ad-overlay-container, ' +
+      '.ytp-ad-module, ytm-ad-slot-renderer { display: none !important; }';
+    (document.head || document.documentElement).appendChild(ytHideCss);
+
+    setInterval(function() {
+      try {
+        const skipBtns = document.querySelectorAll(
+          '.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, button[class*="skip-button"]'
+        );
+        skipBtns.forEach(btn => {
+          if (btn && typeof btn.click === 'function') {
+            try { btn.click(); } catch (e) {}
+          }
+        });
+
+        const video = document.querySelector('video');
+        const adShowing = document.querySelector(
+          '.ad-showing, .ytp-ad-player-overlay, .ytp-ad-player-overlay-instream-info, [class*="ad-interrupting"]'
+        );
+        if (video) {
+          if (adShowing) {
+            video.muted = true;
+            if (isFinite(video.duration) && video.duration > video.currentTime + 0.5) {
+              try { video.currentTime = Math.max(video.currentTime, video.duration - 0.15); } catch (e) {}
+            }
+            try { video.playbackRate = 16.0; } catch (e) {}
+          } else if (video.playbackRate === 16.0) {
+            try { video.playbackRate = 1.0; } catch (e) {}
+          }
+        }
+      } catch (e) {}
+    }, 550);
   }
 
   // ---------------------------------------------------------------------------
@@ -1127,20 +1247,112 @@
   if (isSubFrame) return;
 
   // ---------------------------------------------------------------------------
-  // 5. BLOB & DATA URL DOWNLOAD SUPPORT
+  // 5. CHUNKED STREAMING BLOB & DATA URL DOWNLOAD SUPPORT (NO UI FREEZE / CRASH)
   // ---------------------------------------------------------------------------
+  const __hudBlobRegistry = new Map();
+  let __hudLastAnchorDownloadName = '';
+
+  try {
+    if (window.URL && typeof window.URL.createObjectURL === 'function' && !window.__hudOrigCreateObjUrl) {
+      window.__hudOrigCreateObjUrl = window.URL.createObjectURL.bind(window.URL);
+      window.URL.createObjectURL = function(obj) {
+        const u = window.__hudOrigCreateObjUrl(obj);
+        if (obj instanceof Blob && typeof u === 'string') {
+          __hudBlobRegistry.set(u, obj);
+        }
+        return u;
+      };
+    }
+    if (window.HTMLAnchorElement && typeof window.HTMLAnchorElement.prototype.click === 'function' && !window.__hudOrigAnchorClick) {
+      window.__hudOrigAnchorClick = window.HTMLAnchorElement.prototype.click;
+      window.HTMLAnchorElement.prototype.click = function() {
+        try {
+          const href = this.getAttribute('href') || this.href || '';
+          const dlAttr = this.getAttribute('download') || '';
+          if (dlAttr) __hudLastAnchorDownloadName = dlAttr;
+          if (href.startsWith('blob:') || (href.startsWith('data:') && this.hasAttribute('download'))) {
+            const finalName = dlAttr || __hudLastAnchorDownloadName || 'download.pdf';
+            window.__hudFetchBlobDownload(href, finalName);
+            return;
+          }
+        } catch (e) {}
+        return window.__hudOrigAnchorClick.apply(this, arguments);
+      };
+    }
+  } catch (e) {}
+
+  function __hudStreamBlobToNative(blob, filenameHint, mimeHint) {
+    if (!blob || !window.HudBridge || typeof window.HudBridge.beginBlobDownload !== 'function') return;
+    const dlId = 'dl_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+    const mime = mimeHint || blob.type || 'application/pdf';
+    let safeName = (filenameHint || 'download').trim();
+    if (!/\.[a-z0-9]{2,5}$/i.test(safeName) && mime.indexOf('pdf') !== -1) {
+      safeName += '.pdf';
+    }
+    try {
+      window.HudBridge.beginBlobDownload(dlId, safeName, mime);
+    } catch (e) {
+      return;
+    }
+
+    const CHUNK_BYTES = 196608; // 192 KB raw -> ~262 KB base64 per call (safe under Binder limits)
+    let offset = 0;
+
+    function nextChunk() {
+      if (offset >= blob.size) {
+        try { window.HudBridge.finishBlobDownload(dlId); } catch (e) {}
+        return;
+      }
+      const slice = blob.slice(offset, Math.min(blob.size, offset + CHUNK_BYTES));
+      const reader = new FileReader();
+      reader.onloadend = function() {
+        if (typeof reader.result === 'string') {
+          const comma = reader.result.indexOf(',');
+          const b64 = comma >= 0 ? reader.result.slice(comma + 1) : reader.result;
+          try {
+            window.HudBridge.appendBlobChunk(dlId, b64);
+          } catch (e) {
+            try { window.HudBridge.abortBlobDownload(dlId); } catch (ex) {}
+            return;
+          }
+        }
+        offset += CHUNK_BYTES;
+        setTimeout(nextChunk, 0);
+      };
+      reader.onerror = function() {
+        try { window.HudBridge.abortBlobDownload(dlId); } catch (e) {}
+      };
+      reader.readAsDataURL(slice);
+    }
+
+    nextChunk();
+  }
+
   window.__hudFetchBlobDownload = function(blobUrl, filenameHint) {
     try {
+      const hint = filenameHint || __hudLastAnchorDownloadName || 'download.pdf';
+      if (blobUrl && blobUrl.startsWith('data:')) {
+        const comma = blobUrl.indexOf(',');
+        if (comma >= 0) {
+          const meta = blobUrl.slice(5, comma);
+          const b64 = blobUrl.slice(comma + 1);
+          const mime = meta.split(';')[0] || 'application/octet-stream';
+          const binStr = atob(b64);
+          const arr = new Uint8Array(binStr.length);
+          for (let i = 0; i < binStr.length; i++) arr[i] = binStr.charCodeAt(i);
+          __hudStreamBlobToNative(new Blob([arr], { type: mime }), hint, mime);
+          return;
+        }
+      }
+      const regBlob = __hudBlobRegistry.get(blobUrl);
+      if (regBlob) {
+        __hudStreamBlobToNative(regBlob, hint, regBlob.type);
+        return;
+      }
       fetch(blobUrl)
         .then(function(resp) { return resp.blob(); })
         .then(function(blob) {
-          const reader = new FileReader();
-          reader.onloadend = function() {
-            if (typeof reader.result === 'string' && window.HudBridge && typeof window.HudBridge.saveBase64Download === 'function') {
-              window.HudBridge.saveBase64Download(reader.result, filenameHint || 'download');
-            }
-          };
-          reader.readAsDataURL(blob);
+          __hudStreamBlobToNative(blob, hint, blob.type);
         })
         .catch(function() {
           if (window.HudBridge && typeof window.HudBridge.showToast === 'function') {
@@ -1154,15 +1366,16 @@
     document.addEventListener('click', function(e) {
       const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
       if (!a) return;
-      const href = a.getAttribute('href') || '';
+      const href = a.getAttribute('href') || a.href || '';
+      const dlName = a.getAttribute('download') || __hudLastAnchorDownloadName || 'download.pdf';
       if (href.startsWith('blob:')) {
         e.preventDefault();
-        window.__hudFetchBlobDownload(href, a.getAttribute('download') || 'download');
+        e.stopPropagation();
+        window.__hudFetchBlobDownload(href, dlName);
       } else if (href.startsWith('data:') && a.hasAttribute('download')) {
         e.preventDefault();
-        if (window.HudBridge && typeof window.HudBridge.saveBase64Download === 'function') {
-          window.HudBridge.saveBase64Download(href, a.getAttribute('download') || 'download');
-        }
+        e.stopPropagation();
+        window.__hudFetchBlobDownload(href, dlName);
       }
     }, true);
   }

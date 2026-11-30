@@ -49,6 +49,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.MimeTypeMap;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
@@ -158,13 +159,16 @@ public class MainActivity extends AppCompatActivity {
     private static final List<String> ALL_TOOLBAR_IDS = Arrays.asList(
             "back", "home", "url", "embeds", "js", "bookmarks", "history", "downloads",
             "offline", "find", "translate", "adblock", "darken", "googlebot",
-            "fullscreen", "onehand", "tabs", "menu"
+            "fullscreen", "onehand", "timer", "ip_whois", "clear_urls", "site_notes",
+            "consent_matic", "sidebery", "single_file", "stylus", "tabs", "menu"
     );
 
     private static final List<String> DEFAULT_MENU_TOP_ORDER = Arrays.asList(
             "forward", "refresh", "home", "bookmark", "find",
-            "adblock", "translate", "desktop", "history",
-            "fullscreen", "onehand", "picker", "googlebot"
+            "adblock", "translate", "desktop", "history", "timer",
+            "fullscreen", "onehand", "picker", "googlebot", "ip_whois",
+            "clear_urls", "site_notes", "consent_matic", "sidebery", "single_file",
+            "stylus"
     );
 
     private static final List<String> DEFAULT_MENU_LIST_ORDER = Arrays.asList(
@@ -174,7 +178,9 @@ public class MainActivity extends AppCompatActivity {
             "site_dark", "site_adblock", "site_embeds", "site_js", "site_autotrans",
             "ad_filters", "ad_whitelist", "bottom_bar_icons", "home_page",
             "restore_session", "dark_ui_theme", "cookie_killer", "popup_blocker",
-            "bg_play", "backup_buttons", "incognito_tab", "clear_cache"
+            "bg_play", "ext_timer", "ext_ip_whois", "ext_clear_urls",
+            "ext_site_notes", "ext_consent_matic", "ext_sidebery", "ext_single_file",
+            "ext_stylus", "backup_buttons", "incognito_tab", "clear_cache"
     );
 
     private static class AdFilterDef {
@@ -340,6 +346,73 @@ public class MainActivity extends AppCompatActivity {
     private boolean urlUserTyped = false;
     private final Set<String> dismissedAutocompleteUrls = new HashSet<>();
 
+    // v16 optional bottom bar icon widgets
+    private TextView btnTimer;
+    private TextView btnIpWhois;
+    private TextView btnClearUrls;
+    private TextView btnSiteNotes;
+    private TextView btnConsentMatic;
+    private TextView btnSidebery;
+    private TextView btnSingleFile;
+    private TextView btnStylus;
+
+    // v16 extension toggles & preferences
+    private boolean extTimerEnabled = true;
+    private boolean extIpWhoisEnabled = true;
+    private boolean extClearUrlsEnabled = true;
+    private boolean extSiteNotesEnabled = true;
+    private boolean extConsentMaticEnabled = true;
+    private String consentMaticMode = "reject";
+    private boolean extSideberyEnabled = true;
+    private String activeSideberyPanel = "All";
+    private boolean extSingleFileEnabled = true;
+    private boolean extStylusEnabled = true;
+
+    // Chunked blob/data stream buffer (prevents Binder freeze/crash on large generated PDFs)
+    private static class BlobStreamSession {
+        final File tempFile;
+        final FileOutputStream fos;
+        final String fileName;
+        final String mimeType;
+        long totalBytes = 0L;
+
+        BlobStreamSession(File tempFile, FileOutputStream fos, String fileName, String mimeType) {
+            this.tempFile = tempFile;
+            this.fos = fos;
+            this.fileName = fileName;
+            this.mimeType = mimeType;
+        }
+    }
+    private final Map<String, BlobStreamSession> activeBlobStreams = new ConcurrentHashMap<>();
+
+    // Server IP / Country / Whois cache per host
+    private static class ServerGeoInfo {
+        final String host;
+        final String ip;
+        final String country;
+        final String countryCode;
+        final String flagEmoji;
+        final String city;
+        final String isp;
+        final String asn;
+        final String whoisSummary;
+
+        ServerGeoInfo(String host, String ip, String country, String countryCode, String flagEmoji,
+                      String city, String isp, String asn, String whoisSummary) {
+            this.host = host;
+            this.ip = ip;
+            this.country = country;
+            this.countryCode = countryCode;
+            this.flagEmoji = flagEmoji;
+            this.city = city;
+            this.isp = isp;
+            this.asn = asn;
+            this.whoisSummary = whoisSummary;
+        }
+    }
+    private final Map<String, ServerGeoInfo> serverGeoCache = new ConcurrentHashMap<>();
+    private final Set<String> pendingGeoLookups = Collections.newSetFromMap(new ConcurrentHashMap<>());
+
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private Runnable hideUndoRunnable;
     private Runnable hideCoverRunnable;
@@ -477,6 +550,15 @@ public class MainActivity extends AppCompatActivity {
         loadToolbarOrder();
         loadMenuOrder();
         loadDismissedAutocomplete();
+        extTimerEnabled = prefs.getBoolean("ext_timer_enabled", true);
+        extIpWhoisEnabled = prefs.getBoolean("ext_ip_whois_enabled", true);
+        extClearUrlsEnabled = prefs.getBoolean("ext_clear_urls_enabled", true);
+        extSiteNotesEnabled = prefs.getBoolean("ext_site_notes_enabled", true);
+        extConsentMaticEnabled = prefs.getBoolean("ext_consent_matic_enabled", true);
+        consentMaticMode = prefs.getString("consent_matic_mode", "reject");
+        extSideberyEnabled = prefs.getBoolean("ext_sidebery_enabled", true);
+        extSingleFileEnabled = prefs.getBoolean("ext_single_file_enabled", true);
+        extStylusEnabled = prefs.getBoolean("ext_stylus_enabled", true);
 
         registerBackupLaunchers();
         loadBuiltinAdblockList();
@@ -812,6 +894,43 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout.LayoutParams eyeLp = new LinearLayout.LayoutParams(dp(36), dp(32));
         eyeLp.setMargins(dp(4), 0, dp(2), 0);
         copiedTextRow.addView(btnCopiedEye, eyeLp);
+
+        TextView btnOverlayCopy = makeBarButton("⧉", 14.5f, cText());
+        btnOverlayCopy.setOnClickListener(v -> {
+            if (urlInput != null && urlInput.getText() != null) {
+                String curTxt = urlInput.getText().toString();
+                if (!TextUtils.isEmpty(curTxt)) {
+                    copyToClipboard("URL", curTxt);
+                    Toast.makeText(this, "URL copied", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        LinearLayout.LayoutParams ovCopyLp = new LinearLayout.LayoutParams(dp(34), dp(32));
+        ovCopyLp.setMargins(dp(2), 0, dp(2), 0);
+        copiedTextRow.addView(btnOverlayCopy, ovCopyLp);
+
+        TextView btnOverlayPaste = makeBarButton("⎀", 14.5f, cMint());
+        btnOverlayPaste.setOnClickListener(v -> {
+            String clip = readClipboardTextSafe();
+            if (!TextUtils.isEmpty(clip) && urlInput != null) {
+                int start = Math.max(0, urlInput.getSelectionStart());
+                int end = Math.max(0, urlInput.getSelectionEnd());
+                Editable ed = urlInput.getText();
+                if (ed != null) {
+                    ed.replace(Math.min(start, end), Math.max(start, end), clip);
+                } else {
+                    urlInput.setText(clip);
+                }
+                urlInput.requestFocus();
+                urlInput.setSelection(urlInput.getText().length());
+                Toast.makeText(this, "Pasted from clipboard", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show();
+            }
+        });
+        LinearLayout.LayoutParams ovPasteLp = new LinearLayout.LayoutParams(dp(34), dp(32));
+        ovPasteLp.setMargins(0, 0, dp(2), 0);
+        copiedTextRow.addView(btnOverlayPaste, ovPasteLp);
 
         TextView btnOverlayDown = makeBarButton("⌄", 19f, cText());
         btnOverlayDown.setOnClickListener(v -> dismissUrlOverlayPanel());
@@ -1199,6 +1318,49 @@ public class MainActivity extends AppCompatActivity {
         btnTabsBadge = makeBarButton("1", 12, cText());
         btnTabsBadge.setOnClickListener(v -> showTabSwitcherDialog());
 
+        btnTimer = makeBarButton("⏱", 14f, cMint());
+        btnTimer.setOnClickListener(v -> openVoiceTimerTab());
+
+        btnIpWhois = makeBarButton("🌐", 14f, cText());
+        btnIpWhois.setOnClickListener(v -> {
+            BrowserTab ct = getCurrentTab();
+            showServerIpWhoisDialog(ct != null ? extractHost(ct.url) : "");
+        });
+
+        btnClearUrls = makeBarButton("✂", 14f, cMint());
+        btnClearUrls.setOnClickListener(v -> {
+            extClearUrlsEnabled = !extClearUrlsEnabled;
+            prefs.edit().putBoolean("ext_clear_urls_enabled", extClearUrlsEnabled).apply();
+            updateBottomBarUi();
+            Toast.makeText(this, extClearUrlsEnabled ? "ClearURLs ON" : "ClearURLs OFF", Toast.LENGTH_SHORT).show();
+        });
+
+        btnSiteNotes = makeBarButton("📝", 14f, cText());
+        btnSiteNotes.setOnClickListener(v -> {
+            BrowserTab ct = getCurrentTab();
+            showWebsiteNotesDialog(ct != null ? ct.url : "");
+        });
+
+        btnConsentMatic = makeBarButton("🍪", 14f, cMint());
+        btnConsentMatic.setOnClickListener(v -> {
+            extConsentMaticEnabled = !extConsentMaticEnabled;
+            prefs.edit().putBoolean("ext_consent_matic_enabled", extConsentMaticEnabled).apply();
+            updateBottomBarUi();
+            Toast.makeText(this, extConsentMaticEnabled ? "Consent-O-Matic ON" : "Consent-O-Matic OFF", Toast.LENGTH_SHORT).show();
+        });
+
+        btnSidebery = makeBarButton("🌲", 14f, cText());
+        btnSidebery.setOnClickListener(v -> showSideberyTreeDialog());
+
+        btnSingleFile = makeBarButton("📄", 14f, cText());
+        btnSingleFile.setOnClickListener(v -> saveCurrentPageAsSingleFileHtml());
+
+        btnStylus = makeBarButton("🎨", 14f, cText());
+        btnStylus.setOnClickListener(v -> {
+            BrowserTab ct = getCurrentTab();
+            showStylusManagerDialog(ct != null ? extractHost(ct.url) : "");
+        });
+
         btnMenu = makeBarButton("⋮", 20, cText());
         btnMenu.setOnClickListener(v -> showMainMenuDialog());
     }
@@ -1272,6 +1434,38 @@ public class MainActivity extends AppCompatActivity {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
                 lp.setMargins(dp(2), 0, dp(3), 0);
                 bottomBar.addView(btnOneHand, lp);
+            } else if ("timer".equals(id)) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+                lp.setMargins(dp(2), 0, dp(2), 0);
+                bottomBar.addView(btnTimer, lp);
+            } else if ("ip_whois".equals(id)) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(34));
+                lp.setMargins(dp(2), 0, dp(2), 0);
+                bottomBar.addView(btnIpWhois, lp);
+            } else if ("clear_urls".equals(id)) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+                lp.setMargins(dp(2), 0, dp(2), 0);
+                bottomBar.addView(btnClearUrls, lp);
+            } else if ("site_notes".equals(id)) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+                lp.setMargins(dp(2), 0, dp(2), 0);
+                bottomBar.addView(btnSiteNotes, lp);
+            } else if ("consent_matic".equals(id)) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+                lp.setMargins(dp(2), 0, dp(2), 0);
+                bottomBar.addView(btnConsentMatic, lp);
+            } else if ("sidebery".equals(id)) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+                lp.setMargins(dp(2), 0, dp(2), 0);
+                bottomBar.addView(btnSidebery, lp);
+            } else if ("single_file".equals(id)) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+                lp.setMargins(dp(2), 0, dp(2), 0);
+                bottomBar.addView(btnSingleFile, lp);
+            } else if ("stylus".equals(id)) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+                lp.setMargins(dp(2), 0, dp(2), 0);
+                bottomBar.addView(btnStylus, lp);
             } else if ("tabs".equals(id)) {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(32));
                 lp.setMargins(dp(2), 0, dp(2), 0);
@@ -3043,13 +3237,14 @@ public class MainActivity extends AppCompatActivity {
                     if (reqUri != null && reqUri.getHost() != null) {
                         String reqHost = reqUri.getHost().toLowerCase(Locale.ROOT);
                         String pageHost = extractHost(tab.url);
-                        if (isSiteBlockEmbeds(pageHost) && hostSetContains(EMBED_WIDGET_HOSTS, reqHost)) {
+                        boolean isYouTubeContext = isYouTubeHost(pageHost) || isYouTubeHost(reqHost);
+                        if (!isYouTubeContext && isSiteBlockEmbeds(pageHost) && hostSetContains(EMBED_WIDGET_HOSTS, reqHost)) {
                             tab.blockedAds++;
                             return new WebResourceResponse(
                                     "text/plain", "utf-8", new ByteArrayInputStream(new byte[0])
                             );
                         }
-                        if (globalAdblockEnabled && isSiteAdblockEnabled(pageHost) && !isHostWhitelisted(pageHost) && isAdHostBlocked(reqHost, pageHost)) {
+                        if (!isYouTubeContext && globalAdblockEnabled && isSiteAdblockEnabled(pageHost) && !isHostWhitelisted(pageHost) && isAdHostBlocked(reqHost, pageHost)) {
                             tab.blockedAds++;
                             return new WebResourceResponse(
                                     "text/plain", "utf-8", new ByteArrayInputStream(new byte[0])
@@ -3071,7 +3266,23 @@ public class MainActivity extends AppCompatActivity {
                 }
                 if ("http".equals(scheme) || "https".equals(scheme) || "file".equals(scheme)) {
                     String target = uri.toString();
+                    if (extClearUrlsEnabled && ("http".equals(scheme) || "https".equals(scheme))) {
+                        String cleaned = stripTrackingParamsFromUrl(target);
+                        if (!cleaned.equals(target) && request.isForMainFrame()) {
+                            String cHost = extractHost(cleaned);
+                            if (tab == getCurrentTab() && !BUILTIN_HOME_URL.equals(cleaned)) {
+                                showPageDarkCover(cleaned);
+                            }
+                            applyPerSiteSettingsBeforeLoad(tab, cHost);
+                            view.loadUrl(cleaned);
+                            return true;
+                        }
+                        target = cleaned;
+                    }
                     String host = extractHost(target);
+                    if (extIpWhoisEnabled && !TextUtils.isEmpty(host)) {
+                        lookupServerGeoAsync(host);
+                    }
                     if (request.isForMainFrame() && tab == getCurrentTab() && !BUILTIN_HOME_URL.equals(target)) {
                         showPageDarkCover(target);
                     }
@@ -3102,6 +3313,10 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageStarted(WebView view, String loadedUrl, Bitmap favicon) {
                 tab.url = loadedUrl;
+                String sHost = extractHost(loadedUrl);
+                if (extIpWhoisEnabled && !TextUtils.isEmpty(sHost)) {
+                    lookupServerGeoAsync(sHost);
+                }
                 tab.blockedAds = 0;
                 tab.hudInjectedForLoad = false;
                 if (!loadedUrl.contains("translate.google.com/translate") && !loadedUrl.contains(".translate.goog")) {
@@ -3232,6 +3447,17 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onHideCustomView() {
                 exitVideoFullscreen();
+            }
+
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                runOnUiThread(() -> {
+                    try {
+                        if (request != null) {
+                            request.grant(request.getResources());
+                        }
+                    } catch (Exception ignored) {}
+                });
             }
 
             @Override
@@ -3467,6 +3693,41 @@ public class MainActivity extends AppCompatActivity {
         btnOneHand.setBackground(pillBg(isOneHandMode ? cPrimary() : cSurfaceAlt(), cBorder(), 1, 11));
 
         btnFullScreen.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
+
+        if (btnTimer != null) {
+            boolean isTimerTab = !TextUtils.isEmpty(tab.url) && tab.url.contains("timer.html");
+            btnTimer.setTextColor(isTimerTab ? cOnPrimary() : cMint());
+            btnTimer.setBackground(pillBg(isTimerTab ? cMint() : cSurfaceAlt(), cMint(), 1, 11));
+        }
+        if (btnIpWhois != null) {
+            ServerGeoInfo geo = !TextUtils.isEmpty(host) ? serverGeoCache.get(host) : null;
+            btnIpWhois.setText(geo != null && !TextUtils.isEmpty(geo.flagEmoji) ? geo.flagEmoji : "🌐");
+            btnIpWhois.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
+        }
+        if (btnClearUrls != null) {
+            btnClearUrls.setTextColor(extClearUrlsEnabled ? cMint() : cMuted());
+            btnClearUrls.setBackground(pillBg(cSurfaceAlt(), extClearUrlsEnabled ? cMint() : cBorder(), 1, 11));
+        }
+        if (btnSiteNotes != null) {
+            boolean hasNote = hasNoteForUrlOrHost(tab.url, host);
+            btnSiteNotes.setTextColor(hasNote ? cOnPrimary() : cText());
+            btnSiteNotes.setBackground(pillBg(hasNote ? cMint() : cSurfaceAlt(), hasNote ? cMint() : cBorder(), 1, 11));
+        }
+        if (btnConsentMatic != null) {
+            btnConsentMatic.setTextColor(extConsentMaticEnabled ? cMint() : cMuted());
+            btnConsentMatic.setBackground(pillBg(cSurfaceAlt(), extConsentMaticEnabled ? cMint() : cBorder(), 1, 11));
+        }
+        if (btnSidebery != null) {
+            btnSidebery.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
+        }
+        if (btnSingleFile != null) {
+            btnSingleFile.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
+        }
+        if (btnStylus != null) {
+            boolean hasStyle = !TextUtils.isEmpty(getStylusCssForUrlAndHost(tab.url, host));
+            btnStylus.setTextColor(hasStyle ? cMint() : cText());
+            btnStylus.setBackground(pillBg(cSurfaceAlt(), hasStyle ? cMint() : cBorder(), 1, 11));
+        }
     }
 
     private void injectHudScript(BrowserTab tab) {
@@ -5142,6 +5403,14 @@ public class MainActivity extends AppCompatActivity {
             case "googlebot": return "🤖 Googlebot (User-Agent)";
             case "fullscreen": return "⛶ Full Screen";
             case "onehand": return "◱ One Hand mode";
+            case "timer": return "⏱ Voice Timer";
+            case "ip_whois": return "🌐 Country Flag / IP Whois";
+            case "clear_urls": return "✂ ClearURLs";
+            case "site_notes": return "📝 Domain & Page Notes";
+            case "consent_matic": return "🍪 Consent-O-Matic";
+            case "sidebery": return "🌲 Sidebery Tree Tabs";
+            case "single_file": return "📄 SingleFile HTML";
+            case "stylus": return "🎨 Stylus UserCSS";
             case "tabs": return "❏ Tab count";
             case "menu": return "⋮ Menu";
             default: return id;
@@ -6394,9 +6663,117 @@ public class MainActivity extends AppCompatActivity {
 
     private void startNativeDownload(String url, String userAgent, String contentDisposition, String mimeType, String refererUrl) {
         if (TextUtils.isEmpty(url)) return;
+        if (url.startsWith("blob:")) {
+            String hint = resolveDownloadFilename(url, contentDisposition, mimeType);
+            BrowserTab t = getCurrentTab();
+            if (t != null && t.webView != null) {
+                t.webView.evaluateJavascript(
+                        "if(window.__hudFetchBlobDownload){window.__hudFetchBlobDownload(" + JSONObject.quote(url) + "," + JSONObject.quote(hint) + ");}",
+                        null
+                );
+            }
+            return;
+        }
         ensureNotificationPermissionIfNeeded();
         String suggestedName = resolveDownloadFilename(url, contentDisposition, mimeType);
         showDownloadConfirmDialog(url, userAgent, mimeType, refererUrl, suggestedName);
+    }
+
+    private void handleBeginBlobDownload(String dlId, String fileName, String mimeType) {
+        if (TextUtils.isEmpty(dlId)) return;
+        String safeName = TextUtils.isEmpty(fileName) ? ("download_" + System.currentTimeMillis() + ".pdf")
+                : fileName.replaceAll("[\\\\/:*?\"<>|]", "_");
+        if (!safeName.contains(".") && mimeType != null && mimeType.toLowerCase(Locale.ROOT).contains("pdf")) {
+            safeName += ".pdf";
+        }
+        try {
+            File dir = new File(getCacheDir(), "blob_streams");
+            if (!dir.exists()) dir.mkdirs();
+            File tmp = new File(dir, dlId + ".bin");
+            FileOutputStream fos = new FileOutputStream(tmp);
+            activeBlobStreams.put(dlId, new BlobStreamSession(tmp, fos, safeName, TextUtils.isEmpty(mimeType) ? "application/pdf" : mimeType));
+        } catch (Exception ignored) {}
+    }
+
+    private void handleAppendBlobChunk(String dlId, String base64Chunk) {
+        if (TextUtils.isEmpty(dlId) || TextUtils.isEmpty(base64Chunk)) return;
+        BlobStreamSession s = activeBlobStreams.get(dlId);
+        if (s == null) return;
+        try {
+            byte[] raw = Base64.decode(base64Chunk, Base64.DEFAULT);
+            s.fos.write(raw);
+            s.totalBytes += raw.length;
+        } catch (Exception ignored) {}
+    }
+
+    private void handleFinishBlobDownload(final String dlId) {
+        if (TextUtils.isEmpty(dlId)) return;
+        final BlobStreamSession s = activeBlobStreams.remove(dlId);
+        if (s == null) return;
+        bgExecutor.execute(() -> {
+            try {
+                try { s.fos.flush(); } catch (Exception ignored) {}
+                try { s.fos.close(); } catch (Exception ignored) {}
+                if (!s.tempFile.exists() || s.tempFile.length() == 0L) {
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "Empty PDF/blob file", Toast.LENGTH_SHORT).show());
+                    return;
+                }
+                String savedUri = "";
+                String savedPath = "";
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues cv = new ContentValues();
+                    cv.put(MediaStore.Downloads.DISPLAY_NAME, s.fileName);
+                    cv.put(MediaStore.Downloads.MIME_TYPE, s.mimeType);
+                    cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    ContentResolver cr = getContentResolver();
+                    Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                    if (uri != null) {
+                        savedUri = uri.toString();
+                        try (InputStream is = new FileInputStream(s.tempFile);
+                             OutputStream os = cr.openOutputStream(uri)) {
+                            if (os != null) {
+                                byte[] buf = new byte[16384];
+                                int n;
+                                while ((n = is.read(buf)) > 0) os.write(buf, 0, n);
+                            }
+                        }
+                    }
+                } else {
+                    File dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                    if (!dlDir.exists()) dlDir.mkdirs();
+                    File out = new File(dlDir, s.fileName);
+                    savedPath = out.getAbsolutePath();
+                    try (InputStream is = new FileInputStream(s.tempFile);
+                         FileOutputStream fos = new FileOutputStream(out)) {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+                    }
+                }
+                try { s.tempFile.delete(); } catch (Exception ignored) {}
+                final String szLabel = formatBytesReadable(s.totalBytes);
+                final String fUri = savedUri;
+                final String fPath = savedPath;
+                runOnUiThread(() -> {
+                    recordDownloadEntry(s.fileName, "", s.mimeType, -1L, fUri, fPath);
+                    Toast.makeText(MainActivity.this,
+                            "✓ Saved PDF: " + s.fileName + (TextUtils.isEmpty(szLabel) ? "" : (" (" + szLabel + ")")),
+                            Toast.LENGTH_LONG).show();
+                });
+            } catch (Exception e) {
+                try { s.tempFile.delete(); } catch (Exception ignored) {}
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Error saving generated PDF", Toast.LENGTH_LONG).show());
+            }
+        });
+    }
+
+    private void handleAbortBlobDownload(String dlId) {
+        if (TextUtils.isEmpty(dlId)) return;
+        BlobStreamSession s = activeBlobStreams.remove(dlId);
+        if (s != null) {
+            try { s.fos.close(); } catch (Exception ignored) {}
+            try { s.tempFile.delete(); } catch (Exception ignored) {}
+        }
     }
 
     private void showDownloadConfirmDialog(String url, String userAgent, String mimeType, String refererUrl, String suggestedName) {
@@ -6847,6 +7224,14 @@ public class MainActivity extends AppCompatActivity {
             case "onehand": return "◱";
             case "picker": return "⌖";
             case "googlebot": return "◈";
+            case "timer": return "⏱";
+            case "ip_whois": return "🌐";
+            case "clear_urls": return "✂";
+            case "site_notes": return "📝";
+            case "consent_matic": return "🍪";
+            case "sidebery": return "🌲";
+            case "single_file": return "📄";
+            case "stylus": return "🎨";
             default: return "•";
         }
     }
@@ -6866,6 +7251,14 @@ public class MainActivity extends AppCompatActivity {
             case "onehand": return "One Hand";
             case "picker": return "Picker";
             case "googlebot": return "Googlebot";
+            case "timer": return "Timer";
+            case "ip_whois": return "Server IP";
+            case "clear_urls": return "ClearURLs";
+            case "site_notes": return "Notes";
+            case "consent_matic": return "Consent";
+            case "sidebery": return "Sidebery";
+            case "single_file": return "SingleFile";
+            case "stylus": return "Stylus";
             default: return id;
         }
     }
@@ -6901,6 +7294,14 @@ public class MainActivity extends AppCompatActivity {
             case "cookie_killer": return "⊘";
             case "popup_blocker": return "⊠";
             case "bg_play": return "▷";
+            case "ext_timer": return "⏱";
+            case "ext_ip_whois": return "🌐";
+            case "ext_clear_urls": return "✂";
+            case "ext_site_notes": return "📝";
+            case "ext_consent_matic": return "🍪";
+            case "ext_sidebery": return "🌲";
+            case "ext_single_file": return "📄";
+            case "ext_stylus": return "🎨";
             case "backup_buttons": return "⇅";
             case "incognito_tab": return "◎";
             case "clear_cache": return "⌫";
@@ -6939,6 +7340,14 @@ public class MainActivity extends AppCompatActivity {
             case "cookie_killer": return "Cookie-Banner Killer";
             case "popup_blocker": return "Pop-up blocker";
             case "bg_play": return "Background playback";
+            case "ext_timer": return "Color Voice Timer";
+            case "ext_ip_whois": return "Country Flags & IP Whois";
+            case "ext_clear_urls": return "ClearURLs";
+            case "ext_site_notes": return "Domain & Page Notes";
+            case "ext_consent_matic": return "Consent-O-Matic";
+            case "ext_sidebery": return "Sidebery Tree Tabs & Panels";
+            case "ext_single_file": return "SingleFile HTML Saver";
+            case "ext_stylus": return "Stylus UserCSS";
             case "backup_buttons": return "Export JSON / Import File";
             case "incognito_tab": return "New Incognito tab";
             case "clear_cache": return "Clear cache & cookies";
@@ -7057,21 +7466,23 @@ public class MainActivity extends AppCompatActivity {
                 reorderHint.setVisibility(View.GONE);
             }
 
-            // 1. Render Top Quick-Action Rows (5, 4, 4)
+            // 1. Render Top Quick-Action Rows (5 rows x 5 cols = 25 slots)
             topGridHost.removeAllViews();
-            int[] rowSizes = new int[] { 5, 4, 4 };
+            int maxTopSlots = 25;
+            int topVisibleCount = Math.min(menuTopOrder.size(), maxTopSlots);
+            int[] rowSizes = new int[] { 5, 5, 5, 5, 5 };
             int cursor = 0;
-            for (int r = 0; r < rowSizes.length && cursor < menuTopOrder.size(); r++) {
+            for (int r = 0; r < rowSizes.length && cursor < topVisibleCount; r++) {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setPadding(dp(8), r == 0 ? dp(4) : dp(3), dp(8), r == rowSizes.length - 1 ? dp(8) : dp(3));
-                int count = Math.min(rowSizes[r], menuTopOrder.size() - cursor);
+                row.setPadding(dp(8), r == 0 ? dp(4) : dp(2), dp(8), r == rowSizes.length - 1 ? dp(7) : dp(2));
+                int count = Math.min(rowSizes[r], topVisibleCount - cursor);
                 for (int c = 0; c < count; c++) {
                     final int itemIdx = cursor++;
                     final String id = menuTopOrder.get(itemIdx);
                     if (isEditing) {
                         addReorderableTopTile(row, menuTopIconFor(id, bookmarked), menuTopLabelFor(id, bookmarked),
-                                itemIdx > 0, itemIdx < menuTopOrder.size() - 1,
+                                itemIdx > 0, itemIdx < topVisibleCount - 1,
                                 v -> {
                                     if (itemIdx > 0) {
                                         Collections.swap(menuTopOrder, itemIdx, itemIdx - 1);
@@ -7080,10 +7491,21 @@ public class MainActivity extends AppCompatActivity {
                                     }
                                 },
                                 v -> {
-                                    if (itemIdx < menuTopOrder.size() - 1) {
+                                    if (itemIdx < topVisibleCount - 1) {
                                         Collections.swap(menuTopOrder, itemIdx, itemIdx + 1);
                                         saveMenuOrder();
                                         renderMenu[0].run();
+                                    }
+                                },
+                                v -> {
+                                    if (itemIdx >= 0 && itemIdx < menuTopOrder.size()) {
+                                        String removed = menuTopOrder.remove(itemIdx);
+                                        if (removed != null && !menuListOrder.contains(removed)) {
+                                            menuListOrder.add(0, removed);
+                                        }
+                                        saveMenuOrder();
+                                        renderMenu[0].run();
+                                        Toast.makeText(this, "Moved down to list", Toast.LENGTH_SHORT).show();
                                     }
                                 });
                     } else {
@@ -7103,7 +7525,7 @@ public class MainActivity extends AppCompatActivity {
 
                 if (isEditing) {
                     addReorderableListRow(list, idx, menuListIconFor(id), menuListLabelFor(id),
-                            idx > 0, idx < menuListOrder.size() - 1,
+                            idx > 0, idx < menuListOrder.size() - 1, menuTopOrder.size() < 25,
                             v -> {
                                 if (idx > 0) {
                                     Collections.swap(menuListOrder, idx, idx - 1);
@@ -7284,6 +7706,61 @@ public class MainActivity extends AppCompatActivity {
                     Toast.makeText(this, !googlebotActive ? "User-Agent: Googlebot" : "User-Agent: Android Chrome", Toast.LENGTH_SHORT).show();
                 });
                 break;
+            case "timer":
+                addMinimalTopAction(parent, "⏱", "Timer", v -> {
+                    dialog.dismiss();
+                    openVoiceTimerTab();
+                });
+                break;
+            case "ip_whois":
+                addMinimalTopAction(parent, "🌐", "Server IP", v -> {
+                    dialog.dismiss();
+                    returnToMenuOnClose = true;
+                    showServerIpWhoisDialog(host);
+                });
+                break;
+            case "clear_urls":
+                addMinimalTopToggle(parent, "✂", "ClearURLs", extClearUrlsEnabled, v -> {
+                    extClearUrlsEnabled = !extClearUrlsEnabled;
+                    prefs.edit().putBoolean("ext_clear_urls_enabled", extClearUrlsEnabled).apply();
+                    updateBottomBarUi();
+                    dialog.dismiss();
+                    Toast.makeText(this, extClearUrlsEnabled ? "ClearURLs ON" : "ClearURLs OFF", Toast.LENGTH_SHORT).show();
+                });
+                break;
+            case "site_notes":
+                addMinimalTopToggle(parent, "📝", "Notes", hasNoteForUrlOrHost(tab.url, host), v -> {
+                    dialog.dismiss();
+                    returnToMenuOnClose = true;
+                    showWebsiteNotesDialog(tab.url);
+                });
+                break;
+            case "consent_matic":
+                addMinimalTopToggle(parent, "🍪", "Consent", extConsentMaticEnabled, v -> {
+                    dialog.dismiss();
+                    returnToMenuOnClose = true;
+                    showConsentMaticSettingsDialog();
+                });
+                break;
+            case "sidebery":
+                addMinimalTopAction(parent, "🌲", "Sidebery", v -> {
+                    dialog.dismiss();
+                    showSideberyTreeDialog();
+                });
+                break;
+            case "single_file":
+                addMinimalTopAction(parent, "📄", "SingleFile", v -> {
+                    dialog.dismiss();
+                    saveCurrentPageAsSingleFileHtml();
+                });
+                break;
+            case "stylus":
+                addMinimalTopToggle(parent, "🎨", "Stylus", !TextUtils.isEmpty(getStylusCssForUrlAndHost(tab.url, host)), v -> {
+                    dialog.dismiss();
+                    returnToMenuOnClose = true;
+                    showStylusManagerDialog(host);
+                });
+                break;
         }
     }
 
@@ -7294,7 +7771,8 @@ public class MainActivity extends AppCompatActivity {
             boolean canLeft,
             boolean canRight,
             View.OnClickListener onLeft,
-            View.OnClickListener onRight
+            View.OnClickListener onRight,
+            View.OnClickListener onMoveDownToList
     ) {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -7337,6 +7815,13 @@ public class MainActivity extends AppCompatActivity {
         bRight.setOnClickListener(onRight);
         arrows.addView(bRight, new LinearLayout.LayoutParams(dp(24), dp(22)));
 
+        TextView bDownList = makeBarButton("▼", 9.5f, cDanger());
+        bDownList.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 6));
+        bDownList.setOnClickListener(onMoveDownToList);
+        LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(dp(20), dp(22));
+        dlLp.setMargins(dp(2), 0, 0, 0);
+        arrows.addView(bDownList, dlLp);
+
         col.addView(arrows);
 
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -7351,6 +7836,7 @@ public class MainActivity extends AppCompatActivity {
             String label,
             boolean canUp,
             boolean canDown,
+            boolean canPromoteTop,
             View.OnClickListener onUp,
             View.OnClickListener onDown,
             View.OnLongClickListener onTop,
@@ -7400,7 +7886,25 @@ public class MainActivity extends AppCompatActivity {
         btnDown.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
         btnDown.setOnClickListener(onDown);
         btnDown.setOnLongClickListener(onBottom);
-        row.addView(btnDown, new LinearLayout.LayoutParams(dp(32), dp(30)));
+        LinearLayout.LayoutParams dnLp = new LinearLayout.LayoutParams(dp(30), dp(30));
+        dnLp.setMargins(0, 0, dp(3), 0);
+        row.addView(btnDown, dnLp);
+
+        TextView btnTopZone = makeBarButton("▲", 11f, canPromoteTop ? cMint() : cMuted());
+        btnTopZone.setAlpha(canPromoteTop ? 1.0f : 0.3f);
+        btnTopZone.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
+        btnTopZone.setOnClickListener(v -> {
+            if (menuTopOrder.size() < 25 && index >= 0 && index < menuListOrder.size()) {
+                String itemId = menuListOrder.remove(index);
+                if (!menuTopOrder.contains(itemId)) {
+                    menuTopOrder.add(itemId);
+                }
+                saveMenuOrder();
+                showMainMenuDialog();
+                Toast.makeText(this, "Added to top icon zone", Toast.LENGTH_SHORT).show();
+            }
+        });
+        row.addView(btnTopZone, new LinearLayout.LayoutParams(dp(26), dp(30)));
 
         parent.addView(row, marginBottom(dp(5)));
     }
@@ -7643,6 +8147,63 @@ public class MainActivity extends AppCompatActivity {
                     globalBackgroundPlay = checked;
                     prefs.edit().putBoolean("global_bg_play", checked).apply();
                     for (BrowserTab t : tabs) t.webView.backgroundPlayEnabled = checked;
+                });
+                break;
+            case "ext_timer":
+                addMinimalSwitchRow(list, "⏱", "Color Voice Timer", extTimerEnabled, checked -> {
+                    extTimerEnabled = checked;
+                    prefs.edit().putBoolean("ext_timer_enabled", checked).apply();
+                    updateBottomBarUi();
+                });
+                break;
+            case "ext_ip_whois":
+                addMinimalSwitchRow(list, "🌐", "Country Flags & IP Whois", extIpWhoisEnabled, checked -> {
+                    extIpWhoisEnabled = checked;
+                    prefs.edit().putBoolean("ext_ip_whois_enabled", checked).apply();
+                    if (checked && hasHost) lookupServerGeoAsync(host);
+                    updateBottomBarUi();
+                });
+                break;
+            case "ext_clear_urls":
+                addMinimalSwitchRow(list, "✂", "ClearURLs", extClearUrlsEnabled, checked -> {
+                    extClearUrlsEnabled = checked;
+                    prefs.edit().putBoolean("ext_clear_urls_enabled", checked).apply();
+                    updateBottomBarUi();
+                });
+                break;
+            case "ext_site_notes":
+                addMinimalSwitchRow(list, "📝", "Domain & Page Notes", extSiteNotesEnabled, checked -> {
+                    extSiteNotesEnabled = checked;
+                    prefs.edit().putBoolean("ext_site_notes_enabled", checked).apply();
+                    updateBottomBarUi();
+                });
+                break;
+            case "ext_consent_matic":
+                addMinimalSwitchRow(list, "🍪", "Consent-O-Matic", extConsentMaticEnabled, checked -> {
+                    extConsentMaticEnabled = checked;
+                    prefs.edit().putBoolean("ext_consent_matic_enabled", checked).apply();
+                    updateBottomBarUi();
+                });
+                break;
+            case "ext_sidebery":
+                addMinimalSwitchRow(list, "🌲", "Sidebery Tree Tabs & Panels", extSideberyEnabled, checked -> {
+                    extSideberyEnabled = checked;
+                    prefs.edit().putBoolean("ext_sidebery_enabled", checked).apply();
+                    updateBottomBarUi();
+                });
+                break;
+            case "ext_single_file":
+                addMinimalSwitchRow(list, "📄", "SingleFile HTML Saver", extSingleFileEnabled, checked -> {
+                    extSingleFileEnabled = checked;
+                    prefs.edit().putBoolean("ext_single_file_enabled", checked).apply();
+                    updateBottomBarUi();
+                });
+                break;
+            case "ext_stylus":
+                addMinimalSwitchRow(list, "🎨", "Stylus UserCSS", extStylusEnabled, checked -> {
+                    extStylusEnabled = checked;
+                    prefs.edit().putBoolean("ext_stylus_enabled", checked).apply();
+                    updateBottomBarUi();
                 });
                 break;
             case "backup_buttons":
@@ -8138,6 +8699,11 @@ public class MainActivity extends AppCompatActivity {
                 o.put("targetLang", translateTargetLang);
                 o.put("blockedSelectors", getSiteBlockedSelectors(eff));
                 o.put("adFilterCss", getCosmeticCssForHost(eff));
+                o.put("stylusCss", getStylusCssForUrlAndHost(tab.url, eff));
+                o.put("clearUrlsEnabled", extClearUrlsEnabled);
+                o.put("consentMaticEnabled", extConsentMaticEnabled);
+                o.put("consentMaticMode", consentMaticMode);
+                o.put("youtubeAdSkipEnabled", globalAdblockEnabled);
                 return o.toString();
             } catch (Exception e) {
                 return "{}";
@@ -8176,6 +8742,26 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void saveBase64Download(final String dataUrl, final String fileNameHint) {
             saveDataUrlToDownloads(dataUrl, fileNameHint);
+        }
+
+        @JavascriptInterface
+        public void beginBlobDownload(final String dlId, final String fileName, final String mimeType) {
+            handleBeginBlobDownload(dlId, fileName, mimeType);
+        }
+
+        @JavascriptInterface
+        public void appendBlobChunk(final String dlId, final String base64Chunk) {
+            handleAppendBlobChunk(dlId, base64Chunk);
+        }
+
+        @JavascriptInterface
+        public void finishBlobDownload(final String dlId) {
+            handleFinishBlobDownload(dlId);
+        }
+
+        @JavascriptInterface
+        public void abortBlobDownload(final String dlId) {
+            handleAbortBlobDownload(dlId);
         }
 
         @JavascriptInterface
@@ -8266,6 +8852,874 @@ public class MainActivity extends AppCompatActivity {
         public void showToast(final String msg) {
             runOnUiThread(() -> Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show());
         }
+    }
+
+
+    // =========================================================================
+    // v16 TOOLS: VOICE TIMER, COUNTRY FLAG/WHOIS, CLEARURLS, NOTES,
+    //            CONSENT-O-MATIC, SIDEBERY TREE TABS, SINGLEFILE HTML, STYLUS
+    // =========================================================================
+    private void openVoiceTimerTab() {
+        for (int i = 0; i < tabs.size(); i++) {
+            BrowserTab t = tabs.get(i);
+            if (t.url != null && t.url.contains("timer.html")) {
+                selectTab(i);
+                return;
+            }
+        }
+        createNewTab("file:///android_asset/timer.html", false, true);
+    }
+
+    private boolean isYouTubeHost(String h) {
+        if (TextUtils.isEmpty(h)) return false;
+        String low = h.toLowerCase(Locale.ROOT);
+        return low.equals("youtube.com") || low.endsWith(".youtube.com")
+                || low.equals("youtu.be") || low.endsWith(".youtu.be")
+                || low.equals("googlevideo.com") || low.endsWith(".googlevideo.com")
+                || low.equals("ytimg.com") || low.endsWith(".ytimg.com");
+    }
+
+    private String countryCodeToFlagEmoji(String code) {
+        if (TextUtils.isEmpty(code) || code.length() != 2) return "🌐";
+        String up = code.toUpperCase(Locale.ROOT);
+        char c1 = up.charAt(0);
+        char c2 = up.charAt(1);
+        if (c1 < 'A' || c1 > 'Z' || c2 < 'A' || c2 > 'Z') return "🌐";
+        int first = 0x1F1E6 + (c1 - 'A');
+        int second = 0x1F1E6 + (c2 - 'A');
+        return new String(Character.toChars(first)) + new String(Character.toChars(second));
+    }
+
+    private void lookupServerGeoAsync(final String host) {
+        if (TextUtils.isEmpty(host) || !extIpWhoisEnabled) return;
+        if (serverGeoCache.containsKey(host) || !pendingGeoLookups.add(host)) return;
+        bgExecutor.execute(() -> {
+            String ipStr = "";
+            String country = "Unknown";
+            String countryCode = "";
+            String flag = "🌐";
+            String city = "";
+            String isp = "";
+            String asn = "";
+            String whoisInfo = "";
+            try {
+                java.net.InetAddress addr = java.net.InetAddress.getByName(host);
+                ipStr = addr.getHostAddress() != null ? addr.getHostAddress() : "";
+            } catch (Exception ignored) {}
+
+            if (!TextUtils.isEmpty(ipStr)) {
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL("https://ipwho.is/" + URLEncoder.encode(ipStr, "UTF-8")).openConnection();
+                    conn.setConnectTimeout(4500);
+                    conn.setReadTimeout(4500);
+                    conn.setRequestProperty("User-Agent", UA_ANDROID_CHROME);
+                    if (conn.getResponseCode() == 200) {
+                        StringBuilder sb = new StringBuilder();
+                        try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                            String ln;
+                            while ((ln = br.readLine()) != null) sb.append(ln);
+                        }
+                        JSONObject j = new JSONObject(sb.toString());
+                        country = j.optString("country", "Unknown");
+                        countryCode = j.optString("country_code", "");
+                        flag = countryCodeToFlagEmoji(countryCode);
+                        city = j.optString("city", "");
+                        JSONObject cn = j.optJSONObject("connection");
+                        if (cn != null) {
+                            isp = cn.optString("isp", cn.optString("org", ""));
+                            asn = cn.optString("asn", "");
+                        }
+                        JSONObject tz = j.optJSONObject("timezone");
+                        whoisInfo = "RDAP / Geo: " + country + (!TextUtils.isEmpty(city) ? (", " + city) : "")
+                                + (!TextUtils.isEmpty(asn) ? ("\nASN: AS" + asn) : "")
+                                + (!TextUtils.isEmpty(isp) ? ("\nOrg/ISP: " + isp) : "")
+                                + (tz != null ? ("\nTZ: " + tz.optString("id", "")) : "");
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+            if (TextUtils.isEmpty(whoisInfo)) {
+                whoisInfo = "Host: " + host + "\nIP: " + (TextUtils.isEmpty(ipStr) ? "N/A" : ipStr);
+            }
+            ServerGeoInfo info = new ServerGeoInfo(host, ipStr, country, countryCode, flag, city, isp, asn, whoisInfo);
+            serverGeoCache.put(host, info);
+            pendingGeoLookups.remove(host);
+            runOnUiThread(() -> {
+                BrowserTab cur = getCurrentTab();
+                if (cur != null && host.equals(extractHost(cur.url))) {
+                    updateBottomBarUi();
+                }
+            });
+        });
+    }
+
+    private void showServerIpWhoisDialog(String host) {
+        if (TextUtils.isEmpty(host)) {
+            Toast.makeText(this, "No remote server on current page", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        lookupServerGeoAsync(host);
+        ServerGeoInfo info = serverGeoCache.get(host);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        String flagStr = info != null ? info.flagEmoji : "🌐";
+        TextView title = new TextView(this);
+        title.setText(flagStr + "  " + host);
+        title.setTextColor(cPrimary());
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        title.setPadding(0, 0, 0, dp(8));
+        box.addView(title);
+
+        String details = info != null
+                ? ("IP Address: " + info.ip + "\nCountry: " + info.country + " (" + info.countryCode + ")\n" + info.whoisSummary)
+                : ("Resolving IP & Whois for " + host + "...");
+
+        TextView tvBody = new TextView(this);
+        tvBody.setText(details);
+        tvBody.setTextColor(cText());
+        tvBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tvBody.setPadding(dp(10), dp(10), dp(10), dp(10));
+        tvBody.setBackground(pillBg(cBg(), cBorder(), 1, 12));
+        box.addView(tvBody, marginBottom(dp(12)));
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        Button btnCopyIp = makePillActionButton("Copy IP", cPrimary(), cOnPrimary());
+        btnCopyIp.setOnClickListener(v -> {
+            if (info != null && !TextUtils.isEmpty(info.ip)) {
+                copyToClipboard("IP", info.ip);
+                Toast.makeText(this, "Copied IP: " + info.ip, Toast.LENGTH_SHORT).show();
+            }
+        });
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        bLp.setMargins(0, 0, dp(6), 0);
+        row.addView(btnCopyIp, bLp);
+
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
+        row.addView(btnClose, new LinearLayout.LayoutParams(0, dp(38), 1f));
+        box.addView(row);
+
+        attachReturnToMenuOnCancel(dialog);
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
+    private String stripTrackingParamsFromUrl(String rawUrl) {
+        if (TextUtils.isEmpty(rawUrl) || (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://"))) {
+            return rawUrl;
+        }
+        try {
+            Uri u = Uri.parse(rawUrl);
+            Set<String> names = u.getQueryParameterNames();
+            if (names == null || names.isEmpty()) return rawUrl;
+
+            Set<String> stripExact = new HashSet<>(Arrays.asList(
+                    "fbclid", "gclid", "gclsrc", "dclid", "wbraid", "gbraid",
+                    "msclkid", "yclid", "mc_cid", "mc_eid", "_hsenc", "_hsmi",
+                    "igshid", "si", "ref", "ref_", "tag", "linkcode", "linkid",
+                    "camp", "creative", "creativeasin", "ascsubtag", "th", "psc"
+            ));
+
+            Uri.Builder b = u.buildUpon().clearQuery();
+            boolean modified = false;
+            for (String key : names) {
+                if (key == null) continue;
+                String low = key.toLowerCase(Locale.ROOT);
+                boolean isTracking = low.startsWith("utm_")
+                        || low.startsWith("pd_rd_")
+                        || low.startsWith("pf_rd_")
+                        || stripExact.contains(low);
+                if (isTracking) {
+                    modified = true;
+                    continue;
+                }
+                List<String> vals = u.getQueryParameters(key);
+                for (String val : vals) {
+                    b.appendQueryParameter(key, val);
+                }
+            }
+            return modified ? b.build().toString() : rawUrl;
+        } catch (Exception e) {
+            return rawUrl;
+        }
+    }
+
+    private JSONArray getNotesArray() {
+        try {
+            return new JSONArray(prefs.getString("website_notes_v1", "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private void saveNotesArray(JSONArray arr) {
+        prefs.edit().putString("website_notes_v1", arr.toString()).apply();
+    }
+
+    private boolean hasNoteForUrlOrHost(String pageUrl, String host) {
+        if (!extSiteNotesEnabled) return false;
+        JSONArray arr = getNotesArray();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String scope = o.optString("scope", "domain");
+            String target = o.optString("target", "");
+            if ("page".equals(scope) && !TextUtils.isEmpty(pageUrl) && pageUrl.equals(target)) return true;
+            if ("domain".equals(scope) && !TextUtils.isEmpty(host) && host.equalsIgnoreCase(target)) return true;
+        }
+        return false;
+    }
+
+    private void showWebsiteNotesDialog(final String pageUrl) {
+        final String host = extractHost(pageUrl);
+        final boolean[] isPageScope = { false };
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        TextView title = new TextView(this);
+        title.setText("📝 Website Notes (Domain / Page)");
+        title.setTextColor(cPrimary());
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        title.setPadding(0, 0, 0, dp(8));
+        box.addView(title);
+
+        LinearLayout scopeRow = new LinearLayout(this);
+        scopeRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView bDom = makeBarButton("Domain (" + (TextUtils.isEmpty(host) ? "site" : host) + ")", 11f, cOnPrimary());
+        TextView bPg = makeBarButton("Exact Page", 11f, cText());
+        bDom.setBackground(pillBg(cPrimary(), cPrimary(), 0, 10));
+        bPg.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+
+        EditText etTag = styledDialogInput("Tag (e.g. work, shop, idea)", "", false);
+        EditText etNote = new EditText(this);
+        etNote.setHint("Write note...");
+        etNote.setTextColor(cText());
+        etNote.setHintTextColor(cMuted());
+        etNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        etNote.setMinLines(3);
+        etNote.setGravity(Gravity.TOP | Gravity.START);
+        etNote.setPadding(dp(10), dp(8), dp(10), dp(8));
+        etNote.setBackground(pillBg(cBg(), cBorder(), 1, 10));
+
+        Runnable loadNoteForScope = () -> {
+            String targetVal = isPageScope[0] ? pageUrl : host;
+            String scopeStr = isPageScope[0] ? "page" : "domain";
+            etNote.setText("");
+            etTag.setText("");
+            if (TextUtils.isEmpty(targetVal)) return;
+            JSONArray arr = getNotesArray();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o != null && scopeStr.equals(o.optString("scope")) && targetVal.equals(o.optString("target"))) {
+                    etNote.setText(o.optString("note", ""));
+                    etTag.setText(o.optString("tag", ""));
+                    break;
+                }
+            }
+        };
+
+        bDom.setOnClickListener(v -> {
+            isPageScope[0] = false;
+            bDom.setTextColor(cOnPrimary());
+            bDom.setBackground(pillBg(cPrimary(), cPrimary(), 0, 10));
+            bPg.setTextColor(cText());
+            bPg.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+            loadNoteForScope.run();
+        });
+        bPg.setOnClickListener(v -> {
+            isPageScope[0] = true;
+            bPg.setTextColor(cOnPrimary());
+            bPg.setBackground(pillBg(cPrimary(), cPrimary(), 0, 10));
+            bDom.setTextColor(cText());
+            bDom.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+            loadNoteForScope.run();
+        });
+
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        dLp.setMargins(0, 0, dp(6), 0);
+        scopeRow.addView(bDom, dLp);
+        scopeRow.addView(bPg, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        box.addView(scopeRow, marginBottom(dp(8)));
+        box.addView(etTag, marginBottom(dp(6)));
+        box.addView(etNote, marginBottom(dp(10)));
+
+        loadNoteForScope.run();
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        LinearLayout actRow = new LinearLayout(this);
+        actRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button btnSave = makePillActionButton("Save Note", cPrimary(), cOnPrimary());
+        btnSave.setOnClickListener(v -> {
+            String scopeStr = isPageScope[0] ? "page" : "domain";
+            String targetVal = isPageScope[0] ? pageUrl : host;
+            if (TextUtils.isEmpty(targetVal)) {
+                Toast.makeText(this, "Open a website first", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String txt = etNote.getText().toString().trim();
+            String tg = etTag.getText().toString().trim();
+            JSONArray arr = getNotesArray();
+            JSONArray next = new JSONArray();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o != null && scopeStr.equals(o.optString("scope")) && targetVal.equals(o.optString("target"))) {
+                    continue;
+                }
+                if (o != null) next.put(o);
+            }
+            if (!TextUtils.isEmpty(txt)) {
+                try {
+                    JSONObject nw = new JSONObject();
+                    nw.put("scope", scopeStr);
+                    nw.put("target", targetVal);
+                    nw.put("tag", tg);
+                    nw.put("note", txt);
+                    nw.put("updatedAt", System.currentTimeMillis());
+                    next.put(nw);
+                } catch (Exception ignored) {}
+            }
+            saveNotesArray(next);
+            updateBottomBarUi();
+            dialog.dismiss();
+            Toast.makeText(this, TextUtils.isEmpty(txt) ? "Note removed" : "✓ Note saved", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+        svLp.setMargins(0, 0, dp(6), 0);
+        actRow.addView(btnSave, svLp);
+
+        Button btnAll = makePillActionButton("All Notes (" + getNotesArray().length() + ")", cSurfaceAlt(), cText());
+        btnAll.setOnClickListener(v -> {
+            dialog.dismiss();
+            showAllNotesManagerDialog(pageUrl);
+        });
+        actRow.addView(btnAll, new LinearLayout.LayoutParams(0, dp(36), 1f));
+        box.addView(actRow, marginBottom(dp(6)));
+
+        Button btnClose = makePillActionButton("Close", cBg(), cMuted());
+        btnClose.setBackground(pillBg(cBg(), cBorder(), 1, 20));
+        btnClose.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
+        box.addView(btnClose);
+
+        attachReturnToMenuOnCancel(dialog);
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
+    private void showAllNotesManagerDialog(final String fallbackUrl) {
+        JSONArray arr = getNotesArray();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        TextView hdr = new TextView(this);
+        hdr.setText("ALL WEBSITE NOTES (" + arr.length() + ")");
+        hdr.setTextColor(cPrimary());
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        hdr.setPadding(0, 0, 0, dp(8));
+        box.addView(hdr);
+
+        EditText etSearch = styledDialogInput("Search notes or tags...", "", false);
+        box.addView(etSearch, marginBottom(dp(8)));
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        Runnable renderNotesList = () -> {
+            list.removeAllViews();
+            String q = etSearch.getText().toString().trim().toLowerCase(Locale.ROOT);
+            JSONArray curArr = getNotesArray();
+            for (int i = curArr.length() - 1; i >= 0; i--) {
+                final int idx = i;
+                JSONObject o = curArr.optJSONObject(i);
+                if (o == null) continue;
+                String sc = o.optString("scope", "domain");
+                String tgt = o.optString("target", "");
+                String tg = o.optString("tag", "");
+                String nt = o.optString("note", "");
+                String blob = (sc + " " + tgt + " " + tg + " " + nt).toLowerCase(Locale.ROOT);
+                if (!q.isEmpty() && !blob.contains(q)) continue;
+
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setPadding(dp(10), dp(8), dp(10), dp(8));
+                card.setBackground(pillBg(cBg(), cBorder(), 1, 10));
+
+                TextView tvH = new TextView(this);
+                tvH.setText("[" + sc.toUpperCase(Locale.ROOT) + "] " + tgt + (TextUtils.isEmpty(tg) ? "" : ("  #" + tg)));
+                tvH.setTextColor(cMint());
+                tvH.setTypeface(Typeface.DEFAULT_BOLD);
+                tvH.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                card.addView(tvH);
+
+                TextView tvN = new TextView(this);
+                tvN.setText(nt);
+                tvN.setTextColor(cText());
+                tvN.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                tvN.setPadding(0, dp(3), 0, dp(6));
+                card.addView(tvN);
+
+                LinearLayout bRow = new LinearLayout(this);
+                bRow.setOrientation(LinearLayout.HORIZONTAL);
+                addQuickBtn(bRow, "Open", v -> {
+                    dialog.dismiss();
+                    String dest = "page".equals(sc) ? tgt : ("https://" + tgt);
+                    navigateCurrentTab(dest);
+                });
+                addQuickBtn(bRow, "Delete", v -> {
+                    JSONArray nxt = new JSONArray();
+                    for (int k = 0; k < curArr.length(); k++) {
+                        if (k != idx) nxt.put(curArr.opt(k));
+                    }
+                    saveNotesArray(nxt);
+                    updateBottomBarUi();
+                    dialog.dismiss();
+                    showAllNotesManagerDialog(fallbackUrl);
+                });
+                card.addView(bRow);
+                list.addView(card, marginBottom(dp(6)));
+            }
+        };
+
+        etSearch.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { renderNotesList.run(); }
+        });
+
+        renderNotesList.run();
+        scroll.addView(list);
+        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(260)));
+
+        LinearLayout foot = new LinearLayout(this);
+        foot.setOrientation(LinearLayout.HORIZONTAL);
+        foot.setPadding(0, dp(8), 0, 0);
+
+        Button btnClearAll = makePillActionButton("Clear All", cDanger(), Color.WHITE);
+        btnClearAll.setOnClickListener(v -> {
+            saveNotesArray(new JSONArray());
+            updateBottomBarUi();
+            dialog.dismiss();
+            showAllNotesManagerDialog(fallbackUrl);
+        });
+        LinearLayout.LayoutParams caLp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+        caLp.setMargins(0, 0, dp(6), 0);
+        foot.addView(btnClearAll, caLp);
+
+        Button btnBack = makePillActionButton("Back", cSurfaceAlt(), cText());
+        btnBack.setOnClickListener(v -> {
+            dialog.dismiss();
+            showWebsiteNotesDialog(fallbackUrl);
+        });
+        foot.addView(btnBack, new LinearLayout.LayoutParams(0, dp(36), 1f));
+        box.addView(foot);
+
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
+    private void showConsentMaticSettingsDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        TextView title = new TextView(this);
+        title.setText("🍪 Consent-O-Matic");
+        title.setTextColor(cPrimary());
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        title.setPadding(0, 0, 0, dp(8));
+        box.addView(title);
+
+        addSwitchRow(box, "Enable Consent-O-Matic", extConsentMaticEnabled, checked -> {
+            extConsentMaticEnabled = checked;
+            prefs.edit().putBoolean("ext_consent_matic_enabled", checked).apply();
+            updateBottomBarUi();
+        });
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        addMenuActionRow(box, ("reject".equals(consentMaticMode) ? "✓ " : "") + "Mode: Reject all / Necessary only", cMint(), v -> {
+            consentMaticMode = "reject";
+            prefs.edit().putString("consent_matic_mode", "reject").apply();
+            Toast.makeText(this, "Consent-O-Matic set to Reject / Necessary only", Toast.LENGTH_SHORT).show();
+            dialog.dismiss();
+            showConsentMaticSettingsDialog();
+        });
+
+        addMenuActionRow(box, ("accept".equals(consentMaticMode) ? "✓ " : "") + "Mode: Accept all", cSecondary(), v -> {
+            consentMaticMode = "accept";
+            prefs.edit().putString("consent_matic_mode", "accept").apply();
+            Toast.makeText(this, "Consent-O-Matic set to Accept all", Toast.LENGTH_SHORT).show();
+            dialog.dismiss();
+            showConsentMaticSettingsDialog();
+        });
+
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
+        box.addView(btnClose);
+
+        attachReturnToMenuOnCancel(dialog);
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
+    private String classifySideberyPanel(BrowserTab t) {
+        if (t == null) return "General";
+        if (t.incognito) return "Incognito";
+        String u = (t.url == null ? "" : t.url).toLowerCase(Locale.ROOT);
+        if (u.contains("timer.html")) return "Timer";
+        if (u.contains("github.com") || u.contains("docs") || u.contains("mail")) return "Work";
+        if (u.contains("amazon.") || u.contains("njuskalo") || u.contains("ebay")) return "Shop";
+        return "General";
+    }
+
+    private void showSideberyTreeDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        TextView hdr = new TextView(this);
+        hdr.setText("🌲 SIDEBERY TREE TABS (" + tabs.size() + ")");
+        hdr.setTextColor(cMint());
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        hdr.setPadding(0, 0, 0, dp(8));
+        box.addView(hdr);
+
+        String[] panels = new String[] { "All", "General", "Work", "Shop", "Timer", "Incognito" };
+        LinearLayout panelBar = new LinearLayout(this);
+        panelBar.setOrientation(LinearLayout.HORIZONTAL);
+        for (final String pName : panels) {
+            boolean sel = pName.equals(activeSideberyPanel);
+            TextView pb = makeBarButton(pName, 10f, sel ? cOnPrimary() : cText());
+            pb.setBackground(pillBg(sel ? cMint() : cSurfaceAlt(), sel ? cMint() : cBorder(), 1, 9));
+            pb.setOnClickListener(v -> {
+                activeSideberyPanel = pName;
+                showSideberyTreeDialog();
+            });
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, dp(28), 1f);
+            pLp.setMargins(dp(1), 0, dp(1), 0);
+            panelBar.addView(pb, pLp);
+        }
+        box.addView(panelBar, marginBottom(dp(8)));
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        for (int i = 0; i < tabs.size(); i++) {
+            final int idx = i;
+            BrowserTab t = tabs.get(i);
+            String pOfTab = classifySideberyPanel(t);
+            if (!"All".equals(activeSideberyPanel) && !activeSideberyPanel.equals(pOfTab)) continue;
+
+            boolean isChild = (i > 0 && !BUILTIN_HOME_URL.equals(t.url));
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(isChild ? 20 : 10), dp(8), dp(8), dp(8));
+            row.setBackground(pillBg(i == currentTabIndex ? cSurfaceAlt() : cBg(), cBorder(), 1, 10));
+
+            TextView tv = new TextView(this);
+            String prefix = isChild ? "└─ " : "● ";
+            String lbl = prefix + (TextUtils.isEmpty(t.title) ? extractHost(t.url) : t.title) + "  [" + pOfTab + "]";
+            tv.setText(lbl);
+            tv.setTextColor(i == currentTabIndex ? cMint() : cText());
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            tv.setSingleLine(true);
+            tv.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView closeB = makeBarButton("×", 16, cDanger());
+            closeB.setOnClickListener(v -> {
+                dialog.dismiss();
+                closeTab(idx);
+            });
+            row.addView(closeB, new LinearLayout.LayoutParams(dp(28), dp(28)));
+
+            row.setOnClickListener(v -> {
+                dialog.dismiss();
+                selectTab(idx);
+            });
+            list.addView(row, marginBottom(dp(5)));
+        }
+
+        scroll.addView(list);
+        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(250)));
+
+        Button btnNew = makePillActionButton("+ New Tab in " + ("All".equals(activeSideberyPanel) ? "General" : activeSideberyPanel), cPrimary(), cOnPrimary());
+        btnNew.setOnClickListener(v -> {
+            dialog.dismiss();
+            createNewTab("Timer".equals(activeSideberyPanel) ? "file:///android_asset/timer.html" : getEffectiveHomeUrl(),
+                    "Incognito".equals(activeSideberyPanel), true);
+        });
+        box.addView(btnNew, marginBottom(dp(6)));
+
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> dialog.dismiss());
+        box.addView(btnClose);
+
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
+    private void saveCurrentPageAsSingleFileHtml() {
+        BrowserTab tab = getCurrentTab();
+        if (tab == null || tab.webView == null || TextUtils.isEmpty(tab.url) || tab.url.startsWith("file://")) {
+            Toast.makeText(this, "Open a web page to save as SingleFile HTML", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, "Exporting SingleFile HTML...", Toast.LENGTH_SHORT).show();
+        final String host = extractHost(tab.url);
+        final String baseName = (TextUtils.isEmpty(host) ? "page" : host).replaceAll("[^a-zA-Z0-9._-]", "_") + "_singlefile.html";
+
+        tab.webView.evaluateJavascript(
+                "(function(){try{return '<!DOCTYPE html>\\n' + document.documentElement.outerHTML;}catch(e){return '';}})()",
+                val -> {
+                    if (val == null || "null".equals(val) || val.length() < 20) {
+                        Toast.makeText(this, "Cannot serialize page HTML", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    try {
+                        String htmlStr = new JSONArray("[" + val + "]").getString(0);
+                        String dataUrl = "data:text/html;charset=utf-8," + URLEncoder.encode(htmlStr, "UTF-8").replace("+", "%20");
+                        saveDataUrlToDownloads(dataUrl, baseName);
+                    } catch (Exception e) {
+                        Toast.makeText(this, "SingleFile export failed", Toast.LENGTH_SHORT).show();
+                    }
+                }
+        );
+    }
+
+    private JSONArray getStylusStylesArray() {
+        try {
+            return new JSONArray(prefs.getString("stylus_styles_v1", "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private void saveStylusStylesArray(JSONArray arr) {
+        prefs.edit().putString("stylus_styles_v1", arr.toString()).apply();
+    }
+
+    private String getStylusCssForUrlAndHost(String url, String host) {
+        if (!extStylusEnabled) return "";
+        JSONArray arr = getStylusStylesArray();
+        StringBuilder sb = new StringBuilder();
+        String hLow = host == null ? "" : host.toLowerCase(Locale.ROOT);
+        String uLow = url == null ? "" : url.toLowerCase(Locale.ROOT);
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null || !o.optBoolean("enabled", true)) continue;
+            String dom = o.optString("domain", "").trim().toLowerCase(Locale.ROOT);
+            String css = o.optString("css", "");
+            if (TextUtils.isEmpty(css)) continue;
+            if (TextUtils.isEmpty(dom) || "*".equals(dom)
+                    || (!TextUtils.isEmpty(hLow) && (hLow.equals(dom) || hLow.endsWith("." + dom)))
+                    || (!TextUtils.isEmpty(uLow) && uLow.contains(dom))) {
+                sb.append(css).append("\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    private void showStylusManagerDialog(final String currentHost) {
+        JSONArray arr = getStylusStylesArray();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        TextView hdr = new TextView(this);
+        hdr.setText("🎨 STYLUS USERCSS (" + arr.length() + ")");
+        hdr.setTextColor(cPrimary());
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        hdr.setPadding(0, 0, 0, dp(8));
+        box.addView(hdr);
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        for (int i = 0; i < arr.length(); i++) {
+            final int idx = i;
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String stName = o.optString("name", "Style #" + (i + 1));
+            String stDom = o.optString("domain", "*");
+            boolean stEn = o.optBoolean("enabled", true);
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(10), dp(8), dp(6), dp(8));
+            row.setBackground(pillBg(cBg(), cBorder(), 1, 10));
+
+            TextView tv = new TextView(this);
+            tv.setText(stName + " (" + stDom + ")");
+            tv.setTextColor(cText());
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            Switch sw = new Switch(this);
+            styleGreenSwitch(sw);
+            sw.setChecked(stEn);
+            sw.setOnCheckedChangeListener((b, ch) -> {
+                try { o.put("enabled", ch); } catch (Exception ignored) {}
+                saveStylusStylesArray(arr);
+                applyStylusToCurrentTab();
+                updateBottomBarUi();
+            });
+            row.addView(sw);
+
+            TextView del = makeBarButton("×", 17, cDanger());
+            del.setOnClickListener(v -> {
+                JSONArray nxt = new JSONArray();
+                for (int k = 0; k < arr.length(); k++) {
+                    if (k != idx) nxt.put(arr.opt(k));
+                }
+                saveStylusStylesArray(nxt);
+                applyStylusToCurrentTab();
+                updateBottomBarUi();
+                dialog.dismiss();
+                showStylusManagerDialog(currentHost);
+            });
+            row.addView(del, new LinearLayout.LayoutParams(dp(30), dp(30)));
+            list.addView(row, marginBottom(dp(5)));
+        }
+
+        scroll.addView(list);
+        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
+
+        Button btnNewStyle = makePillActionButton("+ New UserCSS Style", cPrimary(), cOnPrimary());
+        btnNewStyle.setOnClickListener(v -> {
+            dialog.dismiss();
+            showEditStylusStyleDialog(currentHost);
+        });
+        box.addView(btnNewStyle, marginBottom(dp(6)));
+
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
+        box.addView(btnClose);
+
+        attachReturnToMenuOnCancel(dialog);
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
+    private void showEditStylusStyleDialog(final String defaultDomain) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        TextView title = new TextView(this);
+        title.setText("New Stylus UserCSS");
+        title.setTextColor(cPrimary());
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        title.setPadding(0, 0, 0, dp(8));
+        box.addView(title);
+
+        EditText etName = styledDialogInput("Style name", "", false);
+        EditText etDom = styledDialogInput("Domain or * for all", TextUtils.isEmpty(defaultDomain) ? "*" : defaultDomain, false);
+        EditText etCss = new EditText(this);
+        etCss.setHint("body { font-size: 16px !important; }");
+        etCss.setTextColor(cText());
+        etCss.setHintTextColor(cMuted());
+        etCss.setTypeface(Typeface.MONOSPACE);
+        etCss.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        etCss.setMinLines(4);
+        etCss.setGravity(Gravity.TOP | Gravity.START);
+        etCss.setPadding(dp(10), dp(8), dp(10), dp(8));
+        etCss.setBackground(pillBg(cBg(), cBorder(), 1, 10));
+
+        box.addView(etName, marginBottom(dp(6)));
+        box.addView(etDom, marginBottom(dp(6)));
+        box.addView(etCss, marginBottom(dp(10)));
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        Button btnCancel = makePillActionButton("Cancel", cSurfaceAlt(), cText());
+        btnCancel.setOnClickListener(v -> {
+            dialog.dismiss();
+            showStylusManagerDialog(defaultDomain);
+        });
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        cLp.setMargins(0, 0, dp(6), 0);
+        btns.addView(btnCancel, cLp);
+
+        Button btnSave = makePillActionButton("Save CSS", cPrimary(), cOnPrimary());
+        btnSave.setOnClickListener(v -> {
+            String css = etCss.getText().toString().trim();
+            if (TextUtils.isEmpty(css)) return;
+            String nm = etName.getText().toString().trim();
+            if (TextUtils.isEmpty(nm)) nm = "Custom CSS";
+            String dm = etDom.getText().toString().trim();
+            if (TextUtils.isEmpty(dm)) dm = "*";
+
+            JSONArray arr = getStylusStylesArray();
+            try {
+                JSONObject o = new JSONObject();
+                o.put("id", UUID.randomUUID().toString());
+                o.put("name", nm);
+                o.put("domain", dm);
+                o.put("css", css);
+                o.put("enabled", true);
+                arr.put(o);
+            } catch (Exception ignored) {}
+            saveStylusStylesArray(arr);
+            applyStylusToCurrentTab();
+            updateBottomBarUi();
+            dialog.dismiss();
+            Toast.makeText(this, "✓ Stylus CSS saved", Toast.LENGTH_SHORT).show();
+            showStylusManagerDialog(defaultDomain);
+        });
+        btns.addView(btnSave, new LinearLayout.LayoutParams(0, dp(38), 1f));
+        box.addView(btns);
+
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
+    private void applyStylusToCurrentTab() {
+        BrowserTab t = getCurrentTab();
+        if (t == null || t.webView == null) return;
+        String h = extractHost(t.url);
+        String css = getStylusCssForUrlAndHost(t.url, h);
+        t.webView.evaluateJavascript("if(window.__hudApplyStylusCss){window.__hudApplyStylusCss(" + JSONObject.quote(css) + ");}", null);
     }
 
     private String fetchGoogleTranslation(String text, String targetLang) {

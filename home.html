@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- Web Browser v16 -->
 <html lang="en" data-ui-theme="dark" data-dark-style="gray">
 <head>
   <meta charset="UTF-8" />
@@ -429,6 +430,7 @@
     const DEFAULT_DIALS = [
       { title: 'Google', url: 'https://www.google.com' },
       { title: 'YouTube', url: 'https://m.youtube.com' },
+      { title: 'Voice Timer', url: 'file:///android_asset/timer.html', color: '#10b981' },
       { title: 'Translate', url: 'https://translate.google.com' },
       { title: 'Index', url: 'https://www.index.hr' },
       { title: 'Jutarnji', url: 'https://www.jutarnji.hr' },
@@ -672,14 +674,13 @@
         const host = getHost(item.url);
         const customCol = (item.color && /^#[0-9a-f]{6}$/i.test(item.color)) ? item.color : '';
         const accent = customCol || getColorForHost(host, item.title);
-        const letter = (item.title || host || '?').trim().charAt(0).toUpperCase();
-        const faviconUrl = host ? ('https://www.google.com/s2/favicons?domain=' + encodeURIComponent(host) + '&sz=128') : '';
+        const isTimer = (item.url || '').indexOf('timer.html') !== -1;
+        const letter = isTimer ? '⏱' : (item.title || host || '?').trim().charAt(0).toUpperCase();
 
         div.innerHTML =
           '<button type="button" class="tile-edit" title="Edit name & color">✎</button>' +
           '<button type="button" class="tile-del" title="Remove">×</button>' +
-          '<div class="tile-avatar">' +
-            '<img alt="" referrerpolicy="no-referrer" />' +
+          '<div class="tile-avatar fallback">' +
             '<span class="tile-letter"></span>' +
           '</div>' +
           '<div class="tile-name"></div>' +
@@ -691,25 +692,13 @@
           '</div>';
 
         const avatar = div.querySelector('.tile-avatar');
-        const img = avatar.querySelector('img');
         const span = avatar.querySelector('.tile-letter');
         span.textContent = letter;
-        avatar.style.backgroundColor = customCol ? hexToTint(accent, 0.34) : hexToTint(accent, 0.20);
-        avatar.style.borderColor = accent + (customCol ? 'aa' : '55');
+        avatar.style.backgroundColor = accent;
+        avatar.style.borderColor = 'rgba(255,255,255,0.12)';
+        avatar.style.color = '#ffffff';
         if (customCol) {
           div.style.borderColor = accent + '55';
-        }
-
-        if (faviconUrl) {
-          img.onerror = function() {
-            avatar.classList.add('fallback');
-            avatar.style.backgroundColor = accent;
-            avatar.style.color = '#ffffff';
-          };
-          img.src = faviconUrl;
-        } else {
-          avatar.classList.add('fallback');
-          avatar.style.backgroundColor = accent;
         }
 
         div.querySelector('.tile-name').textContent = item.title;
