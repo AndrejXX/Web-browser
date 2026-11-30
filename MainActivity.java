@@ -149,11 +149,11 @@ public class MainActivity extends AppCompatActivity {
             "})();";
 
     private static final List<String> DEFAULT_TOOLBAR_ORDER = Arrays.asList(
-            "back", "url", "translate", "adblock", "tabs", "menu"
+            "back", "url", "embeds", "js", "adblock", "tabs", "menu"
     );
 
     private static final List<String> ALL_TOOLBAR_IDS = Arrays.asList(
-            "back", "home", "url", "bookmarks", "history", "downloads",
+            "back", "home", "url", "embeds", "js", "bookmarks", "history", "downloads",
             "offline", "find", "translate", "adblock", "darken", "googlebot",
             "fullscreen", "onehand", "tabs", "menu"
     );
@@ -189,6 +189,15 @@ public class MainActivity extends AppCompatActivity {
             "html-load.com", "error-report.com", "ad-shield.io", "ad-shield.team", "btloader.com",
             "youtube.com", "m.youtube.com", "youtu.be", "googlevideo.com", "ytimg.com",
             "ggpht.com", "gstatic.com", "googleapis.com"
+    ));
+
+    private static final Set<String> EMBED_WIDGET_HOSTS = new HashSet<>(Arrays.asList(
+            "datawrapper.dwcdn.net", "infogram.com", "e.infogram.com",
+            "flourish.studio", "public.flourish.studio", "cdn.flourish.rocks",
+            "playbuzz.com", "apester.com", "renderer.apester.com", "riddle.com",
+            "typeform.com", "jotform.com", "polldaddy.com", "crowdsignal.com",
+            "platform.twitter.com", "platform.instagram.com", "embed.reddit.com",
+            "widgets.index.hr", "embed.index.hr", "scribd.com", "issuu.com"
     ));
 
     private SharedPreferences prefs;
@@ -247,6 +256,8 @@ public class MainActivity extends AppCompatActivity {
     private TextView btnOffline;
     private TextView btnFind;
     private TextView btnTranslate;
+    private TextView btnEmbeds;
+    private TextView btnJs;
     private TextView btnAdblock;
     private TextView btnDarken;
     private TextView btnGooglebot;
@@ -285,6 +296,8 @@ public class MainActivity extends AppCompatActivity {
     private volatile Set<String> adblockWhitelistHosts = Collections.emptySet();
     private boolean globalForceDark = true;
     private boolean globalAdblockEnabled = true;
+    private boolean globalBlockEmbeds = false;
+    private boolean globalJsEnabled = true;
     private boolean adblockAutoUpdate = true;
     private String globalUaMode = UA_MODE_CHROME;
     private boolean globalCookieKiller = true;
@@ -426,6 +439,8 @@ public class MainActivity extends AppCompatActivity {
         }
         globalForceDark = prefs.getBoolean("global_force_dark", true);
         globalAdblockEnabled = prefs.getBoolean("global_adblock", true);
+        globalBlockEmbeds = prefs.getBoolean("global_block_embeds", false);
+        globalJsEnabled = prefs.getBoolean("global_js_enabled", true);
         adblockAutoUpdate = prefs.getBoolean("adblock_auto_update", true);
         globalUaMode = prefs.getString("global_ua_mode", UA_MODE_CHROME);
         globalCookieKiller = prefs.getBoolean("global_cookie_killer", true);
@@ -1070,6 +1085,51 @@ public class MainActivity extends AppCompatActivity {
             return true;
         });
 
+        btnEmbeds = makeBarButton("⊞", 14.5f, cMuted());
+        btnEmbeds.setOnClickListener(v -> {
+            BrowserTab t = getCurrentTab();
+            if (t == null) return;
+            String h = extractHost(t.url);
+            if (!TextUtils.isEmpty(h)) {
+                boolean next = !isSiteBlockEmbeds(h);
+                setSiteBlockEmbeds(h, next);
+                updateBottomBarUi();
+                if (next) {
+                    t.webView.evaluateJavascript("if(window.__hudSetBlockEmbeds){window.__hudSetBlockEmbeds(true);}", null);
+                } else {
+                    t.webView.reload();
+                }
+                Toast.makeText(this, next ? "Applets/embeds BLOCKED on " + h : "Applets/embeds ALLOWED on " + h, Toast.LENGTH_SHORT).show();
+            } else {
+                toggleGlobalBlockEmbeds();
+            }
+        });
+        btnEmbeds.setOnLongClickListener(v -> {
+            toggleGlobalBlockEmbeds();
+            return true;
+        });
+
+        btnJs = makeBarButton("JS", 10.5f, cText());
+        btnJs.setOnClickListener(v -> {
+            BrowserTab t = getCurrentTab();
+            if (t == null) return;
+            String h = extractHost(t.url);
+            if (!TextUtils.isEmpty(h)) {
+                boolean next = !isSiteJsEnabled(h);
+                setSiteJsEnabled(h, next);
+                applyPerSiteSettingsBeforeLoad(t, h);
+                updateBottomBarUi();
+                t.webView.reload();
+                Toast.makeText(this, next ? "JavaScript ON for " + h : "JavaScript OFF for " + h, Toast.LENGTH_SHORT).show();
+            } else {
+                toggleGlobalJsEnabled();
+            }
+        });
+        btnJs.setOnLongClickListener(v -> {
+            toggleGlobalJsEnabled();
+            return true;
+        });
+
         btnAdblock = makeBarButton("🛡", 14, cPrimary());
         btnAdblock.setOnClickListener(v -> {
             toggleGlobalAdblock();
@@ -1161,6 +1221,14 @@ public class MainActivity extends AppCompatActivity {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(34));
                 lp.setMargins(dp(2), 0, dp(3), 0);
                 bottomBar.addView(btnTranslate, lp);
+            } else if ("embeds".equals(id)) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+                lp.setMargins(dp(2), 0, dp(2), 0);
+                bottomBar.addView(btnEmbeds, lp);
+            } else if ("js".equals(id)) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+                lp.setMargins(dp(2), 0, dp(2), 0);
+                bottomBar.addView(btnJs, lp);
             } else if ("adblock".equals(id)) {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
                 lp.setMargins(dp(2), 0, dp(3), 0);
@@ -2606,6 +2674,39 @@ public class MainActivity extends AppCompatActivity {
                 Toast.LENGTH_SHORT).show();
     }
 
+    private void toggleGlobalBlockEmbeds() {
+        globalBlockEmbeds = !globalBlockEmbeds;
+        prefs.edit().putBoolean("global_block_embeds", globalBlockEmbeds).apply();
+        for (BrowserTab t : tabs) {
+            if (t.webView != null && !BUILTIN_HOME_URL.equals(t.url)) {
+                String h = extractHost(t.url);
+                boolean blocked = isSiteBlockEmbeds(h);
+                if (blocked) {
+                    t.webView.evaluateJavascript("if(window.__hudSetBlockEmbeds){window.__hudSetBlockEmbeds(true);}", null);
+                } else if (t == getCurrentTab()) {
+                    t.webView.reload();
+                }
+            }
+        }
+        updateBottomBarUi();
+        Toast.makeText(this, globalBlockEmbeds ? "Applets/embeds BLOCKED globally" : "Applets/embeds ALLOWED globally", Toast.LENGTH_SHORT).show();
+    }
+
+    private void toggleGlobalJsEnabled() {
+        globalJsEnabled = !globalJsEnabled;
+        prefs.edit().putBoolean("global_js_enabled", globalJsEnabled).apply();
+        BrowserTab cur = getCurrentTab();
+        for (BrowserTab t : tabs) {
+            if (t.webView != null && !BUILTIN_HOME_URL.equals(t.url)) {
+                String h = extractHost(t.url);
+                applyPerSiteSettingsBeforeLoad(t, h);
+                if (t == cur) t.webView.reload();
+            }
+        }
+        updateBottomBarUi();
+        Toast.makeText(this, globalJsEnabled ? "JavaScript ON globally" : "JavaScript OFF globally", Toast.LENGTH_SHORT).show();
+    }
+
     private void toggleGooglebotForCurrentTab() {
         BrowserTab tab = getCurrentTab();
         if (tab == null) return;
@@ -2708,12 +2809,13 @@ public class MainActivity extends AppCompatActivity {
         pageCoverView.setBackgroundColor(cBg());
         pageCoverView.setVisibility(View.VISIBLE);
 
-        // Safety auto-hide so slow sites never stay covered
+        // Safety auto-hide so slow sites never stay covered; fast pages hide immediately via onDarkReady()
+        long maxWaitMs = isSiteJsEnabled(host) ? 620L : 220L;
         hideCoverRunnable = () -> {
             if (pageCoverView != null) pageCoverView.setVisibility(View.GONE);
             hideCoverRunnable = null;
         };
-        uiHandler.postDelayed(hideCoverRunnable, 320L);
+        uiHandler.postDelayed(hideCoverRunnable, maxWaitMs);
     }
 
     private void hidePageDarkCover(long delayMs) {
@@ -2791,10 +2893,13 @@ public class MainActivity extends AppCompatActivity {
         tab.webView = wv;
         wv.addJavascriptInterface(new HudJsBridge(tab), "HudBridge");
 
-        // Document-start script eliminates white screen flash before first paint!
+        // Document-start scripts run in ALL frames (main + cross-origin iframes) before first paint!
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             try {
                 WebViewCompat.addDocumentStartJavaScript(wv, DOC_START_DARK_JS, Collections.singleton("*"));
+                if (!TextUtils.isEmpty(injectedScriptSource)) {
+                    WebViewCompat.addDocumentStartJavaScript(wv, injectedScriptSource, Collections.singleton("*"));
+                }
             } catch (Exception ignored) {}
         }
 
@@ -2821,6 +2926,12 @@ public class MainActivity extends AppCompatActivity {
                     if (reqUri != null && reqUri.getHost() != null) {
                         String reqHost = reqUri.getHost().toLowerCase(Locale.ROOT);
                         String pageHost = extractHost(tab.url);
+                        if (isSiteBlockEmbeds(pageHost) && hostSetContains(EMBED_WIDGET_HOSTS, reqHost)) {
+                            tab.blockedAds++;
+                            return new WebResourceResponse(
+                                    "text/plain", "utf-8", new ByteArrayInputStream(new byte[0])
+                            );
+                        }
                         if (globalAdblockEnabled && isSiteAdblockEnabled(pageHost) && !isHostWhitelisted(pageHost) && isAdHostBlocked(reqHost, pageHost)) {
                             tab.blockedAds++;
                             return new WebResourceResponse(
@@ -2888,9 +2999,13 @@ public class MainActivity extends AppCompatActivity {
                 if (BUILTIN_HOME_URL.equals(loadedUrl)) {
                     if (tab == getCurrentTab()) hidePageDarkCover(0L);
                 } else {
-                    tab.hudInjectedForLoad = true;
-                    injectHudScript(tab);
-                    if (tab == getCurrentTab()) hidePageDarkCover(45L);
+                    String host = extractHost(loadedUrl);
+                    if (!isSiteJsEnabled(host)) {
+                        if (tab == getCurrentTab()) hidePageDarkCover(20L);
+                    } else {
+                        tab.hudInjectedForLoad = true;
+                        injectHudScript(tab);
+                    }
                 }
             }
 
@@ -2907,11 +3022,12 @@ public class MainActivity extends AppCompatActivity {
                     view.evaluateJavascript("if(window.__hudSetAdblockBadge){window.__hudSetAdblockBadge(" + globalAdblockEnabled + ");}", null);
                     if (tab == getCurrentTab()) hidePageDarkCover(0L);
                 } else {
-                    if (!tab.hudInjectedForLoad) {
+                    String finHost = extractHost(loadedUrl);
+                    if (isSiteJsEnabled(finHost) && !tab.hudInjectedForLoad) {
                         tab.hudInjectedForLoad = true;
                         injectHudScript(tab);
                     }
-                    if (tab == getCurrentTab()) hidePageDarkCover(30L);
+                    if (tab == getCurrentTab()) hidePageDarkCover(40L);
                     if (!tab.incognito && !loadedUrl.contains("translate.google.com/translate")) {
                         recordHistory(tab.title, loadedUrl);
                     }
@@ -3184,6 +3300,19 @@ public class MainActivity extends AppCompatActivity {
         btnTranslate.setBackground(pillBg(tab.isTranslated ? accent : cSurfaceAlt(), tab.isTranslated ? accent : cBorder(), 1, 11));
 
         String host = extractHost(tab.url);
+        boolean embedsBlocked = TextUtils.isEmpty(host) ? globalBlockEmbeds : isSiteBlockEmbeds(host);
+        if (btnEmbeds != null) {
+            btnEmbeds.setTextColor(embedsBlocked ? cMint() : cMuted());
+            btnEmbeds.setBackground(pillBg(embedsBlocked ? cMintBg() : cSurfaceAlt(), embedsBlocked ? cMint() : cBorder(), 1, 11));
+        }
+
+        boolean jsOn = TextUtils.isEmpty(host) ? globalJsEnabled : isSiteJsEnabled(host);
+        if (btnJs != null) {
+            btnJs.setTextColor(jsOn ? cText() : cDanger());
+            btnJs.setAlpha(jsOn ? 1.0f : 0.92f);
+            btnJs.setBackground(pillBg(cSurfaceAlt(), jsOn ? cBorder() : cDanger(), 1, 11));
+        }
+
         boolean adOn = globalAdblockEnabled && isSiteAdblockEnabled(host);
         btnAdblock.setAlpha(adOn ? 1.0f : 0.4f);
         btnAdblock.setBackground(pillBg(cSurfaceAlt(), adOn ? cBorder() : cDanger(), 1, 11));
@@ -4767,9 +4896,37 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private boolean isSiteBlockEmbeds(String host) {
+        if (TextUtils.isEmpty(host)) return globalBlockEmbeds;
+        if (prefs.contains("site_block_embeds_" + host)) {
+            return prefs.getBoolean("site_block_embeds_" + host, globalBlockEmbeds);
+        }
+        return globalBlockEmbeds;
+    }
+
+    private void setSiteBlockEmbeds(String host, boolean enabled) {
+        if (!TextUtils.isEmpty(host)) prefs.edit().putBoolean("site_block_embeds_" + host, enabled).apply();
+    }
+
+    private boolean isSiteJsEnabled(String host) {
+        if (TextUtils.isEmpty(host)) return true;
+        if (prefs.contains("site_js_" + host)) {
+            return prefs.getBoolean("site_js_" + host, globalJsEnabled);
+        }
+        return globalJsEnabled;
+    }
+
+    private void setSiteJsEnabled(String host, boolean enabled) {
+        if (!TextUtils.isEmpty(host)) prefs.edit().putBoolean("site_js_" + host, enabled).apply();
+    }
+
     private void applyPerSiteSettingsBeforeLoad(BrowserTab tab, String host) {
         if (tab == null || tab.webView == null) return;
         WebSettings s = tab.webView.getSettings();
+        boolean isInternalHome = TextUtils.isEmpty(host) || BUILTIN_HOME_URL.equals(tab.url);
+        boolean jsEnabled = isInternalHome || isSiteJsEnabled(host);
+        s.setJavaScriptEnabled(jsEnabled);
+
         String uaMode = getEffectiveUaMode(host);
         s.setUserAgentString(resolveUaString(uaMode));
         boolean isDesktop = UA_MODE_DESKTOP.equals(uaMode);
@@ -4782,7 +4939,8 @@ public class MainActivity extends AppCompatActivity {
         }
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, false);
+            // When JS is disabled on a domain, enable Chromium algorithmic darkening so dark mode still works!
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, !jsEnabled && isSiteForceDark(host));
         }
     }
 
@@ -4799,10 +4957,26 @@ public class MainActivity extends AppCompatActivity {
                     String item = arr.optString(i);
                     if (!TextUtils.isEmpty(item) && !loaded.contains(item)) loaded.add(item);
                 }
+                if (!prefs.getBoolean("migrated_v11_embeds_js", false)) {
+                    int urlIdx = loaded.indexOf("url");
+                    int insertAt = urlIdx >= 0 ? (urlIdx + 1) : loaded.size();
+                    if (!loaded.contains("embeds")) {
+                        loaded.add(insertAt, "embeds");
+                        insertAt++;
+                    }
+                    if (!loaded.contains("js")) {
+                        loaded.add(insertAt, "js");
+                    }
+                    prefs.edit().putBoolean("migrated_v11_embeds_js", true).apply();
+                    toolbarOrder = loaded;
+                    saveToolbarOrder();
+                    return;
+                }
                 toolbarOrder = loaded;
                 return;
             } catch (Exception ignored) {}
         }
+        prefs.edit().putBoolean("migrated_v11_embeds_js", true).apply();
         toolbarOrder = new ArrayList<>(DEFAULT_TOOLBAR_ORDER);
     }
 
@@ -4822,6 +4996,8 @@ public class MainActivity extends AppCompatActivity {
             case "offline": return "▤ Offline pages";
             case "find": return "⌕ Find in page";
             case "url": return "Address bar (URL)";
+            case "embeds": return "⊞ Block applets/embeds";
+            case "js": return "JS JavaScript toggle";
             case "translate": return "Aあ Google Translate";
             case "adblock": return "⊘ AdBlocker toggle";
             case "darken": return "◐ Force Dark (web)";
@@ -5668,6 +5844,8 @@ public class MainActivity extends AppCompatActivity {
             settings.put("autoHideBottomBar", autoHideBottomBar);
             settings.put("darkBgStyle", darkBgStyle);
             settings.put("textZoomPercent", textZoomPercent);
+            settings.put("globalBlockEmbeds", globalBlockEmbeds);
+            settings.put("globalJsEnabled", globalJsEnabled);
             backup.put("adblockWhitelist", getAdblockWhitelistArray());
             backup.put("settings", settings);
 
@@ -5845,6 +6023,8 @@ public class MainActivity extends AppCompatActivity {
                 autoHideBottomBar = st.optBoolean("autoHideBottomBar", autoHideBottomBar);
                 darkBgStyle = st.optString("darkBgStyle", darkBgStyle);
                 textZoomPercent = Math.max(70, Math.min(160, st.optInt("textZoomPercent", textZoomPercent)));
+                globalBlockEmbeds = st.optBoolean("globalBlockEmbeds", globalBlockEmbeds);
+                globalJsEnabled = st.optBoolean("globalJsEnabled", globalJsEnabled);
 
                 prefs.edit()
                         .putBoolean("ui_dark_theme", isDarkTheme)
@@ -5861,6 +6041,8 @@ public class MainActivity extends AppCompatActivity {
                         .putBoolean("auto_hide_bottom_bar", autoHideBottomBar)
                         .putString("dark_bg_style", darkBgStyle)
                         .putInt("text_zoom_percent", textZoomPercent)
+                        .putBoolean("global_block_embeds", globalBlockEmbeds)
+                        .putBoolean("global_js_enabled", globalJsEnabled)
                         .apply();
                 applyUiTheme();
                 applyForceDarkToAllTabs();
@@ -6633,6 +6815,29 @@ public class MainActivity extends AppCompatActivity {
 
         addFontSizeControlRow(list);
 
+        addMinimalSwitchRow(list, "⊞", "Block applets/embeds", globalBlockEmbeds, checked -> {
+            globalBlockEmbeds = checked;
+            prefs.edit().putBoolean("global_block_embeds", checked).apply();
+            updateBottomBarUi();
+            if (hasHost) {
+                if (isSiteBlockEmbeds(host)) {
+                    tab.webView.evaluateJavascript("if(window.__hudSetBlockEmbeds){window.__hudSetBlockEmbeds(true);}", null);
+                } else {
+                    tab.webView.reload();
+                }
+            }
+        });
+
+        addMinimalSwitchRow(list, "JS", "JavaScript enabled", globalJsEnabled, checked -> {
+            globalJsEnabled = checked;
+            prefs.edit().putBoolean("global_js_enabled", checked).apply();
+            if (hasHost) {
+                applyPerSiteSettingsBeforeLoad(tab, host);
+                tab.webView.reload();
+            }
+            updateBottomBarUi();
+        });
+
         addMinimalSectionLabel(list, "PAGE TOOLS");
 
         addMinimalListRow(list, "⇩", "Save for offline reading", null, v -> {
@@ -6677,6 +6882,23 @@ public class MainActivity extends AppCompatActivity {
 
             addMinimalSwitchRow(list, "⊘", "AdBlock on this domain", isSiteAdblockEnabled(host), checked -> {
                 setSiteAdblockEnabled(host, checked);
+                updateBottomBarUi();
+                tab.webView.reload();
+            });
+
+            addMinimalSwitchRow(list, "⊞", "Block applets on this domain", isSiteBlockEmbeds(host), checked -> {
+                setSiteBlockEmbeds(host, checked);
+                updateBottomBarUi();
+                if (checked) {
+                    tab.webView.evaluateJavascript("if(window.__hudSetBlockEmbeds){window.__hudSetBlockEmbeds(true);}", null);
+                } else {
+                    tab.webView.reload();
+                }
+            });
+
+            addMinimalSwitchRow(list, "JS", "JavaScript on this domain", isSiteJsEnabled(host), checked -> {
+                setSiteJsEnabled(host, checked);
+                applyPerSiteSettingsBeforeLoad(tab, host);
                 updateBottomBarUi();
                 tab.webView.reload();
             });
@@ -7209,9 +7431,15 @@ public class MainActivity extends AppCompatActivity {
             this.tab = tab;
         }
 
+        private String resolveEffectiveHost(String frameHost) {
+            String pageHost = extractHost(tab.url);
+            return !TextUtils.isEmpty(pageHost) ? pageHost : (frameHost == null ? "" : frameHost);
+        }
+
         @JavascriptInterface
         public boolean shouldPreDarken(String host) {
-            return !TextUtils.isEmpty(host) && isSiteForceDark(host);
+            String eff = resolveEffectiveHost(host);
+            return !TextUtils.isEmpty(eff) && isSiteForceDark(eff);
         }
 
         @JavascriptInterface
@@ -7222,16 +7450,18 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public String getConfig(String host) {
             try {
+                String eff = resolveEffectiveHost(host);
                 JSONObject o = new JSONObject();
                 o.put("cookieKiller", globalCookieKiller);
-                o.put("forceDark", isSiteForceDark(host));
-                o.put("forceDarkSmart", !hasSiteForceDarkOverride(host));
+                o.put("forceDark", isSiteForceDark(eff));
+                o.put("forceDarkSmart", !hasSiteForceDarkOverride(eff));
                 o.put("darkBgStyle", darkBgStyle);
-                o.put("desktopMode", UA_MODE_DESKTOP.equals(getEffectiveUaMode(host)));
+                o.put("desktopMode", UA_MODE_DESKTOP.equals(getEffectiveUaMode(eff)));
                 o.put("backgroundPlay", globalBackgroundPlay);
+                o.put("blockEmbeds", isSiteBlockEmbeds(eff));
                 o.put("targetLang", translateTargetLang);
-                o.put("blockedSelectors", getSiteBlockedSelectors(host));
-                o.put("adFilterCss", getCosmeticCssForHost(host));
+                o.put("blockedSelectors", getSiteBlockedSelectors(eff));
+                o.put("adFilterCss", getCosmeticCssForHost(eff));
                 return o.toString();
             } catch (Exception e) {
                 return "{}";
@@ -7242,7 +7472,7 @@ public class MainActivity extends AppCompatActivity {
         public void onDarkReady() {
             runOnUiThread(() -> {
                 if (tab == getCurrentTab()) {
-                    hidePageDarkCover(70L);
+                    hidePageDarkCover(20L);
                 }
             });
         }

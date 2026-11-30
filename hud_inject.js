@@ -1,14 +1,20 @@
 (function() {
   if (window.__hudInjected) {
-    if (typeof window.__hudRefreshDark === 'function') {
+    if (typeof window.__hudOnCommitVisible === 'function') {
+      window.__hudOnCommitVisible();
+    } else if (typeof window.__hudRefreshDark === 'function') {
       window.__hudRefreshDark();
     }
     return;
   }
   window.__hudInjected = true;
 
+  const isSubFrame = (function() {
+    try { return window.self !== window.top; } catch (e) { return true; }
+  })();
+
   const host = (location.hostname || '').replace(/^www\./, '');
-  const isInternal = location.protocol === 'file:' || !host;
+  const isInternal = location.protocol === 'file:' || (!host && !isSubFrame);
 
   function getConfig() {
     try {
@@ -23,6 +29,7 @@
       darkBgStyle: 'gray',
       desktopMode: false,
       backgroundPlay: true,
+      blockEmbeds: false,
       targetLang: 'hr',
       blockedSelectors: [],
       adFilterCss: []
@@ -34,7 +41,7 @@
   // ---------------------------------------------------------------------------
   // 1. BACKGROUND PLAY
   // ---------------------------------------------------------------------------
-  if (cfg.backgroundPlay && !isInternal) {
+  if (cfg.backgroundPlay && !isInternal && !isSubFrame) {
     try {
       Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
       Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
@@ -47,7 +54,7 @@
   // ---------------------------------------------------------------------------
   // 1b. TRUE DESKTOP MODE VIEWPORT & PLATFORM SPOOFING
   // ---------------------------------------------------------------------------
-  if (cfg.desktopMode && !isInternal) {
+  if (cfg.desktopMode && !isInternal && !isSubFrame) {
     try {
       Object.defineProperty(navigator, 'platform', { get: () => 'Win32', configurable: true });
       Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0, configurable: true });
@@ -68,7 +75,7 @@
       } catch (e) {}
     }
     enforceDesktopViewport();
-    document.addEventListener('DOMContentLoaded', enforceDesktopViewport);
+    document.addEventListener('DOMContentLoaded', enforceDesktopViewport, { once: true });
     setTimeout(enforceDesktopViewport, 400);
   }
 
@@ -111,19 +118,135 @@
     st.textContent = chunks.join('\n');
   }
 
-  if (!isInternal && cfg.blockedSelectors && cfg.blockedSelectors.length > 0) {
+  if (!isInternal && !isSubFrame && cfg.blockedSelectors && cfg.blockedSelectors.length > 0) {
     applyBlockedSelectors(cfg.blockedSelectors);
   }
-  if (!isInternal && cfg.adFilterCss && cfg.adFilterCss.length > 0) {
+  if (!isInternal && !isSubFrame && cfg.adFilterCss && cfg.adFilterCss.length > 0) {
     applyAdFilterCss(cfg.adFilterCss);
   }
   window.__hudApplySelectors = applyBlockedSelectors;
   window.__hudApplyAdFilterCss = applyAdFilterCss;
 
   // ---------------------------------------------------------------------------
+  // 2b. EMBEDDED APPLETS / WIDGETS BLOCKER (PRESERVES VIDEO PLAYERS)
+  // ---------------------------------------------------------------------------
+  let hudBlockEmbeds = Boolean(cfg.blockEmbeds) && !isInternal && !isSubFrame;
+  const VIDEO_EMBED_ALLOW_RE = /(youtube\.com|youtube-nocookie\.com|youtu\.be|vimeo\.com|player\.vimeo\.com|dailymotion\.com|twitch\.tv|player\.twitch\.tv|streamable\.com|rumble\.com|vidyard\.com|jwplatform\.com|brightcove|spotify\.com|soundcloud\.com|facebook\.com\/plugins\/video)/i;
+  let embedObserver = null;
+
+  function ensureEmbedBlockerStyle(enabled) {
+    let st = document.getElementById('__hud_block_embeds_css');
+    if (!enabled) {
+      if (st) st.remove();
+      return;
+    }
+    if (!st) {
+      st = document.createElement('style');
+      st.id = '__hud_block_embeds_css';
+      st.textContent =
+        'embed, object, applet, iframe[data-hud-blocked-embed="1"], [data-hud-blocked-embed="1"] {' +
+        ' display: none !important; visibility: hidden !important; width: 0 !important; height: 0 !important;' +
+        ' min-height: 0 !important; margin: 0 !important; padding: 0 !important; border: 0 !important; pointer-events: none !important;' +
+        '}';
+      (document.head || document.documentElement).appendChild(st);
+    }
+  }
+
+  function isAllowedVideoFrame(el) {
+    try {
+      const src = (el.getAttribute('src') || el.getAttribute('data-src') || el.getAttribute('data-lazy-src') || '').trim();
+      if (!src) return false;
+      return VIDEO_EMBED_ALLOW_RE.test(src);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function blockSingleEmbedNode(el) {
+    if (!el || el.nodeType !== 1 || !hudBlockEmbeds) return;
+    const tag = el.tagName;
+    if (tag === 'IFRAME') {
+      if (isAllowedVideoFrame(el)) return;
+      if (el.getAttribute('data-hud-blocked-embed') !== '1') {
+        el.setAttribute('data-hud-blocked-embed', '1');
+        try {
+          if (el.getAttribute('src') && el.getAttribute('src') !== 'about:blank') {
+            el.setAttribute('src', 'about:blank');
+          }
+          if (el.hasAttribute('srcdoc')) el.removeAttribute('srcdoc');
+        } catch (e) {}
+      }
+    } else if (tag === 'EMBED' || tag === 'OBJECT' || tag === 'APPLET') {
+      el.setAttribute('data-hud-blocked-embed', '1');
+    } else if (tag === 'DIV' || tag === 'SECTION' || tag === 'ASIDE') {
+      // Also catch inline interactive calculator/poll widget containers when marked by common widget attributes
+      try {
+        const cls = (typeof el.className === 'string' ? el.className : '') + ' ' + (el.id || '');
+        if (/\b(datawrapper|infogram|flourish|apester|playbuzz|riddle|quiz-widget|poll-widget|kalkulator|calculator-widget)\b/i.test(cls)) {
+          el.setAttribute('data-hud-blocked-embed', '1');
+        }
+      } catch (e) {}
+    }
+  }
+
+  function sweepBlockedEmbeds(root) {
+    if (!hudBlockEmbeds || !root || !root.querySelectorAll) return;
+    try {
+      if (root.nodeType === 1) blockSingleEmbedNode(root);
+      const nodes = root.querySelectorAll('iframe, embed, object, applet, [class*="datawrapper"], [class*="infogram"], [class*="flourish"], [id*="kalkulator"], [class*="kalkulator"]');
+      for (let i = 0; i < nodes.length; i++) {
+        blockSingleEmbedNode(nodes[i]);
+      }
+    } catch (e) {}
+  }
+
+  function startEmbedObserver() {
+    if (embedObserver || !hudBlockEmbeds) return;
+    const target = document.body || document.documentElement;
+    if (!target) return;
+    embedObserver = new MutationObserver(function(mutations) {
+      if (!hudBlockEmbeds) return;
+      for (let i = 0; i < mutations.length; i++) {
+        const added = mutations[i].addedNodes;
+        for (let j = 0; j < added.length; j++) {
+          if (added[j].nodeType === 1) sweepBlockedEmbeds(added[j]);
+        }
+      }
+    });
+    embedObserver.observe(target, { childList: true, subtree: true });
+  }
+
+  function stopEmbedObserver() {
+    if (embedObserver) {
+      embedObserver.disconnect();
+      embedObserver = null;
+    }
+  }
+
+  window.__hudSetBlockEmbeds = function(enabled) {
+    hudBlockEmbeds = Boolean(enabled) && !isInternal && !isSubFrame;
+    ensureEmbedBlockerStyle(hudBlockEmbeds);
+    if (hudBlockEmbeds) {
+      sweepBlockedEmbeds(document.body || document.documentElement);
+      startEmbedObserver();
+    } else {
+      stopEmbedObserver();
+    }
+  };
+
+  if (hudBlockEmbeds) {
+    ensureEmbedBlockerStyle(true);
+    sweepBlockedEmbeds(document.documentElement);
+    document.addEventListener('DOMContentLoaded', function() {
+      sweepBlockedEmbeds(document.body);
+      startEmbedObserver();
+    }, { once: true });
+  }
+
+  // ---------------------------------------------------------------------------
   // 3. AUTO COOKIE-BANNER KILLER
   // ---------------------------------------------------------------------------
-  if (cfg.cookieKiller && !isInternal) {
+  if (cfg.cookieKiller && !isInternal && !isSubFrame) {
     const cookieStyle = document.createElement('style');
     cookieStyle.id = '__hud_cookie_killer';
     cookieStyle.textContent = [
@@ -161,20 +284,17 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 4. TRUE COLOR-PRESERVING AMOLED DARKEN MODE (v5)
-  //    - Darkens white, off-white, light-gray AND pastel/tinted backgrounds
-  //      (e.g. pale-blue zebra table rows & notice boxes on eztvx.to) into
-  //      subtle dark-tinted AMOLED tones while preserving vivid brand buttons
-  //    - Strips bright light CSS linear/radial gradients on cards & tables
-  //    - Guarantees high-contrast, natural text colors (perceived lum >= 182):
-  //      * Dark neutral & dark-ink headings/body -> clean crisp #dde1e6
-  //      * Colored links/labels -> exact original hue boosted to lum >= 182
-  //    - Preserves semi-transparent overlays (no Google black screen)
+  // 4. VIEWPORT-FIRST + GENERATIONAL-CACHE + SHADOW/IFRAME FORCE DARK (v11)
+  //    - Zero white flash: darkens visible viewport first, then signals native cover
+  //    - Zero scroll freeze: generational WeakMap skips processed nodes in O(1),
+  //      offscreen & new scroll nodes process in 8ms/frame rAF chunks
+  //    - Full applet coverage: handles Shadow DOM, same-origin iframes, cross-origin
+  //      iframes (via document-start), and late-loaded CSS / hydrated widgets
   // ---------------------------------------------------------------------------
   const SKIP_TAGS = new Set([
     'SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'HEAD', 'TITLE',
     'IMG', 'VIDEO', 'AUDIO', 'PICTURE', 'SOURCE', 'CANVAS', 'SVG',
-    'PATH', 'CIRCLE', 'RECT', 'POLYGON', 'LINE', 'G', 'DEFS', 'IFRAME', 'EMBED', 'OBJECT'
+    'PATH', 'CIRCLE', 'RECT', 'POLYGON', 'LINE', 'G', 'DEFS', 'EMBED', 'OBJECT'
   ]);
 
   const CANVAS_TAGS = new Set(['HTML', 'BODY', 'MAIN', 'ARTICLE', 'SECTION']);
@@ -183,7 +303,9 @@
     'TFOOT', 'TR', 'TD', 'TH', 'UL', 'OL', 'LI', 'FORM', 'NAV', 'ASIDE', 'FOOTER'
   ]);
   const HEADING_OR_BODY_TAGS = new Set([
-    'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P', 'LI', 'TD', 'TH', 'DIV', 'SPAN', 'LABEL', 'DT', 'DD', 'BLOCKQUOTE'
+    'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P', 'LI', 'TD', 'TH', 'DIV', 'SPAN',
+    'LABEL', 'DT', 'DD', 'BLOCKQUOTE', 'STRONG', 'B', 'EM', 'I', 'SMALL',
+    'BUTTON', 'TIME', 'CAPTION', 'FIGCAPTION', 'SUMMARY', 'MARK', 'CODE', 'PRE'
   ]);
 
   function rgbToHsl(r, g, b) {
@@ -255,7 +377,7 @@
     const bgHex = hudDarkBgStyle === 'gray' ? '#16181c' : '#000000';
     const inpBg = hudDarkBgStyle === 'gray' ? '#23272e' : '#141619';
     return 'html, body { background-color: ' + bgHex + ' !important; color: #dde1e6; color-scheme: dark !important; }' +
-      'input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]), textarea, select { background-color: ' + inpBg + ' !important; color: #dde1e6 !important; border-color: #34373c !important; }' +
+      'input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select { background-color: ' + inpBg + ' !important; color: #dde1e6 !important; border-color: #3a3f49 !important; }' +
       '::placeholder { color: #828891 !important; }';
   }
 
@@ -281,8 +403,6 @@
   }
 
   function boostTextToReadable(fg, minTargetLum) {
-    // Preserve exact original hue, cap saturation so colors stay natural (never neon),
-    // and step lightness up until true perceptual luminance >= minTargetLum!
     const targetS = Math.min(fg.s, 0.72);
     let lo = Math.max(fg.l, 0.50);
     let hi = 0.90;
@@ -384,13 +504,10 @@
   }
 
   function isVividBrandBackground(bg) {
-    // True brand buttons, badges, colored headers (e.g. Index red, EZTV blue header,
-    // green Search, orange Register): saturated AND NOT blinding light pastel!
     return bg.a >= 0.72 && bg.chroma >= 45 && bg.l <= 0.64 && bg.minC < 140;
   }
 
   function isLightBackgroundToDarken(bg) {
-    // Any bright white, off-white, light-gray OR pastel-tinted surface (pale blue, cream, pale yellow)
     if (bg.lum > 160 && (bg.chroma < 42 || bg.l > 0.68 || bg.minC > 125)) return true;
     if (bg.chroma < 32 && bg.lum > 135) return true;
     return false;
@@ -398,11 +515,11 @@
 
   function darkenNode(el, insideColoredAncestor) {
     if (!el || el.nodeType !== 1) return insideColoredAncestor;
-    if (SKIP_TAGS.has(el.tagName) || isHudOwnEl(el)) return insideColoredAncestor;
+    if (SKIP_TAGS.has(el.tagName) || el.tagName === 'IFRAME' || isHudOwnEl(el)) return insideColoredAncestor;
 
     let cs;
     try {
-      cs = getComputedStyle(el);
+      cs = (el.ownerDocument && el.ownerDocument.defaultView ? el.ownerDocument.defaultView : window).getComputedStyle(el);
     } catch (e) {
       return insideColoredAncestor;
     }
@@ -418,16 +535,14 @@
       isColoredBg = true;
       el.setAttribute('data-hud-cbg', '1');
     } else if (hasBrightGrad) {
-      // Bright light CSS gradient -> replace with clean dark surface
       isColoredBg = false;
       el.removeAttribute('data-hud-cbg');
       saveOrigProp(el, 'background-image', 'data-hud-obgi');
       saveOrigProp(el, 'background-color', 'data-hud-obg');
       el.style.setProperty('background-image', 'none', 'important');
-      el.style.setProperty('background-color', '#121417', 'important');
+      el.style.setProperty('background-color', hudDarkBgStyle === 'gray' ? '#1c1f24' : '#121417', 'important');
     } else if (bg) {
       if (isVividBrandBackground(bg)) {
-        // Genuine brand/accent button or header -> keep background & inner text 100% original!
         isColoredBg = true;
         el.setAttribute('data-hud-cbg', '1');
       } else if (isLightBackgroundToDarken(bg)) {
@@ -438,7 +553,7 @@
           el.style.setProperty('background-color', darkenLightBgColor(bg, el.tagName), 'important');
         } else if (bg.a >= 0.42) {
           saveOrigProp(el, 'background-color', 'data-hud-obg');
-          el.style.setProperty('background-color', 'rgba(14,15,18,' + bg.a.toFixed(2) + ')', 'important');
+          el.style.setProperty('background-color', 'rgba(24,27,32,' + bg.a.toFixed(2) + ')', 'important');
         }
       } else if (bg.lum < 65 && bg.a >= 0.85) {
         isColoredBg = false;
@@ -446,13 +561,11 @@
       }
     }
 
-    // Text color adaptation (ONLY when NOT sitting on a vivid brand/photo background)
     if (!isColoredBg) {
       const fg = parseRgba(cs.color);
       if (fg) {
         const isLink = el.tagName === 'A' || Boolean(el.closest && el.closest('a'));
         if (fg.chroma < 44 && fg.lum < 170) {
-          // Neutral black, charcoal, slate-gray text -> clean crisp light gray
           saveOrigProp(el, 'color', 'data-hud-ofg');
           const lightFg = fg.lum < 95 ? '#dde1e6' : '#a8aeb6';
           el.style.setProperty('color', lightFg, 'important');
@@ -461,8 +574,6 @@
             el.style.setProperty('text-shadow', 'none', 'important');
           }
         } else if (!isLink && HEADING_OR_BODY_TAGS.has(el.tagName) && fg.lum < 62 && fg.s < 0.75) {
-          // Very dark tinted ink used for main headings/body (e.g. navy blue on plavakamenica.hr):
-          // render as crisp off-white/light-gray so reading feels natural, not neon!
           saveOrigProp(el, 'color', 'data-hud-ofg');
           el.style.setProperty('color', '#dde1e6', 'important');
           if (cs.textShadow && cs.textShadow !== 'none') {
@@ -470,8 +581,6 @@
             el.style.setProperty('text-shadow', 'none', 'important');
           }
         } else if (fg.lum < 176) {
-          // Colored links (Google, EZTV, Wikipedia) & colored labels:
-          // preserve exact natural hue and boost perceived luminance to >= 182 for effortless contrast!
           saveOrigProp(el, 'color', 'data-hud-ofg');
           el.style.setProperty('color', boostTextToReadable(fg, isLink ? 184 : 180), 'important');
           if (cs.textShadow && cs.textShadow !== 'none') {
@@ -482,7 +591,6 @@
       }
     }
 
-    // Borders: soften bright white/light-gray borders & brighten near-black navy borders
     if (!isColoredBg) {
       const bTopW = parseFloat(cs.borderTopWidth) || 0;
       const bBotW = parseFloat(cs.borderBottomWidth) || 0;
@@ -493,7 +601,7 @@
         if (bc) {
           if (bc.lum > 165 && (bc.chroma < 38 || bc.l > 0.72)) {
             saveOrigProp(el, 'border-color', 'data-hud-obd');
-            el.style.setProperty('border-color', '#2c2f34', 'important');
+            el.style.setProperty('border-color', '#343942', 'important');
           } else if (bc.chroma >= 28 && bc.lum < 75) {
             saveOrigProp(el, 'border-color', 'data-hud-obd');
             el.style.setProperty('border-color', boostTextToReadable(bc, 155), 'important');
@@ -505,10 +613,55 @@
     return isColoredBg;
   }
 
-  let darkProcessed = new WeakSet();
+  let darkGenMap = new WeakMap();
+  let currentDarkGen = 1;
   let darkQueue = [];
   let darkQueueIdx = 0;
   let darkQueueRaf = 0;
+
+  function ensureBaseDarkStyleInDoc(doc) {
+    if (!doc) return;
+    let st = doc.getElementById('__hud_force_dark');
+    if (!st) {
+      st = doc.createElement('style');
+      st.id = '__hud_force_dark';
+      st.textContent = getBaseDarkCss();
+      (doc.head || doc.documentElement).appendChild(st);
+    }
+  }
+
+  function pushElementChildren(el, isColored, targetList) {
+    // Open Shadow DOM support (custom web components / applets)
+    if (el.shadowRoot && el.shadowRoot.children && el.shadowRoot.children.length > 0) {
+      const sChildren = el.shadowRoot.children;
+      for (let i = 0; i < sChildren.length; i++) {
+        const ch = sChildren[i];
+        if (ch && ch.nodeType === 1 && !SKIP_TAGS.has(ch.tagName)) {
+          targetList.push([ch, isColored]);
+        }
+      }
+    }
+    // Same-origin iframe support (inline interactive widgets / calculators)
+    if (el.tagName === 'IFRAME' && el.getAttribute('data-hud-blocked-embed') !== '1') {
+      try {
+        const idoc = el.contentDocument;
+        if (idoc && idoc.body) {
+          ensureBaseDarkStyleInDoc(idoc);
+          targetList.push([idoc.body, false]);
+        }
+      } catch (e) {}
+      return;
+    }
+    const children = el.children;
+    if (children && children.length > 0) {
+      for (let i = 0; i < children.length; i++) {
+        const ch = children[i];
+        if (ch && ch.nodeType === 1 && !SKIP_TAGS.has(ch.tagName)) {
+          targetList.push([ch, isColored]);
+        }
+      }
+    }
+  }
 
   function processDarkQueue() {
     darkQueueRaf = 0;
@@ -518,7 +671,9 @@
       return;
     }
     const t0 = performance.now();
-    const budgetMs = 10;
+    const budgetMs = 8;
+    const gen = currentDarkGen;
+
     while (darkQueueIdx < darkQueue.length) {
       const item = darkQueue[darkQueueIdx++];
       const el = item[0];
@@ -527,22 +682,16 @@
       if (SKIP_TAGS.has(el.tagName) || isHudOwnEl(el)) continue;
 
       let isColored = inheritedColored;
-      if (!darkProcessed.has(el)) {
-        isColored = darkenNode(el, inheritedColored);
-        darkProcessed.add(el);
-      } else if (el.getAttribute('data-hud-cbg') === '1') {
-        isColored = true;
-      }
-
-      const children = el.children;
-      if (children && children.length > 0) {
-        for (let i = 0; i < children.length; i++) {
-          const ch = children[i];
-          if (ch && ch.nodeType === 1 && !SKIP_TAGS.has(ch.tagName)) {
-            darkQueue.push([ch, isColored]);
-          }
+      if (el.tagName !== 'IFRAME') {
+        if (darkGenMap.get(el) !== gen) {
+          isColored = darkenNode(el, inheritedColored);
+          darkGenMap.set(el, gen);
+        } else if (el.getAttribute('data-hud-cbg') === '1') {
+          isColored = true;
         }
       }
+
+      pushElementChildren(el, isColored, darkQueue);
 
       if ((darkQueueIdx & 31) === 0 && (performance.now() - t0) >= budgetMs) {
         darkQueueRaf = requestAnimationFrame(processDarkQueue);
@@ -553,42 +702,63 @@
     darkQueueIdx = 0;
   }
 
-  function enqueueDarkSubtree(rootEl, inheritedColored, immediateMs) {
-    if (!rootEl || rootEl.nodeType !== 1) return;
-    if (SKIP_TAGS.has(rootEl.tagName) || isHudOwnEl(rootEl)) return;
-    if (darkQueue.length > 25000) return; // safety cap on massive DOMs
-    darkQueue.push([rootEl, Boolean(inheritedColored)]);
-    if (immediateMs && immediateMs > 0) {
-      const t0 = performance.now();
-      while (darkQueueIdx < darkQueue.length && (performance.now() - t0) < immediateMs) {
-        const item = darkQueue[darkQueueIdx++];
-        const el = item[0];
-        let inh = item[1];
-        if (!el || !el.isConnected || el.nodeType !== 1) continue;
-        if (SKIP_TAGS.has(el.tagName) || isHudOwnEl(el)) continue;
-        let isCol = inh;
-        if (!darkProcessed.has(el)) {
+  function darkenViewportFirst(maxMs) {
+    if (!hudDarkApplied || !document.body) return;
+    const gen = currentDarkGen;
+    const vh = (window.innerHeight || 820) + 140;
+    const t0 = performance.now();
+    const budget = maxMs || 20;
+
+    // Fast BFS prioritizing elements inside the visible viewport; offscreen subtrees defer to rAF queue
+    const vpQueue = [[document.body, false]];
+    let qi = 0;
+    while (qi < vpQueue.length) {
+      const item = vpQueue[qi++];
+      const el = item[0];
+      const inh = item[1];
+      if (!el || !el.isConnected || el.nodeType !== 1) continue;
+      if (SKIP_TAGS.has(el.tagName) || isHudOwnEl(el)) continue;
+
+      if (el !== document.body && el.tagName !== 'HTML' && (qi & 7) === 0) {
+        try {
+          const r = el.getBoundingClientRect();
+          if (r.top > vh || r.bottom < -120) {
+            darkQueue.push([el, inh]);
+            continue;
+          }
+        } catch (e) {}
+      }
+
+      let isCol = inh;
+      if (el.tagName !== 'IFRAME') {
+        if (darkGenMap.get(el) !== gen) {
           isCol = darkenNode(el, inh);
-          darkProcessed.add(el);
+          darkGenMap.set(el, gen);
         } else if (el.getAttribute('data-hud-cbg') === '1') {
           isCol = true;
         }
-        const children = el.children;
-        if (children && children.length > 0) {
-          for (let i = 0; i < children.length; i++) {
-            const ch = children[i];
-            if (ch && ch.nodeType === 1 && !SKIP_TAGS.has(ch.tagName)) {
-              darkQueue.push([ch, isCol]);
-            }
-          }
-        }
       }
-      if (darkQueueIdx >= darkQueue.length) {
-        darkQueue = [];
-        darkQueueIdx = 0;
-        return;
+
+      pushElementChildren(el, isCol, vpQueue);
+
+      if ((qi & 15) === 0 && (performance.now() - t0) >= budget) {
+        while (qi < vpQueue.length && darkQueue.length < 25000) {
+          darkQueue.push(vpQueue[qi++]);
+        }
+        break;
       }
     }
+
+    if (darkQueue.length > darkQueueIdx && !darkQueueRaf) {
+      darkQueueRaf = requestAnimationFrame(processDarkQueue);
+    }
+  }
+
+  function enqueueDarkSubtree(rootEl, inheritedColored) {
+    if (!rootEl || rootEl.nodeType !== 1) return;
+    if (SKIP_TAGS.has(rootEl.tagName) || isHudOwnEl(rootEl)) return;
+    if (darkQueue.length > 25000) return;
+    darkQueue.push([rootEl, Boolean(inheritedColored)]);
     if (!darkQueueRaf) {
       darkQueueRaf = requestAnimationFrame(processDarkQueue);
     }
@@ -605,7 +775,7 @@
 
   function restoreAllDarkenedNodes() {
     cancelDarkQueue();
-    darkProcessed = new WeakSet();
+    darkGenMap = new WeakMap();
     document.querySelectorAll('[data-hud-obg]').forEach(el => {
       const orig = el.getAttribute('data-hud-obg');
       if (orig) el.style.setProperty('background-color', orig);
@@ -648,8 +818,11 @@
   let darkRafScheduled = false;
   let fullRescanTimer = null;
   let styleRescanCount = 0;
+  let darkReadyNotified = false;
 
   function notifyNativeDarkReady() {
+    if (isSubFrame || darkReadyNotified) return;
+    darkReadyNotified = true;
     try {
       if (window.HudBridge && typeof window.HudBridge.onDarkReady === 'function') {
         window.HudBridge.onDarkReady();
@@ -657,16 +830,29 @@
     } catch (e) {}
   }
 
-  function scheduleFullDarkRescan() {
+  function bumpDarkGenAndRescan(viewportBudgetMs) {
+    if (!hudDarkApplied || !document.body) return;
+    currentDarkGen++;
+    cancelDarkQueue();
+    ensureBaseDarkStyleInDoc(document);
+    const preClean = document.getElementById('__hud_pre_dark');
+    if (preClean) preClean.remove();
+    darkenViewportFirst(viewportBudgetMs || 14);
+    startDarkObserver();
+  }
+
+  function scheduleStyleRescan() {
     if (!hudDarkDesired || isInternal) return;
-    if (styleRescanCount >= 3 || fullRescanTimer) return;
+    if (styleRescanCount >= 5 || fullRescanTimer) return;
     styleRescanCount++;
     fullRescanTimer = setTimeout(function() {
       fullRescanTimer = null;
       if (hudDarkApplied && document.body) {
-        enqueueDarkSubtree(document.body, false, 0);
+        bumpDarkGenAndRescan(12);
+      } else if (hudDarkDesired && document.body) {
+        window.__hudRefreshDark();
       }
-    }, 550);
+    }, 180);
   }
 
   function flushDarkPending() {
@@ -677,18 +863,20 @@
     }
     const batch = Array.from(darkPendingNodes);
     darkPendingNodes.clear();
+    const gen = currentDarkGen;
     for (let i = 0; i < batch.length; i++) {
       const node = batch[i];
-      if (!node || !node.isConnected || darkProcessed.has(node)) continue;
+      if (!node || !node.isConnected) continue;
       if (node.tagName === 'STYLE' || (node.tagName === 'LINK' && (node.rel || '').toLowerCase() === 'stylesheet')) {
         if (node.tagName === 'LINK') {
-          node.addEventListener('load', scheduleFullDarkRescan, { once: true });
+          node.addEventListener('load', scheduleStyleRescan, { once: true });
         }
-        scheduleFullDarkRescan();
+        scheduleStyleRescan();
         continue;
       }
+      if (node.tagName !== 'IFRAME' && darkGenMap.get(node) === gen) continue;
       const inColored = Boolean(node.parentElement && node.parentElement.closest && node.parentElement.closest('[data-hud-cbg="1"]'));
-      enqueueDarkSubtree(node, inColored, 0);
+      enqueueDarkSubtree(node, inColored);
     }
   }
 
@@ -696,11 +884,12 @@
     if (!darkObserver && document.body) {
       darkObserver = new MutationObserver(function(mutations) {
         if (!hudDarkApplied) return;
+        const gen = currentDarkGen;
         for (let i = 0; i < mutations.length; i++) {
           const added = mutations[i].addedNodes;
           for (let j = 0; j < added.length; j++) {
             const n = added[j];
-            if (n.nodeType === 1 && !darkProcessed.has(n) && !SKIP_TAGS.has(n.tagName)) {
+            if (n.nodeType === 1 && !SKIP_TAGS.has(n.tagName) && (n.tagName === 'IFRAME' || darkGenMap.get(n) !== gen)) {
               darkPendingNodes.add(n);
             }
           }
@@ -714,16 +903,16 @@
     }
     if (!headObserver && document.head) {
       headObserver = new MutationObserver(function(mutations) {
-        if (!hudDarkDesired || styleRescanCount >= 3) return;
+        if (!hudDarkDesired || styleRescanCount >= 5) return;
         for (let i = 0; i < mutations.length; i++) {
           const added = mutations[i].addedNodes;
           for (let j = 0; j < added.length; j++) {
             const n = added[j];
             if (n.nodeType === 1 && !isHudOwnEl(n) && (n.tagName === 'STYLE' || n.tagName === 'LINK')) {
               if (n.tagName === 'LINK') {
-                n.addEventListener('load', scheduleFullDarkRescan, { once: true });
+                n.addEventListener('load', scheduleStyleRescan, { once: true });
               }
-              scheduleFullDarkRescan();
+              scheduleStyleRescan();
             }
           }
         }
@@ -787,21 +976,19 @@
       return 'skipped_native_dark';
     }
 
-    const st = document.createElement('style');
-    st.id = '__hud_force_dark';
-    st.textContent = getBaseDarkCss();
-    (document.head || document.documentElement).appendChild(st);
-
-    const preDone = document.getElementById('__hud_pre_dark');
-    if (preDone) preDone.remove();
-
+    ensureBaseDarkStyleInDoc(document);
     hudDarkApplied = true;
-    darkProcessed = new WeakSet();
-    if (document.body) {
-      enqueueDarkSubtree(document.body, false, 16);
+    currentDarkGen++;
+
+    if (document.body && document.body.children.length > 0) {
+      darkenViewportFirst(22);
+      const preDone = document.getElementById('__hud_pre_dark');
+      if (preDone) preDone.remove();
+      startDarkObserver();
+      notifyNativeDarkReady();
+    } else if (document.body) {
       startDarkObserver();
     }
-    notifyNativeDarkReady();
     return 'darkened';
   };
 
@@ -814,32 +1001,54 @@
       return;
     }
     if (hudDarkApplied) {
-      if (!document.getElementById('__hud_force_dark')) {
-        const st = document.createElement('style');
-        st.id = '__hud_force_dark';
-        st.textContent = getBaseDarkCss();
-        (document.head || document.documentElement).appendChild(st);
+      bumpDarkGenAndRescan(18);
+      if (document.body.children.length > 0) {
+        notifyNativeDarkReady();
       }
-      const preClean = document.getElementById('__hud_pre_dark');
-      if (preClean) preClean.remove();
-      enqueueDarkSubtree(document.body, false, 0);
-      startDarkObserver();
-      notifyNativeDarkReady();
     } else {
       window.__hudSetForceDark(true, hudDarkSmart);
     }
   };
 
+  window.__hudOnCommitVisible = function() {
+    if (hudBlockEmbeds && document.body) {
+      sweepBlockedEmbeds(document.body);
+      startEmbedObserver();
+    }
+    if (!hudDarkDesired || isInternal) {
+      notifyNativeDarkReady();
+      return;
+    }
+    if (document.body && document.body.children.length > 0) {
+      window.__hudRefreshDark();
+    }
+  };
+
   if (cfg.forceDark && !isInternal) {
     window.__hudSetForceDark(true, cfg.forceDarkSmart !== false);
-    document.addEventListener('DOMContentLoaded', window.__hudRefreshDark, { once: true });
-    window.addEventListener('load', window.__hudRefreshDark, { once: true });
-    setTimeout(window.__hudRefreshDark, 500);
+    document.addEventListener('DOMContentLoaded', function() {
+      if (hudBlockEmbeds && document.body) {
+        sweepBlockedEmbeds(document.body);
+        startEmbedObserver();
+      }
+      window.__hudRefreshDark();
+    }, { once: true });
+    window.addEventListener('load', function() {
+      if (hudBlockEmbeds && document.body) sweepBlockedEmbeds(document.body);
+      window.__hudRefreshDark();
+      setTimeout(function() {
+        if (hudBlockEmbeds && document.body) sweepBlockedEmbeds(document.body);
+        if (hudDarkApplied && document.body) bumpDarkGenAndRescan(12);
+      }, 750);
+    }, { once: true });
   } else {
     const preCleanup = document.getElementById('__hud_pre_dark');
     if (preCleanup) preCleanup.remove();
     notifyNativeDarkReady();
   }
+
+  // Stop here inside sub-frames (iframes only run Force Dark!)
+  if (isSubFrame) return;
 
   // ---------------------------------------------------------------------------
   // 5. BLOB & DATA URL DOWNLOAD SUPPORT
