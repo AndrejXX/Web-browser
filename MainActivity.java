@@ -9972,6 +9972,234 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         inBrowserToolsStrip.setVisibility(View.VISIBLE);
     }
 
+
+    private void saveCurrentPageAsSingleFileHtml() {
+        BrowserTab tab = getCurrentTab();
+        if (tab == null || tab.webView == null || TextUtils.isEmpty(tab.url) || tab.url.startsWith("file://")) {
+            Toast.makeText(this, "Open a web page to save as SingleFile HTML", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, "Exporting SingleFile HTML...", Toast.LENGTH_SHORT).show();
+        final String host = extractHost(tab.url);
+        final String baseName = (TextUtils.isEmpty(host) ? "page" : host).replaceAll("[^a-zA-Z0-9._-]", "_") + "_singlefile.html";
+
+        tab.webView.evaluateJavascript(
+                "(function(){try{return '<!DOCTYPE html>\\n' + document.documentElement.outerHTML;}catch(e){return '';}})()",
+                val -> {
+                    if (val == null || "null".equals(val) || val.length() < 20) {
+                        Toast.makeText(this, "Cannot serialize page HTML", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    try {
+                        String htmlStr = new JSONArray("[" + val + "]").getString(0);
+                        String dataUrl = "data:text/html;charset=utf-8," + URLEncoder.encode(htmlStr, "UTF-8").replace("+", "%20");
+                        saveDataUrlToDownloads(dataUrl, baseName);
+                    } catch (Exception e) {
+                        Toast.makeText(this, "SingleFile export failed", Toast.LENGTH_SHORT).show();
+                    }
+                }
+        );
+    }
+
+    // =========================================================================
+    // COLOR VOICE TIMER NATIVE BRIDGE & FOREGROUND SERVICE SYNC
+    // =========================================================================
+    @Override
+    public void onServiceStateChanged(String stateJson) {
+        pushTimerStateToTabs(stateJson);
+    }
+
+    @Override
+    public void onServiceTtsState(boolean speaking) {
+        pushTimerTtsStateToTabs(speaking);
+    }
+
+    private void pushTimerStateToTabs(String stateJson) {
+        if (stateJson == null) return;
+        final String js = "if (window.onNativeTimerSync) { window.onNativeTimerSync(" + JSONObject.quote(stateJson) + "); }";
+        runOnUiThread(() -> {
+            for (BrowserTab t : tabs) {
+                if (t.webView != null && t.url != null && t.url.contains("timer.html")) {
+                    t.webView.evaluateJavascript(js, null);
+                }
+            }
+        });
+    }
+
+    private void pushTimerTtsStateToTabs(boolean speaking) {
+        final String js = "if (window.onNativeTtsState) { window.onNativeTtsState(" + speaking + "); }";
+        runOnUiThread(() -> {
+            for (BrowserTab t : tabs) {
+                if (t.webView != null && t.url != null && t.url.contains("timer.html")) {
+                    t.webView.evaluateJavascript(js, null);
+                }
+            }
+        });
+    }
+
+    private void startTimerServiceCompat(Intent intent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ContextCompat.startForegroundService(this, intent);
+        } else {
+            startService(intent);
+        }
+    }
+
+    private class TimerNativeBridge {
+        @JavascriptInterface
+        public void speak(final String text, final String langTag, final String gender, final float fallbackPitch) {
+            if (TimerForegroundService.sMuted) return;
+            runOnUiThread(() -> {
+                if (timerTts != null && timerTtsReady) {
+                    Locale locale = Locale.forLanguageTag(langTag);
+                    timerTts.setLanguage(locale);
+                    boolean exactGenderMatch = TimerForegroundService.selectVoiceForGender(timerTts, locale, gender);
+                    boolean wantMale = "male".equalsIgnoreCase(gender);
+
+                    if (wantMale) {
+                        timerTts.setPitch(exactGenderMatch ? 1.0f : fallbackPitch);
+                        timerTts.setSpeechRate(exactGenderMatch ? 1.0f : 0.95f);
+                    } else {
+                        timerTts.setPitch(exactGenderMatch ? 1.0f : fallbackPitch);
+                        timerTts.setSpeechRate(1.0f);
+                    }
+
+                    android.os.Bundle params = new android.os.Bundle();
+                    params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
+                    params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f);
+                    timerTts.speak(text, TextToSpeech.QUEUE_FLUSH, params, "vt_" + System.currentTimeMillis());
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void stopSpeech() {
+            runOnUiThread(() -> {
+                if (timerTts != null) {
+                    timerTts.stop();
+                }
+                pushTimerTtsStateToTabs(false);
+            });
+        }
+
+        @JavascriptInterface
+        public void setKeepScreenOn(final boolean keepOn) {
+            runOnUiThread(() -> {
+                if (keepOn) {
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                } else {
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void startTimerService(
+                final String mode,
+                final long totalDurationMs,
+                final long currentMs,
+                final int announceIntervalSec,
+                final String voiceLang,
+                final String voiceGender,
+                final boolean muted
+        ) {
+            startTimerService(mode, totalDurationMs, currentMs, announceIntervalSec, voiceLang, voiceGender, muted, TimerForegroundService.sBgVoiceEnabled);
+        }
+
+        @JavascriptInterface
+        public void startTimerService(
+                final String mode,
+                final long totalDurationMs,
+                final long currentMs,
+                final int announceIntervalSec,
+                final String voiceLang,
+                final String voiceGender,
+                final boolean muted,
+                final boolean bgVoiceEnabled
+        ) {
+            runOnUiThread(() -> {
+                ensureNotificationPermissionIfNeeded();
+                Intent i = new Intent(MainActivity.this, TimerForegroundService.class);
+                i.setAction(TimerForegroundService.ACTION_START);
+                i.putExtra(TimerForegroundService.EXTRA_MODE, mode);
+                i.putExtra(TimerForegroundService.EXTRA_TOTAL_MS, totalDurationMs);
+                i.putExtra(TimerForegroundService.EXTRA_CURRENT_MS, currentMs);
+                i.putExtra(TimerForegroundService.EXTRA_INTERVAL_SEC, announceIntervalSec);
+                i.putExtra(TimerForegroundService.EXTRA_LANG, voiceLang);
+                i.putExtra(TimerForegroundService.EXTRA_GENDER, voiceGender);
+                i.putExtra(TimerForegroundService.EXTRA_MUTED, muted);
+                i.putExtra(TimerForegroundService.EXTRA_BG_VOICE, bgVoiceEnabled);
+                startTimerServiceCompat(i);
+            });
+        }
+
+        @JavascriptInterface
+        public void pauseTimerService() {
+            runOnUiThread(() -> {
+                if (!TimerForegroundService.sActive) return;
+                Intent i = new Intent(MainActivity.this, TimerForegroundService.class);
+                i.setAction(TimerForegroundService.ACTION_PAUSE);
+                startService(i);
+            });
+        }
+
+        @JavascriptInterface
+        public void stopTimerService() {
+            runOnUiThread(() -> {
+                Intent i = new Intent(MainActivity.this, TimerForegroundService.class);
+                i.setAction(TimerForegroundService.ACTION_STOP);
+                startService(i);
+            });
+        }
+
+        @JavascriptInterface
+        public void updateTimerSettings(
+                final int announceIntervalSec,
+                final String voiceLang,
+                final String voiceGender,
+                final boolean muted
+        ) {
+            updateTimerSettings(announceIntervalSec, voiceLang, voiceGender, muted, TimerForegroundService.sBgVoiceEnabled);
+        }
+
+        @JavascriptInterface
+        public void updateTimerSettings(
+                final int announceIntervalSec,
+                final String voiceLang,
+                final String voiceGender,
+                final boolean muted,
+                final boolean bgVoiceEnabled
+        ) {
+            TimerForegroundService.sAnnounceIntervalSec = Math.max(5, announceIntervalSec);
+            if ("hr".equals(voiceLang) || "en".equals(voiceLang)) TimerForegroundService.sVoiceLang = voiceLang;
+            if ("male".equals(voiceGender) || "female".equals(voiceGender)) TimerForegroundService.sVoiceGender = voiceGender;
+            TimerForegroundService.sMuted = muted;
+            TimerForegroundService.sBgVoiceEnabled = bgVoiceEnabled;
+
+            runOnUiThread(() -> {
+                if (muted && timerTts != null) {
+                    timerTts.stop();
+                    pushTimerTtsStateToTabs(false);
+                }
+                if (TimerForegroundService.sActive) {
+                    Intent i = new Intent(MainActivity.this, TimerForegroundService.class);
+                    i.setAction(TimerForegroundService.ACTION_UPDATE_SETTINGS);
+                    i.putExtra(TimerForegroundService.EXTRA_INTERVAL_SEC, announceIntervalSec);
+                    i.putExtra(TimerForegroundService.EXTRA_LANG, voiceLang);
+                    i.putExtra(TimerForegroundService.EXTRA_GENDER, voiceGender);
+                    i.putExtra(TimerForegroundService.EXTRA_MUTED, muted);
+                    i.putExtra(TimerForegroundService.EXTRA_BG_VOICE, bgVoiceEnabled);
+                    startService(i);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String getTimerStateJson() {
+            return TimerForegroundService.buildStateJson(false);
+        }
+    }
+
     private String fetchGoogleTranslation(String text, String targetLang) {
         HttpURLConnection conn = null;
         try {
