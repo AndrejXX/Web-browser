@@ -9872,9 +9872,17 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     }
 
     private void toggleInBrowserToolsStrip() {
+        dismissUrlOverlayPanel();
+        closeFindBar();
+        setBottomBarAutoHidden(false);
         inBrowserToolsStripVisible = !inBrowserToolsStripVisible;
         renderInBrowserToolsStrip();
         updateBottomBarUi();
+        if (rootLayout != null) {
+            rootLayout.requestLayout();
+            rootLayout.invalidate();
+        }
+        Toast.makeText(this, inBrowserToolsStripVisible ? "Tools bar opened" : "Tools bar closed", Toast.LENGTH_SHORT).show();
     }
 
     private void renderInBrowserToolsStrip() {
@@ -9892,12 +9900,21 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         final String host = extractHost(tab.url);
 
         inBrowserToolsStrip.setBackgroundColor(cSurface());
+        inBrowserToolsStrip.setPadding(dp(6), dp(5), dp(6), dp(5));
+
+        android.widget.HorizontalScrollView hScroll = new android.widget.HorizontalScrollView(this);
+        hScroll.setHorizontalScrollBarEnabled(false);
+        hScroll.setFillViewport(true);
+
+        LinearLayout innerRow = new LinearLayout(this);
+        innerRow.setOrientation(LinearLayout.HORIZONTAL);
+        innerRow.setGravity(Gravity.CENTER_VERTICAL);
 
         for (final String tid : menuToolsOrder) {
             String icon = menuTopIconFor(tid, false);
             String label = menuTopLabelFor(tid, false);
-            TextView pill = makeBarButton(icon + " " + label, 10.5f, cText());
-            pill.setPadding(dp(9), dp(5), dp(9), dp(5));
+            TextView pill = makeBarButton(icon + " " + label, 11f, cText());
+            pill.setPadding(dp(11), dp(6), dp(11), dp(6));
             pill.setSingleLine(true);
 
             boolean activeTint = false;
@@ -9961,15 +9978,27 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             }
 
             pill.setTextColor(activeTint ? cOnPrimary() : cText());
-            pill.setBackground(pillBg(activeTint ? cPrimary() : cSurfaceAlt(), cBorder(), 1, 12));
+            pill.setBackground(pillBg(activeTint ? cPrimary() : cSurfaceAlt(), cBorder(), 1, 14));
             pill.setOnClickListener(click);
 
-            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, dp(32), 1f);
-            pLp.setMargins(dp(2), 0, dp(2), 0);
-            inBrowserToolsStrip.addView(pill, pLp);
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)
+            );
+            pLp.setMargins(dp(3), 0, dp(3), 0);
+            innerRow.addView(pill, pLp);
         }
 
+        hScroll.addView(innerRow, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        inBrowserToolsStrip.addView(hScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
         inBrowserToolsStrip.setVisibility(View.VISIBLE);
+        inBrowserToolsStrip.bringToFront();
+        inBrowserToolsStrip.requestLayout();
+        inBrowserToolsStrip.invalidate();
     }
 
 
