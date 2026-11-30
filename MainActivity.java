@@ -338,7 +338,6 @@ public class MainActivity extends AppCompatActivity {
     private boolean copiedTextRevealed = false;
     private String currentClipboardText = "";
     private boolean urlUserTyped = false;
-    private final Map<String, Bitmap> faviconCache = new ConcurrentHashMap<>();
     private final Set<String> dismissedAutocompleteUrls = new HashSet<>();
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
@@ -1438,7 +1437,6 @@ public class MainActivity extends AppCompatActivity {
         if (h.equals("reddit.com") || h.endsWith(".reddit.com")) return Color.parseColor("#ff4500");
         if (h.equals("amazon.com") || h.endsWith(".amazon.com")) return Color.parseColor("#f97316");
         if (h.equals("ebay.com") || h.endsWith(".ebay.com")) return Color.parseColor("#2563eb");
-        if (h.equals("telegram.org") || h.endsWith(".telegram.org") || h.equals("t.me")) return Color.parseColor("#229ed9");
 
         int[] palette = new int[] {
                 Color.parseColor("#3b82f6"), Color.parseColor("#ef4444"), Color.parseColor("#10b981"),
@@ -1456,57 +1454,6 @@ public class MainActivity extends AppCompatActivity {
 
     private int tintBrandColor(int color, int alpha) {
         return Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color));
-    }
-
-    private void loadFaviconIntoView(
-            final String host,
-            final ImageView imgView,
-            final TextView letterView,
-            final FrameLayout boxHolder,
-            final int brandColor,
-            final boolean isCustomColor
-    ) {
-        if (TextUtils.isEmpty(host)) return;
-        imgView.setTag(host);
-        final int tintBg = tintBrandColor(brandColor, isCustomColor ? 87 : 51);
-        final int tintBorder = tintBrandColor(brandColor, isCustomColor ? 170 : 85);
-        Bitmap cached = faviconCache.get(host);
-        if (cached != null) {
-            imgView.setImageBitmap(cached);
-            imgView.setVisibility(View.VISIBLE);
-            letterView.setVisibility(View.GONE);
-            boxHolder.setBackground(pillBg(tintBg, tintBorder, 1, 12));
-            return;
-        }
-        bgExecutor.execute(() -> {
-            HttpURLConnection conn = null;
-            try {
-                String favUrl = "https://www.google.com/s2/favicons?domain=" + URLEncoder.encode(host, "UTF-8") + "&sz=128";
-                conn = (HttpURLConnection) new URL(favUrl).openConnection();
-                conn.setConnectTimeout(4500);
-                conn.setReadTimeout(4500);
-                conn.setRequestProperty("User-Agent", UA_ANDROID_CHROME);
-                if (conn.getResponseCode() == 200) {
-                    try (InputStream is = conn.getInputStream()) {
-                        Bitmap bmp = BitmapFactory.decodeStream(is);
-                        if (bmp != null && bmp.getWidth() > 0 && bmp.getHeight() > 0) {
-                            faviconCache.put(host, bmp);
-                            runOnUiThread(() -> {
-                                if (host.equals(imgView.getTag())) {
-                                    imgView.setImageBitmap(bmp);
-                                    imgView.setVisibility(View.VISIBLE);
-                                    letterView.setVisibility(View.GONE);
-                                    boxHolder.setBackground(pillBg(tintBg, tintBorder, 1, 12));
-                                }
-                            });
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
-            } finally {
-                if (conn != null) conn.disconnect();
-            }
-        });
     }
 
     private void populateQuickDialOverlayGrid() {
@@ -1573,7 +1520,7 @@ public class MainActivity extends AppCompatActivity {
                     navigateCurrentTab(url);
                 });
 
-                // Generic letter icon matching home.html (44dp rounded square, 12dp radius, white bold letter)
+                // Generic letter icon matching home.html (44dp rounded square, 12dp radius, solid brand/custom color, white bold letter)
                 FrameLayout avatarBox = new FrameLayout(this);
                 avatarBox.setBackground(pillBg(brandColor, Color.argb(26, 255, 255, 255), 1, 12));
 
@@ -1581,20 +1528,11 @@ public class MainActivity extends AppCompatActivity {
                 tvLetter.setText(letter);
                 tvLetter.setTextColor(Color.WHITE);
                 tvLetter.setTypeface(Typeface.DEFAULT_BOLD);
-                tvLetter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+                tvLetter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
                 tvLetter.setGravity(Gravity.CENTER);
                 avatarBox.addView(tvLetter, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
                 ));
-
-                ImageView ivFav = new ImageView(this);
-                ivFav.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                ivFav.setVisibility(View.GONE);
-                FrameLayout.LayoutParams imgLp = new FrameLayout.LayoutParams(dp(28), dp(28));
-                imgLp.gravity = Gravity.CENTER;
-                avatarBox.addView(ivFav, imgLp);
-
-                loadFaviconIntoView(host, ivFav, tvLetter, avatarBox, brandColor, hasCustomColor);
 
                 tile.addView(avatarBox, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
