@@ -1,27 +1,11 @@
 <!DOCTYPE html>
-<html lang="hr" data-ui-theme="dark" data-dark-style="black">
+<html lang="en" data-ui-theme="dark" data-dark-style="gray">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Web Browser</title>
   <style>
     :root,
-    [data-ui-theme="dark"][data-dark-style="black"] {
-      --bg: #000000;
-      --grid: rgba(200, 204, 208, 0.04);
-      --surface: #0a0a0a;
-      --surface-alt: #161618;
-      --border: #2c2f34;
-      --border-strong: #4a4e56;
-      --primary: #d4d8dc;
-      --on-primary: #000000;
-      --accent-mint: #34d399;
-      --secondary: #9ca3af;
-      --text: #d4d8dc;
-      --text-soft: #a3a8b0;
-      --muted: #727780;
-    }
-
     [data-ui-theme="dark"][data-dark-style="gray"] {
       --bg: #16181c;
       --grid: rgba(212, 216, 220, 0.035);
@@ -36,6 +20,22 @@
       --text: #dde1e6;
       --text-soft: #b6bcc6;
       --muted: #8b929e;
+    }
+
+    [data-ui-theme="dark"][data-dark-style="black"] {
+      --bg: #000000;
+      --grid: rgba(200, 204, 208, 0.04);
+      --surface: #0a0a0a;
+      --surface-alt: #161618;
+      --border: #2c2f34;
+      --border-strong: #4a4e56;
+      --primary: #d4d8dc;
+      --on-primary: #000000;
+      --accent-mint: #34d399;
+      --secondary: #9ca3af;
+      --text: #d4d8dc;
+      --text-soft: #a3a8b0;
+      --muted: #727780;
     }
 
     [data-ui-theme="light"] {
@@ -225,12 +225,29 @@
       text-align: center;
     }
 
+    .tile-edit {
+      position: absolute;
+      top: 4px;
+      left: 4px;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+      color: var(--accent-mint);
+      font-size: 10.5px;
+      font-weight: 900;
+      display: none;
+      place-items: center;
+      cursor: pointer;
+    }
+
     .tile-del {
       position: absolute;
       top: 4px;
       right: 4px;
-      width: 18px;
-      height: 18px;
+      width: 20px;
+      height: 20px;
       border-radius: 50%;
       border: 1px solid var(--border-strong);
       background: var(--bg);
@@ -239,6 +256,7 @@
       font-weight: 900;
       display: none;
       place-items: center;
+      cursor: pointer;
     }
 
     .tile-move-row {
@@ -264,6 +282,7 @@
       cursor: pointer;
     }
 
+    body.edit-mode .tile-edit { display: grid; }
     body.edit-mode .tile-del { display: grid; }
     body.edit-mode .tile-move-row { display: flex; }
 
@@ -306,6 +325,47 @@
       outline: none;
     }
 
+    .color-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--muted);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      margin-top: 2px;
+    }
+
+    .color-grid {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 8px;
+      padding: 2px 0;
+    }
+
+    .color-swatch {
+      width: 100%;
+      aspect-ratio: 1;
+      border-radius: 9px;
+      border: 2px solid transparent;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      font-size: 10px;
+      font-weight: 800;
+      color: var(--text);
+      background: var(--bg);
+    }
+
+    .color-swatch.auto-swatch {
+      border-color: var(--border);
+      font-size: 9px;
+    }
+
+    .color-swatch.selected {
+      border-color: #ffffff;
+      transform: scale(1.08);
+      box-shadow: 0 0 0 2px var(--accent-mint);
+    }
+
     .modal-actions {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -332,7 +392,7 @@
         <div class="brand-icon">W</div>
         <div>
           <div class="brand-title">Web Browser</div>
-          <div class="brand-sub">AMOLED Edition</div>
+          <div class="brand-sub">Dark Edition</div>
         </div>
       </div>
       <button type="button" class="shield-badge" id="shieldBadge" onclick="toggleAdblockFromHome()">⊘ AdBlock ON</button>
@@ -342,23 +402,25 @@
       <div class="section-head">
         <span class="section-title">Speed Dial</span>
         <div style="display:flex;gap:6px;">
-          <button type="button" class="add-btn" onclick="toggleEditMode()" id="editBtn">Uredi</button>
-          <button type="button" class="add-btn" onclick="openAddModal()">+ Dodaj</button>
+          <button type="button" class="add-btn" onclick="toggleEditMode()" id="editBtn">Edit</button>
+          <button type="button" class="add-btn" onclick="openAddModal()">+ Add</button>
         </div>
       </div>
       <div class="grid" id="dialGrid"></div>
     </div>
   </div>
 
-  <!-- Add Speed Dial Modal -->
+  <!-- Add / Edit Speed Dial Modal -->
   <div class="modal-bg" id="addModal">
     <div class="modal">
-      <h3>Dodaj u Speed Dial</h3>
-      <input type="text" id="siteTitle" placeholder="Naziv (npr. Njuškalo)" />
-      <input type="text" id="siteUrl" placeholder="URL (npr. njuskalo.hr)" />
+      <h3 id="modalTitle">Add to Speed Dial</h3>
+      <input type="text" id="siteTitle" placeholder="Name (e.g. Reddit)" />
+      <input type="text" id="siteUrl" placeholder="URL (e.g. reddit.com)" />
+      <div class="color-label">Icon color</div>
+      <div class="color-grid" id="colorGrid"></div>
       <div class="modal-actions">
-        <button type="button" class="m-btn m-cancel" onclick="closeAddModal()">Odustani</button>
-        <button type="button" class="m-btn m-save" onclick="saveShortcut()">Spremi</button>
+        <button type="button" class="m-btn m-cancel" onclick="closeAddModal()">Cancel</button>
+        <button type="button" class="m-btn m-save" onclick="saveShortcut()">Save</button>
       </div>
     </div>
   </div>
@@ -372,7 +434,7 @@
       { title: 'Jutarnji', url: 'https://www.jutarnji.hr' },
       { title: 'Njuškalo', url: 'https://www.njuskalo.hr' },
       { title: 'GitHub', url: 'https://github.com' },
-      { title: 'Wikipedia', url: 'https://hr.wikipedia.org' }
+      { title: 'Wikipedia', url: 'https://en.wikipedia.org' }
     ];
 
     const BRAND_COLORS = {
@@ -385,6 +447,7 @@
       'njuskalo.hr': '#eab308',
       'github.com': '#6366f1',
       'wikipedia.org': '#0d9488',
+      'en.wikipedia.org': '#0d9488',
       'hr.wikipedia.org': '#0d9488',
       '24sata.hr': '#dc2626',
       'vecernji.hr': '#b91c1c',
@@ -399,6 +462,14 @@
       '#3b82f6', '#ef4444', '#10b981', '#f59e0b',
       '#8b5cf6', '#ec4899', '#06b6d4', '#f97316', '#22c55e', '#6366f1'
     ];
+
+    const ICON_COLOR_CHOICES = [
+      '', '#3b82f6', '#ef4444', '#10b981', '#34d399', '#f59e0b', '#f97316',
+      '#8b5cf6', '#ec4899', '#06b6d4', '#0d9488', '#6366f1', '#64748b', '#e5e7eb'
+    ];
+
+    let editingIndex = -1;
+    let selectedColor = '';
 
     function getHost(url) {
       try {
@@ -422,10 +493,30 @@
       return FALLBACK_PALETTE[Math.abs(hash) % FALLBACK_PALETTE.length];
     }
 
-    function hexToTint(hex) {
+    function hexToTint(hex, alpha) {
       const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
       if (!m) return 'rgba(255,255,255,0.08)';
-      return 'rgba(' + parseInt(m[1], 16) + ',' + parseInt(m[2], 16) + ',' + parseInt(m[3], 16) + ',0.20)';
+      return 'rgba(' + parseInt(m[1], 16) + ',' + parseInt(m[2], 16) + ',' + parseInt(m[3], 16) + ',' + (alpha || 0.22) + ')';
+    }
+
+    function renderColorPicker() {
+      const cg = document.getElementById('colorGrid');
+      cg.innerHTML = '';
+      ICON_COLOR_CHOICES.forEach(hex => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'color-swatch' + (hex === '' ? ' auto-swatch' : '') + (selectedColor.toLowerCase() === hex.toLowerCase() ? ' selected' : '');
+        if (hex === '') {
+          btn.textContent = 'Auto';
+        } else {
+          btn.style.backgroundColor = hex;
+        }
+        btn.onclick = () => {
+          selectedColor = hex;
+          renderColorPicker();
+        };
+        cg.appendChild(btn);
+      });
     }
 
     window.__hudSetUiTheme = function(isDark) {
@@ -433,7 +524,7 @@
     };
 
     window.__hudSetDarkStyle = function(styleName) {
-      document.documentElement.setAttribute('data-dark-style', styleName === 'gray' ? 'gray' : 'black');
+      document.documentElement.setAttribute('data-dark-style', styleName === 'black' ? 'black' : 'gray');
     };
 
     window.__hudSetAdblockBadge = function(enabled) {
@@ -448,7 +539,7 @@
         if (window.HudBridge && typeof window.HudBridge.getUiState === 'function') {
           const st = JSON.parse(window.HudBridge.getUiState());
           window.__hudSetUiTheme(Boolean(st.darkTheme));
-          window.__hudSetDarkStyle(st.darkBgStyle || 'black');
+          window.__hudSetDarkStyle(st.darkBgStyle || 'gray');
           window.__hudSetAdblockBadge(Boolean(st.globalAdblock));
         }
       } catch (e) {}
@@ -491,16 +582,32 @@
     function toggleEditMode() {
       document.body.classList.toggle('edit-mode');
       document.getElementById('editBtn').textContent =
-        document.body.classList.contains('edit-mode') ? 'Gotovo' : 'Uredi';
+        document.body.classList.contains('edit-mode') ? 'Done' : 'Edit';
     }
 
     function openAddModal() {
+      editingIndex = -1;
+      selectedColor = '';
+      document.getElementById('modalTitle').textContent = 'Add to Speed Dial';
       document.getElementById('siteTitle').value = '';
       document.getElementById('siteUrl').value = '';
+      renderColorPicker();
+      document.getElementById('addModal').classList.add('open');
+    }
+
+    function openEditShortcutModal(e, idx, item) {
+      if (e) e.stopPropagation();
+      editingIndex = idx;
+      selectedColor = (item && item.color) ? item.color : '';
+      document.getElementById('modalTitle').textContent = 'Edit Shortcut';
+      document.getElementById('siteTitle').value = item.title || '';
+      document.getElementById('siteUrl').value = item.url || '';
+      renderColorPicker();
       document.getElementById('addModal').classList.add('open');
     }
 
     function closeAddModal() {
+      editingIndex = -1;
       document.getElementById('addModal').classList.remove('open');
     }
 
@@ -510,24 +617,34 @@
       if (!url) return;
       if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
       const finalTitle = title || url.replace(/^https?:\/\/(www\.)?/i, '').split('/')[0];
-      if (window.HudBridge && typeof window.HudBridge.addSpeedDial === 'function') {
-        window.HudBridge.addSpeedDial(finalTitle, url);
+
+      const items = loadDials().slice();
+      const entry = { title: finalTitle, url: url };
+      if (selectedColor) entry.color = selectedColor;
+
+      if (editingIndex >= 0 && editingIndex < items.length) {
+        items[editingIndex] = entry;
+      } else {
+        items.push(entry);
       }
+      saveDials(items);
       closeAddModal();
       renderDials();
     }
 
-    function deleteShortcut(e, url) {
+    function deleteShortcut(e, idx) {
       e.stopPropagation();
-      if (window.HudBridge && typeof window.HudBridge.removeSpeedDial === 'function') {
-        window.HudBridge.removeSpeedDial(url);
+      const items = loadDials().slice();
+      if (idx >= 0 && idx < items.length) {
+        items.splice(idx, 1);
+        saveDials(items);
       }
       renderDials();
     }
 
     function moveShortcut(e, index, delta) {
       e.stopPropagation();
-      const items = loadDials();
+      const items = loadDials().slice();
       if (!items.length) return;
       const rawTarget = index + delta;
       const target = Math.max(0, Math.min(items.length - 1, rawTarget));
@@ -546,33 +663,42 @@
         const div = document.createElement('div');
         div.className = 'tile';
         div.onclick = () => {
-          if (!document.body.classList.contains('edit-mode')) navigateTo(item.url);
+          if (document.body.classList.contains('edit-mode')) {
+            openEditShortcutModal(null, idx, item);
+          } else {
+            navigateTo(item.url);
+          }
         };
         const host = getHost(item.url);
-        const accent = getColorForHost(host, item.title);
+        const customCol = (item.color && /^#[0-9a-f]{6}$/i.test(item.color)) ? item.color : '';
+        const accent = customCol || getColorForHost(host, item.title);
         const letter = (item.title || host || '?').trim().charAt(0).toUpperCase();
         const faviconUrl = host ? ('https://www.google.com/s2/favicons?domain=' + encodeURIComponent(host) + '&sz=128') : '';
 
         div.innerHTML =
-          '<button type="button" class="tile-del">×</button>' +
+          '<button type="button" class="tile-edit" title="Edit name & color">✎</button>' +
+          '<button type="button" class="tile-del" title="Remove">×</button>' +
           '<div class="tile-avatar">' +
             '<img alt="" referrerpolicy="no-referrer" />' +
             '<span class="tile-letter"></span>' +
           '</div>' +
           '<div class="tile-name"></div>' +
           '<div class="tile-move-row">' +
-            '<button type="button" class="tile-mv mv-left" title="Pomakni lijevo">◀</button>' +
-            '<button type="button" class="tile-mv mv-right" title="Pomakni desno">▶</button>' +
-            '<button type="button" class="tile-mv mv-up" title="Red iznad">▲</button>' +
-            '<button type="button" class="tile-mv mv-down" title="Red ispod">▼</button>' +
+            '<button type="button" class="tile-mv mv-left" title="Move left">◀</button>' +
+            '<button type="button" class="tile-mv mv-right" title="Move right">▶</button>' +
+            '<button type="button" class="tile-mv mv-up" title="Move up">▲</button>' +
+            '<button type="button" class="tile-mv mv-down" title="Move down">▼</button>' +
           '</div>';
 
         const avatar = div.querySelector('.tile-avatar');
         const img = avatar.querySelector('img');
         const span = avatar.querySelector('.tile-letter');
         span.textContent = letter;
-        avatar.style.backgroundColor = hexToTint(accent);
-        avatar.style.borderColor = accent + '55';
+        avatar.style.backgroundColor = customCol ? hexToTint(accent, 0.34) : hexToTint(accent, 0.20);
+        avatar.style.borderColor = accent + (customCol ? 'aa' : '55');
+        if (customCol) {
+          div.style.borderColor = accent + '55';
+        }
 
         if (faviconUrl) {
           img.onerror = function() {
@@ -587,7 +713,8 @@
         }
 
         div.querySelector('.tile-name').textContent = item.title;
-        div.querySelector('.tile-del').onclick = (ev) => deleteShortcut(ev, item.url);
+        div.querySelector('.tile-edit').onclick = (ev) => openEditShortcutModal(ev, idx, item);
+        div.querySelector('.tile-del').onclick = (ev) => deleteShortcut(ev, idx);
         div.querySelector('.mv-left').onclick = (ev) => moveShortcut(ev, idx, -1);
         div.querySelector('.mv-right').onclick = (ev) => moveShortcut(ev, idx, 1);
         div.querySelector('.mv-up').onclick = (ev) => moveShortcut(ev, idx, -4);

@@ -372,12 +372,12 @@
   }
 
   function isPhotoBgElement(el, bgImg) {
-    if (!bgImg || bgImg === 'none' || !/url\(/i.test(bgImg)) return false;
+    if (!bgImg || bgImg === 'none' || bgImg.indexOf('url(') === -1) return false;
     if (STRUCTURAL_TAGS.has(el.tagName)) return false;
     try {
-      const r = el.getBoundingClientRect();
-      if (r.width < 64 || r.height < 42) return false;
-      return true;
+      const w = el.offsetWidth || 0;
+      const h = el.offsetHeight || 0;
+      return w >= 64 && h >= 42;
     } catch (e) {
       return false;
     }
@@ -505,17 +505,107 @@
     return isColoredBg;
   }
 
-  function walkAndDarken(rootEl, inheritedColored) {
+  let darkProcessed = new WeakSet();
+  let darkQueue = [];
+  let darkQueueIdx = 0;
+  let darkQueueRaf = 0;
+
+  function processDarkQueue() {
+    darkQueueRaf = 0;
+    if (!hudDarkApplied) {
+      darkQueue = [];
+      darkQueueIdx = 0;
+      return;
+    }
+    const t0 = performance.now();
+    const budgetMs = 10;
+    while (darkQueueIdx < darkQueue.length) {
+      const item = darkQueue[darkQueueIdx++];
+      const el = item[0];
+      let inheritedColored = item[1];
+      if (!el || !el.isConnected || el.nodeType !== 1) continue;
+      if (SKIP_TAGS.has(el.tagName) || isHudOwnEl(el)) continue;
+
+      let isColored = inheritedColored;
+      if (!darkProcessed.has(el)) {
+        isColored = darkenNode(el, inheritedColored);
+        darkProcessed.add(el);
+      } else if (el.getAttribute('data-hud-cbg') === '1') {
+        isColored = true;
+      }
+
+      const children = el.children;
+      if (children && children.length > 0) {
+        for (let i = 0; i < children.length; i++) {
+          const ch = children[i];
+          if (ch && ch.nodeType === 1 && !SKIP_TAGS.has(ch.tagName)) {
+            darkQueue.push([ch, isColored]);
+          }
+        }
+      }
+
+      if ((darkQueueIdx & 31) === 0 && (performance.now() - t0) >= budgetMs) {
+        darkQueueRaf = requestAnimationFrame(processDarkQueue);
+        return;
+      }
+    }
+    darkQueue = [];
+    darkQueueIdx = 0;
+  }
+
+  function enqueueDarkSubtree(rootEl, inheritedColored, immediateMs) {
     if (!rootEl || rootEl.nodeType !== 1) return;
     if (SKIP_TAGS.has(rootEl.tagName) || isHudOwnEl(rootEl)) return;
-    const isColored = darkenNode(rootEl, inheritedColored);
-    const children = rootEl.children;
-    for (let i = 0; i < children.length; i++) {
-      walkAndDarken(children[i], isColored);
+    if (darkQueue.length > 25000) return; // safety cap on massive DOMs
+    darkQueue.push([rootEl, Boolean(inheritedColored)]);
+    if (immediateMs && immediateMs > 0) {
+      const t0 = performance.now();
+      while (darkQueueIdx < darkQueue.length && (performance.now() - t0) < immediateMs) {
+        const item = darkQueue[darkQueueIdx++];
+        const el = item[0];
+        let inh = item[1];
+        if (!el || !el.isConnected || el.nodeType !== 1) continue;
+        if (SKIP_TAGS.has(el.tagName) || isHudOwnEl(el)) continue;
+        let isCol = inh;
+        if (!darkProcessed.has(el)) {
+          isCol = darkenNode(el, inh);
+          darkProcessed.add(el);
+        } else if (el.getAttribute('data-hud-cbg') === '1') {
+          isCol = true;
+        }
+        const children = el.children;
+        if (children && children.length > 0) {
+          for (let i = 0; i < children.length; i++) {
+            const ch = children[i];
+            if (ch && ch.nodeType === 1 && !SKIP_TAGS.has(ch.tagName)) {
+              darkQueue.push([ch, isCol]);
+            }
+          }
+        }
+      }
+      if (darkQueueIdx >= darkQueue.length) {
+        darkQueue = [];
+        darkQueueIdx = 0;
+        return;
+      }
+    }
+    if (!darkQueueRaf) {
+      darkQueueRaf = requestAnimationFrame(processDarkQueue);
     }
   }
 
+  function cancelDarkQueue() {
+    if (darkQueueRaf) {
+      cancelAnimationFrame(darkQueueRaf);
+      darkQueueRaf = 0;
+    }
+    darkQueue = [];
+    darkQueueIdx = 0;
+  }
+
   function restoreAllDarkenedNodes() {
+    cancelDarkQueue();
+    darkProcessed = new WeakSet();
     document.querySelectorAll('[data-hud-obg]').forEach(el => {
       const orig = el.getAttribute('data-hud-obg');
       if (orig) el.style.setProperty('background-color', orig);
@@ -557,6 +647,7 @@
   let darkPendingNodes = new Set();
   let darkRafScheduled = false;
   let fullRescanTimer = null;
+  let styleRescanCount = 0;
 
   function notifyNativeDarkReady() {
     try {
@@ -568,13 +659,14 @@
 
   function scheduleFullDarkRescan() {
     if (!hudDarkDesired || isInternal) return;
-    if (fullRescanTimer) return;
+    if (styleRescanCount >= 3 || fullRescanTimer) return;
+    styleRescanCount++;
     fullRescanTimer = setTimeout(function() {
       fullRescanTimer = null;
-      if (typeof window.__hudRefreshDark === 'function') {
-        window.__hudRefreshDark();
+      if (hudDarkApplied && document.body) {
+        enqueueDarkSubtree(document.body, false, 0);
       }
-    }, 90);
+    }, 550);
   }
 
   function flushDarkPending() {
@@ -587,7 +679,7 @@
     darkPendingNodes.clear();
     for (let i = 0; i < batch.length; i++) {
       const node = batch[i];
-      if (!node || !node.isConnected) continue;
+      if (!node || !node.isConnected || darkProcessed.has(node)) continue;
       if (node.tagName === 'STYLE' || (node.tagName === 'LINK' && (node.rel || '').toLowerCase() === 'stylesheet')) {
         if (node.tagName === 'LINK') {
           node.addEventListener('load', scheduleFullDarkRescan, { once: true });
@@ -596,7 +688,7 @@
         continue;
       }
       const inColored = Boolean(node.parentElement && node.parentElement.closest && node.parentElement.closest('[data-hud-cbg="1"]'));
-      walkAndDarken(node, inColored);
+      enqueueDarkSubtree(node, inColored, 0);
     }
   }
 
@@ -604,19 +696,15 @@
     if (!darkObserver && document.body) {
       darkObserver = new MutationObserver(function(mutations) {
         if (!hudDarkApplied) return;
-        let attrChanged = false;
         for (let i = 0; i < mutations.length; i++) {
-          const m = mutations[i];
-          if (m.type === 'attributes') {
-            if (!isHudOwnEl(m.target)) attrChanged = true;
-            continue;
-          }
-          const added = m.addedNodes;
+          const added = mutations[i].addedNodes;
           for (let j = 0; j < added.length; j++) {
-            if (added[j].nodeType === 1) darkPendingNodes.add(added[j]);
+            const n = added[j];
+            if (n.nodeType === 1 && !darkProcessed.has(n) && !SKIP_TAGS.has(n.tagName)) {
+              darkPendingNodes.add(n);
+            }
           }
         }
-        if (attrChanged) scheduleFullDarkRescan();
         if (darkPendingNodes.size > 0 && !darkRafScheduled) {
           darkRafScheduled = true;
           requestAnimationFrame(flushDarkPending);
@@ -626,7 +714,7 @@
     }
     if (!headObserver && document.head) {
       headObserver = new MutationObserver(function(mutations) {
-        if (!hudDarkDesired) return;
+        if (!hudDarkDesired || styleRescanCount >= 3) return;
         for (let i = 0; i < mutations.length; i++) {
           const added = mutations[i].addedNodes;
           for (let j = 0; j < added.length; j++) {
@@ -670,6 +758,7 @@
   window.__hudSetForceDark = function(enabled, smartMode) {
     hudDarkDesired = Boolean(enabled);
     hudDarkSmart = smartMode !== false;
+    styleRescanCount = 0;
 
     const existing = document.getElementById('__hud_force_dark');
     if (existing) existing.remove();
@@ -707,8 +796,9 @@
     if (preDone) preDone.remove();
 
     hudDarkApplied = true;
+    darkProcessed = new WeakSet();
     if (document.body) {
-      walkAndDarken(document.body, false);
+      enqueueDarkSubtree(document.body, false, 16);
       startDarkObserver();
     }
     notifyNativeDarkReady();
@@ -732,7 +822,7 @@
       }
       const preClean = document.getElementById('__hud_pre_dark');
       if (preClean) preClean.remove();
-      walkAndDarken(document.body, false);
+      enqueueDarkSubtree(document.body, false, 0);
       startDarkObserver();
       notifyNativeDarkReady();
     } else {
@@ -742,12 +832,9 @@
 
   if (cfg.forceDark && !isInternal) {
     window.__hudSetForceDark(true, cfg.forceDarkSmart !== false);
-    document.addEventListener('DOMContentLoaded', window.__hudRefreshDark);
-    window.addEventListener('load', window.__hudRefreshDark);
-    setTimeout(window.__hudRefreshDark, 150);
-    setTimeout(window.__hudRefreshDark, 450);
-    setTimeout(window.__hudRefreshDark, 1100);
-    setTimeout(window.__hudRefreshDark, 2200);
+    document.addEventListener('DOMContentLoaded', window.__hudRefreshDark, { once: true });
+    window.addEventListener('load', window.__hudRefreshDark, { once: true });
+    setTimeout(window.__hudRefreshDark, 500);
   } else {
     const preCleanup = document.getElementById('__hud_pre_dark');
     if (preCleanup) preCleanup.remove();

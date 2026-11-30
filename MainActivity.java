@@ -296,6 +296,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean isFullScreenMode = false;
     private boolean isOneHandMode = false;
     private boolean autoHideBottomBar = false;
+    private int textZoomPercent = 100;
     private boolean bottomBarAutoHidden = false;
     private int scrollAccumY = 0;
     private long lastAutoHideToggleMs = 0L;
@@ -371,6 +372,7 @@ public class MainActivity extends AppCompatActivity {
         int blockedAds = 0;
         boolean isTranslated = false;
         String originalUrlBeforeTranslate = null;
+        boolean hudInjectedForLoad = false;
     }
 
     // Dynamic AMOLED Black / Dark Gray / Clean Light Palette Helpers
@@ -433,6 +435,7 @@ public class MainActivity extends AppCompatActivity {
         restoreLastSession = prefs.getBoolean("startup_restore_session", true);
         customHomeUrl = prefs.getString("custom_home_url", BUILTIN_HOME_URL);
         autoHideBottomBar = prefs.getBoolean("auto_hide_bottom_bar", false);
+        textZoomPercent = Math.max(70, Math.min(160, prefs.getInt("text_zoom_percent", 100)));
         darkBgStyle = "gray";
         reloadAdblockWhitelistCache();
         loadToolbarOrder();
@@ -1432,27 +1435,35 @@ public class MainActivity extends AppCompatActivity {
         setBottomBarAutoHidden(false);
         closeFindBar();
 
+        if (quickDialGridContainer != null) {
+            quickDialGridContainer.removeAllViews();
+            quickDialGridContainer.setVisibility(View.GONE);
+        }
+
         View sheet = urlOverlayPanel.findViewWithTag("overlay_sheet");
         if (sheet != null) sheet.setBackgroundColor(cBg());
-        if (copiedTextRow != null) {
-            copiedTextRow.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 14));
-        }
 
         currentClipboardText = readClipboardTextSafe();
         copiedTextRevealed = false;
         updateCopiedTextBarLabel();
 
-        if (showQuickDial) {
-            populateQuickDialOverlayGrid();
-            quickDialGridContainer.setVisibility(View.VISIBLE);
-            autocompleteContainer.setVisibility(View.GONE);
-        } else {
-            quickDialGridContainer.setVisibility(View.GONE);
-            autocompleteContainer.setVisibility(View.VISIBLE);
+        boolean hasClip = !TextUtils.isEmpty(currentClipboardText);
+        if (copiedTextRow != null) {
+            copiedTextRow.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 14));
+            copiedTextRow.setVisibility(hasClip ? View.VISIBLE : View.GONE);
         }
 
-        urlOverlayPanel.setVisibility(View.VISIBLE);
-        if (urlOverlayScroll != null) urlOverlayScroll.scrollTo(0, 0);
+        boolean hasAc = autocompleteContainer != null && autocompleteContainer.getChildCount() > 0 && !showQuickDial;
+        if (autocompleteContainer != null) {
+            autocompleteContainer.setVisibility(hasAc ? View.VISIBLE : View.GONE);
+        }
+
+        if (hasClip || hasAc) {
+            urlOverlayPanel.setVisibility(View.VISIBLE);
+            if (urlOverlayScroll != null) urlOverlayScroll.scrollTo(0, 0);
+        } else {
+            urlOverlayPanel.setVisibility(View.GONE);
+        }
     }
 
     private void dismissUrlOverlayPanel() {
@@ -1475,8 +1486,12 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateAutocompleteSuggestions(String query) {
         if (autocompleteContainer == null || urlOverlayPanel == null) return;
+        if (quickDialGridContainer != null) {
+            quickDialGridContainer.setVisibility(View.GONE);
+        }
         String q = query.toLowerCase(Locale.ROOT).trim();
         if (q.length() < 1) {
+            autocompleteContainer.removeAllViews();
             showUrlOverlayPanel(true);
             return;
         }
@@ -1498,17 +1513,17 @@ public class MainActivity extends AppCompatActivity {
 
         autocompleteContainer.removeAllViews();
         if (matches.isEmpty()) {
-            // Keep Quick Dial visible if no matches yet so screen stays useful
             showUrlOverlayPanel(true);
             return;
         }
 
         View sheet = urlOverlayPanel.findViewWithTag("overlay_sheet");
         if (sheet != null) sheet.setBackgroundColor(cBg());
+        boolean hasClip = !TextUtils.isEmpty(currentClipboardText);
         if (copiedTextRow != null) {
             copiedTextRow.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 14));
+            copiedTextRow.setVisibility(hasClip ? View.VISIBLE : View.GONE);
         }
-        if (quickDialGridContainer != null) quickDialGridContainer.setVisibility(View.GONE);
 
         int count = Math.min(8, matches.size());
         for (int i = 0; i < count; i++) {
@@ -2604,6 +2619,16 @@ public class MainActivity extends AppCompatActivity {
         Toast.makeText(this, nextGbot ? "Googlebot ON" : "Googlebot OFF (Android Chrome)", Toast.LENGTH_SHORT).show();
     }
 
+    private void applyTextZoomToAllTabs() {
+        textZoomPercent = Math.max(70, Math.min(160, textZoomPercent));
+        prefs.edit().putInt("text_zoom_percent", textZoomPercent).apply();
+        for (BrowserTab t : tabs) {
+            if (t.webView != null && !BUILTIN_HOME_URL.equals(t.url)) {
+                t.webView.getSettings().setTextZoom(textZoomPercent);
+            }
+        }
+    }
+
     private void applyForceDarkToAllTabs() {
         for (BrowserTab t : tabs) {
             if (t.webView != null && !BUILTIN_HOME_URL.equals(t.url)) {
@@ -2688,7 +2713,7 @@ public class MainActivity extends AppCompatActivity {
             if (pageCoverView != null) pageCoverView.setVisibility(View.GONE);
             hideCoverRunnable = null;
         };
-        uiHandler.postDelayed(hideCoverRunnable, 800L);
+        uiHandler.postDelayed(hideCoverRunnable, 320L);
     }
 
     private void hidePageDarkCover(long delayMs) {
@@ -2732,6 +2757,7 @@ public class MainActivity extends AppCompatActivity {
         wv.backgroundPlayEnabled = globalBackgroundPlay;
         wv.scrollListener = (scrollY, dy) -> handleWebViewScroll(tab, scrollY, dy);
         wv.setBackgroundColor(cBg());
+        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         wv.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ));
@@ -2749,6 +2775,10 @@ public class MainActivity extends AppCompatActivity {
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setAllowFileAccess(true);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        s.setTextZoom(textZoomPercent);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            s.setOffscreenPreRaster(false);
+        }
         if (incognito) {
             s.setCacheMode(WebSettings.LOAD_NO_CACHE);
             s.setSaveFormData(false);
@@ -2841,6 +2871,7 @@ public class MainActivity extends AppCompatActivity {
             public void onPageStarted(WebView view, String loadedUrl, Bitmap favicon) {
                 tab.url = loadedUrl;
                 tab.blockedAds = 0;
+                tab.hudInjectedForLoad = false;
                 if (!loadedUrl.contains("translate.google.com/translate") && !loadedUrl.contains(".translate.goog")) {
                     tab.isTranslated = false;
                 }
@@ -2857,7 +2888,9 @@ public class MainActivity extends AppCompatActivity {
                 if (BUILTIN_HOME_URL.equals(loadedUrl)) {
                     if (tab == getCurrentTab()) hidePageDarkCover(0L);
                 } else {
+                    tab.hudInjectedForLoad = true;
                     injectHudScript(tab);
+                    if (tab == getCurrentTab()) hidePageDarkCover(45L);
                 }
             }
 
@@ -2874,13 +2907,11 @@ public class MainActivity extends AppCompatActivity {
                     view.evaluateJavascript("if(window.__hudSetAdblockBadge){window.__hudSetAdblockBadge(" + globalAdblockEnabled + ");}", null);
                     if (tab == getCurrentTab()) hidePageDarkCover(0L);
                 } else {
-                    injectHudScript(tab);
-                    uiHandler.postDelayed(() -> {
-                        if (tab.webView != null && !BUILTIN_HOME_URL.equals(tab.url)) {
-                            tab.webView.evaluateJavascript("if(window.__hudRefreshDark){window.__hudRefreshDark();}", null);
-                        }
-                    }, 450L);
-                    if (tab == getCurrentTab()) hidePageDarkCover(80L);
+                    if (!tab.hudInjectedForLoad) {
+                        tab.hudInjectedForLoad = true;
+                        injectHudScript(tab);
+                    }
+                    if (tab == getCurrentTab()) hidePageDarkCover(30L);
                     if (!tab.incognito && !loadedUrl.contains("translate.google.com/translate")) {
                         recordHistory(tab.title, loadedUrl);
                     }
@@ -5636,6 +5667,7 @@ public class MainActivity extends AppCompatActivity {
             settings.put("customHomeUrl", customHomeUrl);
             settings.put("autoHideBottomBar", autoHideBottomBar);
             settings.put("darkBgStyle", darkBgStyle);
+            settings.put("textZoomPercent", textZoomPercent);
             backup.put("adblockWhitelist", getAdblockWhitelistArray());
             backup.put("settings", settings);
 
@@ -5812,6 +5844,7 @@ public class MainActivity extends AppCompatActivity {
                 customHomeUrl = st.optString("customHomeUrl", customHomeUrl);
                 autoHideBottomBar = st.optBoolean("autoHideBottomBar", autoHideBottomBar);
                 darkBgStyle = st.optString("darkBgStyle", darkBgStyle);
+                textZoomPercent = Math.max(70, Math.min(160, st.optInt("textZoomPercent", textZoomPercent)));
 
                 prefs.edit()
                         .putBoolean("ui_dark_theme", isDarkTheme)
@@ -5827,9 +5860,11 @@ public class MainActivity extends AppCompatActivity {
                         .putString("custom_home_url", customHomeUrl)
                         .putBoolean("auto_hide_bottom_bar", autoHideBottomBar)
                         .putString("dark_bg_style", darkBgStyle)
+                        .putInt("text_zoom_percent", textZoomPercent)
                         .apply();
                 applyUiTheme();
                 applyForceDarkToAllTabs();
+                applyTextZoomToAllTabs();
                 rebuildAdFilterIndexAsync(null);
             }
 
@@ -6596,6 +6631,8 @@ public class MainActivity extends AppCompatActivity {
             if (!checked) setBottomBarAutoHidden(false);
         });
 
+        addFontSizeControlRow(list);
+
         addMinimalSectionLabel(list, "PAGE TOOLS");
 
         addMinimalListRow(list, "⇩", "Save for offline reading", null, v -> {
@@ -6904,6 +6941,74 @@ public class MainActivity extends AppCompatActivity {
         addHairlineDivider(parent);
     }
 
+
+    private void addFontSizeControlRow(LinearLayout parent) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(2), dp(9), dp(0), dp(9));
+
+        TextView tvIcon = new TextView(this);
+        tvIcon.setText("Aa");
+        tvIcon.setTextColor(cSecondary());
+        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tvIcon.setTypeface(Typeface.DEFAULT_BOLD);
+        tvIcon.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT);
+        iLp.setMargins(0, 0, dp(8), 0);
+        row.addView(tvIcon, iLp);
+
+        TextView tvLabel = new TextView(this);
+        tvLabel.setText("Font size");
+        tvLabel.setTextColor(cText());
+        tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        row.addView(tvLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView tvVal = new TextView(this);
+        tvVal.setText(textZoomPercent + "%");
+        tvVal.setTextColor(textZoomPercent == 100 ? cMuted() : cMint());
+        tvVal.setTypeface(Typeface.DEFAULT_BOLD);
+        tvVal.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tvVal.setGravity(Gravity.CENTER);
+        tvVal.setPadding(dp(8), dp(4), dp(8), dp(4));
+        tvVal.setClickable(true);
+        tvVal.setFocusable(true);
+        tvVal.setOnClickListener(v -> {
+            textZoomPercent = 100;
+            applyTextZoomToAllTabs();
+            tvVal.setText("100%");
+            tvVal.setTextColor(cMuted());
+        });
+
+        TextView btnMinus = makeBarButton("−", 16f, cText());
+        btnMinus.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 9));
+        btnMinus.setOnClickListener(v -> {
+            textZoomPercent = Math.max(70, textZoomPercent - 5);
+            applyTextZoomToAllTabs();
+            tvVal.setText(textZoomPercent + "%");
+            tvVal.setTextColor(textZoomPercent == 100 ? cMuted() : cMint());
+        });
+
+        TextView btnPlus = makeBarButton("+", 16f, cText());
+        btnPlus.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 9));
+        btnPlus.setOnClickListener(v -> {
+            textZoomPercent = Math.min(160, textZoomPercent + 5);
+            applyTextZoomToAllTabs();
+            tvVal.setText(textZoomPercent + "%");
+            tvVal.setTextColor(textZoomPercent == 100 ? cMuted() : cMint());
+        });
+
+        row.addView(btnMinus, new LinearLayout.LayoutParams(dp(34), dp(30)));
+        LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(dp(54), ViewGroup.LayoutParams.WRAP_CONTENT);
+        vLp.setMargins(dp(4), 0, dp(4), 0);
+        row.addView(tvVal, vLp);
+        row.addView(btnPlus, new LinearLayout.LayoutParams(dp(34), dp(30)));
+
+        parent.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        addHairlineDivider(parent);
+    }
 
     private void addQuickBtn(LinearLayout parent, String label, View.OnClickListener click) {
         TextView btn = makeBarButton(label, 11f, cText());
