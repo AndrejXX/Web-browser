@@ -139,7 +139,7 @@ public class MainActivity extends AppCompatActivity {
             "var h=(location.hostname||'').replace(/^www\\./,'');" +
             "if(!h)return;" +
             "if(window.HudBridge&&window.HudBridge.shouldPreDarken&&window.HudBridge.shouldPreDarken(h)){" +
-            "var bg=(window.HudBridge.getDarkBgHex?window.HudBridge.getDarkBgHex():'#000000');" +
+            "var bg=(window.HudBridge.getDarkBgHex?window.HudBridge.getDarkBgHex():'#16181c');" +
             "var s=document.createElement('style');" +
             "s.id='__hud_pre_dark';" +
             "s.textContent='html,body{background-color:'+bg+'!important;color-scheme:dark!important;}';" +
@@ -186,7 +186,9 @@ public class MainActivity extends AppCompatActivity {
     };
 
     private static final Set<String> ANTI_ADBLOCK_SAFELIST = new HashSet<>(Arrays.asList(
-            "html-load.com", "error-report.com", "ad-shield.io", "ad-shield.team", "btloader.com"
+            "html-load.com", "error-report.com", "ad-shield.io", "ad-shield.team", "btloader.com",
+            "youtube.com", "m.youtube.com", "youtu.be", "googlevideo.com", "ytimg.com",
+            "ggpht.com", "gstatic.com", "googleapis.com"
     ));
 
     private SharedPreferences prefs;
@@ -278,7 +280,8 @@ public class MainActivity extends AppCompatActivity {
 
     // Global Browser Preferences
     private boolean isDarkTheme = true;
-    private String darkBgStyle = "black";
+    private String darkBgStyle = "gray";
+    private boolean returnToMenuOnClose = false;
     private volatile Set<String> adblockWhitelistHosts = Collections.emptySet();
     private boolean globalForceDark = true;
     private boolean globalAdblockEnabled = true;
@@ -430,7 +433,7 @@ public class MainActivity extends AppCompatActivity {
         restoreLastSession = prefs.getBoolean("startup_restore_session", true);
         customHomeUrl = prefs.getString("custom_home_url", BUILTIN_HOME_URL);
         autoHideBottomBar = prefs.getBoolean("auto_hide_bottom_bar", false);
-        darkBgStyle = prefs.getString("dark_bg_style", "black");
+        darkBgStyle = "gray";
         reloadAdblockWhitelistCache();
         loadToolbarOrder();
 
@@ -572,6 +575,24 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void closeSubDialogToMenuIfNeeded(AlertDialog dialog) {
+        if (dialog != null) dialog.dismiss();
+        if (returnToMenuOnClose) {
+            returnToMenuOnClose = false;
+            showMainMenuDialog();
+        }
+    }
+
+    private void attachReturnToMenuOnCancel(AlertDialog dialog) {
+        if (dialog == null) return;
+        dialog.setOnCancelListener(d -> {
+            if (returnToMenuOnClose) {
+                returnToMenuOnClose = false;
+                showMainMenuDialog();
+            }
+        });
+    }
+
     private GradientDrawable bottomSheetBg() {
         GradientDrawable d = new GradientDrawable();
         d.setColor(cSurface());
@@ -599,7 +620,7 @@ public class MainActivity extends AppCompatActivity {
 
         // 0. One-Hand Mode Top Reachability Spacer
         oneHandSpacer = new TextView(this);
-        oneHandSpacer.setText("One Hand način  •  Dodirni za puni zaslon");
+        oneHandSpacer.setText("One Hand mode  •  Tap to exit");
         oneHandSpacer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         oneHandSpacer.setGravity(Gravity.CENTER);
         oneHandSpacer.setVisibility(View.GONE);
@@ -813,7 +834,7 @@ public class MainActivity extends AppCompatActivity {
         undoBannerText.setEllipsize(TextUtils.TruncateAt.END);
         undoBanner.addView(undoBannerText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView undoBtn = makeBarButton("↩ Vrati", 12f, cOnPrimary());
+        TextView undoBtn = makeBarButton("↩ Undo", 12f, cOnPrimary());
         undoBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
         undoBtn.setBackground(pillBg(cPrimary(), cPrimary(), 0, 14));
         undoBtn.setOnClickListener(v -> undoCloseLastTab());
@@ -833,7 +854,7 @@ public class MainActivity extends AppCompatActivity {
 
         findInput = new EditText(this);
         findInput.setSingleLine(true);
-        findInput.setHint("Pronađi na stranici...");
+        findInput.setHint("Find in page...");
         findInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         findInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         findInput.setPadding(dp(10), dp(6), dp(10), dp(6));
@@ -956,16 +977,16 @@ public class MainActivity extends AppCompatActivity {
         btnHome.setOnClickListener(v -> navigateCurrentTab(getEffectiveHomeUrl()));
 
         btnBookmarks = makeBarButton("★", 15.5f, cPrimary());
-        btnBookmarks.setOnClickListener(v -> showBookmarksDialog());
+        btnBookmarks.setOnClickListener(v -> { returnToMenuOnClose = false; showBookmarksDialog(); });
 
         btnHistory = makeBarButton("🕒", 14f, cText());
-        btnHistory.setOnClickListener(v -> showHistoryDialog());
+        btnHistory.setOnClickListener(v -> { returnToMenuOnClose = false; showHistoryDialog(); });
 
         btnDownloads = makeBarButton("⬇", 15f, cText());
-        btnDownloads.setOnClickListener(v -> showDownloadsDialog());
+        btnDownloads.setOnClickListener(v -> { returnToMenuOnClose = false; showDownloadsDialog(); });
 
         btnOffline = makeBarButton("📥", 14f, cText());
-        btnOffline.setOnClickListener(v -> showOfflinePagesDialog());
+        btnOffline.setOnClickListener(v -> { returnToMenuOnClose = false; showOfflinePagesDialog(); });
 
         btnFind = makeBarButton("🔍", 13.5f, cText());
         btnFind.setOnClickListener(v -> showFindBar());
@@ -1055,6 +1076,7 @@ public class MainActivity extends AppCompatActivity {
             }
         });
         btnAdblock.setOnLongClickListener(v -> {
+            returnToMenuOnClose = false;
             showAdFilterManagerDialog();
             return true;
         });
@@ -1069,7 +1091,7 @@ public class MainActivity extends AppCompatActivity {
                 setSiteForceDark(h, next);
                 t.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + next + ", false);}", null);
                 updateBottomBarUi();
-                Toast.makeText(this, next ? "🌑 Force Dark UKLJUČEN za " + h : "☀ Force Dark ISKLJUČEN za " + h, Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, next ? "Force Dark ON for " + h : "Force Dark OFF for " + h, Toast.LENGTH_SHORT).show();
             } else {
                 toggleGlobalForceDark();
             }
@@ -1264,23 +1286,21 @@ public class MainActivity extends AppCompatActivity {
         return palette[Math.abs(hash) % palette.length];
     }
 
-    private GradientDrawable circleBg(int fillColor, int strokeColor, int strokeDp) {
-        GradientDrawable d = new GradientDrawable();
-        d.setShape(GradientDrawable.OVAL);
-        d.setColor(fillColor);
-        if (strokeDp > 0) d.setStroke(dp(strokeDp), strokeColor);
-        return d;
+    private int tintBrandColor(int color, int alpha) {
+        return Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color));
     }
 
-    private void loadFaviconIntoView(final String host, final ImageView imgView, final TextView letterView, final FrameLayout circleHolder, final int brandColor) {
+    private void loadFaviconIntoView(final String host, final ImageView imgView, final TextView letterView, final FrameLayout boxHolder, final int brandColor) {
         if (TextUtils.isEmpty(host)) return;
         imgView.setTag(host);
+        final int tintBg = tintBrandColor(brandColor, 52);
+        final int tintBorder = tintBrandColor(brandColor, 95);
         Bitmap cached = faviconCache.get(host);
         if (cached != null) {
             imgView.setImageBitmap(cached);
             imgView.setVisibility(View.VISIBLE);
             letterView.setVisibility(View.GONE);
-            circleHolder.setBackground(circleBg(cSurfaceAlt(), cBorder(), 1));
+            boxHolder.setBackground(pillBg(tintBg, tintBorder, 1, 12));
             return;
         }
         bgExecutor.execute(() -> {
@@ -1301,7 +1321,7 @@ public class MainActivity extends AppCompatActivity {
                                     imgView.setImageBitmap(bmp);
                                     imgView.setVisibility(View.VISIBLE);
                                     letterView.setVisibility(View.GONE);
-                                    circleHolder.setBackground(circleBg(cSurfaceAlt(), cBorder(), 1));
+                                    boxHolder.setBackground(pillBg(tintBg, tintBorder, 1, 12));
                                 }
                             });
                         }
@@ -1320,22 +1340,28 @@ public class MainActivity extends AppCompatActivity {
 
         JSONArray dials = getSpeedDialArray();
         int total = dials.length();
-        int cols = 5;
+        int cols = 4;
 
         for (int rowStart = 0; rowStart < total; rowStart += cols) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setPadding(0, dp(6), 0, dp(8));
+            row.setPadding(0, dp(4), 0, dp(6));
 
             for (int c = 0; c < cols; c++) {
                 int idx = rowStart + c;
                 if (idx >= total) {
-                    row.addView(new View(this), new LinearLayout.LayoutParams(0, dp(1), 1f));
+                    LinearLayout spacer = new LinearLayout(this);
+                    LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, dp(1), 1f);
+                    sLp.setMargins(dp(4), 0, dp(4), 0);
+                    row.addView(spacer, sLp);
                     continue;
                 }
                 JSONObject item = dials.optJSONObject(idx);
                 if (item == null) {
-                    row.addView(new View(this), new LinearLayout.LayoutParams(0, dp(1), 1f));
+                    LinearLayout spacer = new LinearLayout(this);
+                    LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, dp(1), 1f);
+                    sLp.setMargins(dp(4), 0, dp(4), 0);
+                    row.addView(spacer, sLp);
                     continue;
                 }
                 final String title = item.optString("title", "");
@@ -1348,7 +1374,8 @@ public class MainActivity extends AppCompatActivity {
                 LinearLayout tile = new LinearLayout(this);
                 tile.setOrientation(LinearLayout.VERTICAL);
                 tile.setGravity(Gravity.CENTER_HORIZONTAL);
-                tile.setPadding(dp(2), dp(4), dp(2), dp(4));
+                tile.setPadding(dp(6), dp(11), dp(6), dp(9));
+                tile.setBackground(pillBg(cSurface(), cBorder(), 1, 14));
                 tile.setClickable(true);
                 tile.setFocusable(true);
                 tile.setOnClickListener(v -> {
@@ -1356,8 +1383,8 @@ public class MainActivity extends AppCompatActivity {
                     navigateCurrentTab(url);
                 });
 
-                FrameLayout circle = new FrameLayout(this);
-                circle.setBackground(circleBg(brandColor, Color.TRANSPARENT, 0));
+                FrameLayout avatarBox = new FrameLayout(this);
+                avatarBox.setBackground(pillBg(brandColor, tintBrandColor(brandColor, 95), 1, 12));
 
                 TextView tvLetter = new TextView(this);
                 tvLetter.setText(letter);
@@ -1365,7 +1392,7 @@ public class MainActivity extends AppCompatActivity {
                 tvLetter.setTypeface(Typeface.DEFAULT_BOLD);
                 tvLetter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
                 tvLetter.setGravity(Gravity.CENTER);
-                circle.addView(tvLetter, new FrameLayout.LayoutParams(
+                avatarBox.addView(tvLetter, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
                 ));
 
@@ -1374,11 +1401,11 @@ public class MainActivity extends AppCompatActivity {
                 ivFav.setVisibility(View.GONE);
                 FrameLayout.LayoutParams imgLp = new FrameLayout.LayoutParams(dp(28), dp(28));
                 imgLp.gravity = Gravity.CENTER;
-                circle.addView(ivFav, imgLp);
+                avatarBox.addView(ivFav, imgLp);
 
-                loadFaviconIntoView(host, ivFav, tvLetter, circle, brandColor);
+                loadFaviconIntoView(host, ivFav, tvLetter, avatarBox, brandColor);
 
-                tile.addView(circle, new LinearLayout.LayoutParams(dp(46), dp(46)));
+                tile.addView(avatarBox, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
                 TextView tvName = new TextView(this);
                 tvName.setText(TextUtils.isEmpty(title) ? host : title);
@@ -1387,12 +1414,14 @@ public class MainActivity extends AppCompatActivity {
                 tvName.setGravity(Gravity.CENTER);
                 tvName.setSingleLine(true);
                 tvName.setEllipsize(TextUtils.TruncateAt.END);
-                tvName.setPadding(dp(2), dp(6), dp(2), 0);
+                tvName.setPadding(dp(2), dp(7), dp(2), 0);
                 tile.addView(tvName, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ));
 
-                row.addView(tile, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                tLp.setMargins(dp(4), 0, dp(4), 0);
+                row.addView(tile, tLp);
             }
             quickDialGridContainer.addView(row);
         }
@@ -1549,7 +1578,7 @@ public class MainActivity extends AppCompatActivity {
         isFullScreenMode = !isFullScreenMode;
         applyFullScreenState();
         updateBottomBarUi();
-        Toast.makeText(this, isFullScreenMode ? "⛶ Full Screen UKLJUČEN" : "Full Screen ISKLJUČEN", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, isFullScreenMode ? "Full Screen ON" : "Full Screen OFF", Toast.LENGTH_SHORT).show();
     }
 
     private void applyFullScreenState() {
@@ -1710,7 +1739,7 @@ public class MainActivity extends AppCompatActivity {
 
         undoBanner.setBackgroundColor(cSurfaceAlt());
         undoBannerText.setTextColor(cText());
-        undoBannerText.setText("Zatvoreno: " + label);
+        undoBannerText.setText("Closed: " + label);
         undoBanner.setVisibility(View.VISIBLE);
 
         hideUndoRunnable = () -> {
@@ -1725,12 +1754,12 @@ public class MainActivity extends AppCompatActivity {
         if (undoBanner != null) undoBanner.setVisibility(View.GONE);
         ClosedTabRecord rec = closedTabsHistory.remove(closedTabsHistory.size() - 1);
         createNewTab(rec.url, false, true);
-        Toast.makeText(this, "↩ Vraćen tab: " + rec.title, Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "↩ Restored tab: " + rec.title, Toast.LENGTH_SHORT).show();
     }
 
     private void showRecentlyClosedTabsDialog() {
         if (closedTabsHistory.isEmpty()) {
-            Toast.makeText(this, "Nema nedavno zatvorenih tabova", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "No recently closed tabs", Toast.LENGTH_SHORT).show();
             return;
         }
         String[] labels = new String[closedTabsHistory.size()];
@@ -1739,7 +1768,7 @@ public class MainActivity extends AppCompatActivity {
             labels[i] = r.title + "\n" + extractHost(r.url);
         }
         new AlertDialog.Builder(this)
-                .setTitle("Nedavno zatvoreni tabovi")
+                .setTitle("Recently closed tabs")
                 .setItems(labels, (d, which) -> {
                     int realIdx = closedTabsHistory.size() - 1 - which;
                     if (realIdx >= 0 && realIdx < closedTabsHistory.size()) {
@@ -1747,7 +1776,7 @@ public class MainActivity extends AppCompatActivity {
                         createNewTab(rec.url, false, true);
                     }
                 })
-                .setNegativeButton("Zatvori", null)
+                .setNegativeButton("Close", null)
                 .show();
     }
 
@@ -1775,22 +1804,22 @@ public class MainActivity extends AppCompatActivity {
     private void saveCurrentPageOffline() {
         BrowserTab tab = getCurrentTab();
         if (tab == null || tab.webView == null || TextUtils.isEmpty(tab.url) || tab.url.startsWith("file://")) {
-            Toast.makeText(this, "Otvori web stranicu za offline spremanje", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Open a web page to save offline", Toast.LENGTH_SHORT).show();
             return;
         }
         File outFile = new File(getOfflinePagesDir(), "offline_" + System.currentTimeMillis() + ".mht");
         final String pageTitle = TextUtils.isEmpty(tab.title) ? extractHost(tab.url) : tab.title;
         final String pageUrl = tab.url;
-        Toast.makeText(this, "📥 Spremam stranicu za offline čitanje...", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Saving page for offline reading...", Toast.LENGTH_SHORT).show();
 
         tab.webView.saveWebArchive(outFile.getAbsolutePath(), false, savedPath -> {
             if (TextUtils.isEmpty(savedPath)) {
-                Toast.makeText(this, "Nije moguće spremiti ovu stranicu offline", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Cannot save this page offline", Toast.LENGTH_SHORT).show();
                 return;
             }
             File f = new File(savedPath);
             if (!f.exists() || f.length() == 0) {
-                Toast.makeText(this, "Greška pri spremanju offline arhive", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Error saving offline archive", Toast.LENGTH_SHORT).show();
                 return;
             }
             try {
@@ -1805,7 +1834,7 @@ public class MainActivity extends AppCompatActivity {
                 o.put("sizeBytes", f.length());
                 arr.put(o);
                 saveOfflinePagesArray(arr);
-                Toast.makeText(this, "✓ Spremljeno offline (" + formatBytesReadable(f.length()) + ")", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "✓ Saved offline (" + formatBytesReadable(f.length()) + ")", Toast.LENGTH_LONG).show();
             } catch (Exception ignored) {}
         });
     }
@@ -1818,7 +1847,7 @@ public class MainActivity extends AppCompatActivity {
         box.setPadding(dp(14), dp(14), dp(14), dp(14));
 
         TextView hdr = new TextView(this);
-        hdr.setText("📥 OFFLINE STRANICE (" + arr.length() + ")");
+        hdr.setText("OFFLINE PAGES (" + arr.length() + ")");
         hdr.setTextColor(cPrimary());
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
@@ -1833,7 +1862,7 @@ public class MainActivity extends AppCompatActivity {
 
         if (arr.length() == 0) {
             TextView empty = new TextView(this);
-            empty.setText("Nema spremljenih offline stranica.\nOtvori bilo koji članak i u izborniku odaberi 'Spremi za offline čitanje'.");
+            empty.setText("No saved offline pages.\nOpen any article and select 'Save for offline reading' from the menu.");
             empty.setTextColor(cMuted());
             empty.setPadding(dp(6), dp(16), dp(6), dp(16));
             list.addView(empty);
@@ -1843,7 +1872,7 @@ public class MainActivity extends AppCompatActivity {
                 final int idx = i;
                 JSONObject o = arr.optJSONObject(i);
                 if (o == null) continue;
-                final String t = o.optString("title", "Offline stranica");
+                final String t = o.optString("title", "Offline page");
                 final String hostLabel = o.optString("host", "");
                 final String fp = o.optString("filePath", "");
                 long sz = o.optLong("sizeBytes", 0L);
@@ -1893,6 +1922,7 @@ public class MainActivity extends AppCompatActivity {
                 row.addView(del, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
                 row.setOnClickListener(v -> {
+                    returnToMenuOnClose = false;
                     dialog.dismiss();
                     File f = new File(fp);
                     if (f.exists()) {
@@ -1901,7 +1931,7 @@ public class MainActivity extends AppCompatActivity {
                             cur.webView.loadUrl("file://" + f.getAbsolutePath());
                         }
                     } else {
-                        Toast.makeText(this, "Offline datoteka više ne postoji", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "Offline file no longer exists", Toast.LENGTH_SHORT).show();
                     }
                 });
                 list.addView(row, marginBottom(dp(6)));
@@ -1915,8 +1945,9 @@ public class MainActivity extends AppCompatActivity {
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setPadding(0, dp(10), 0, 0);
 
-        Button btnSaveNow = makePillActionButton("+ Spremi trenutnu", cPrimary(), cOnPrimary());
+        Button btnSaveNow = makePillActionButton("+ Save current", cPrimary(), cOnPrimary());
         btnSaveNow.setOnClickListener(v -> {
+            returnToMenuOnClose = false;
             dialog.dismiss();
             saveCurrentPageOffline();
         });
@@ -1924,11 +1955,12 @@ public class MainActivity extends AppCompatActivity {
         sLp.setMargins(0, 0, dp(6), 0);
         footer.addView(btnSaveNow, sLp);
 
-        Button btnClose = makePillActionButton("Zatvori", cSurfaceAlt(), cText());
-        btnClose.setOnClickListener(v -> dialog.dismiss());
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
         footer.addView(btnClose, new LinearLayout.LayoutParams(0, dp(38), 1f));
 
         box.addView(footer);
+        attachReturnToMenuOnCancel(dialog);
         dialog.show();
         styleBottomSheetDialog(dialog);
     }
@@ -1996,9 +2028,9 @@ public class MainActivity extends AppCompatActivity {
 
     private String queryDownloadStatusLabel(JSONObject item) {
         long dmId = item.optLong("dmId", -1L);
-        if (dmId <= 0) return "✓ Spremljeno";
+        if (dmId <= 0) return "✓ Saved";
         DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-        if (dm == null) return "Preuzeto";
+        if (dm == null) return "Downloaded";
         try (Cursor c = dm.query(new DownloadManager.Query().setFilterById(dmId))) {
             if (c != null && c.moveToFirst()) {
                 int stIdx = c.getColumnIndex(DownloadManager.COLUMN_STATUS);
@@ -2006,12 +2038,12 @@ public class MainActivity extends AppCompatActivity {
                 int status = stIdx >= 0 ? c.getInt(stIdx) : -1;
                 long size = szIdx >= 0 ? c.getLong(szIdx) : -1L;
                 String szStr = size > 0 ? (" • " + formatBytesReadable(size)) : "";
-                if (status == DownloadManager.STATUS_SUCCESSFUL) return "✓ Završeno" + szStr;
-                if (status == DownloadManager.STATUS_RUNNING || status == DownloadManager.STATUS_PENDING) return "⏳ U tijeku" + szStr;
-                if (status == DownloadManager.STATUS_FAILED) return "✕ Neuspješno";
+                if (status == DownloadManager.STATUS_SUCCESSFUL) return "✓ Completed" + szStr;
+                if (status == DownloadManager.STATUS_RUNNING || status == DownloadManager.STATUS_PENDING) return "In progress" + szStr;
+                if (status == DownloadManager.STATUS_FAILED) return "✕ Failed";
             }
         } catch (Exception ignored) {}
-        return "✓ U mapi Downloads";
+        return "✓ In Downloads folder";
     }
 
     private void showDownloadsDialog() {
@@ -2027,7 +2059,7 @@ public class MainActivity extends AppCompatActivity {
         hdrRow.setPadding(0, 0, 0, dp(10));
 
         TextView hdr = new TextView(this);
-        hdr.setText("⬇ PREUZIMANJA (" + arr.length() + ")");
+        hdr.setText("DOWNLOADS (" + arr.length() + ")");
         hdr.setTextColor(cPrimary());
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
@@ -2035,7 +2067,7 @@ public class MainActivity extends AppCompatActivity {
 
         AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
 
-        TextView btnSysDl = makeBarButton("Sistemska mapa ↗", 11f, cSecondary());
+        TextView btnSysDl = makeBarButton("System folder ↗", 11f, cSecondary());
         btnSysDl.setPadding(dp(8), dp(4), dp(8), dp(4));
         btnSysDl.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
         btnSysDl.setOnClickListener(v -> {
@@ -2043,7 +2075,7 @@ public class MainActivity extends AppCompatActivity {
             try {
                 startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS));
             } catch (Exception e) {
-                Toast.makeText(this, "Nije moguće otvoriti sistemsku mapu", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Cannot open system Downloads folder", Toast.LENGTH_SHORT).show();
             }
         });
         hdrRow.addView(btnSysDl);
@@ -2055,7 +2087,7 @@ public class MainActivity extends AppCompatActivity {
 
         if (arr.length() == 0) {
             TextView empty = new TextView(this);
-            empty.setText("Nema zabilježenih preuzimanja.");
+            empty.setText("No recorded downloads.");
             empty.setTextColor(cMuted());
             empty.setPadding(dp(6), dp(16), dp(6), dp(16));
             list.addView(empty);
@@ -2094,26 +2126,26 @@ public class MainActivity extends AppCompatActivity {
                 LinearLayout actRow = new LinearLayout(this);
                 actRow.setOrientation(LinearLayout.HORIZONTAL);
 
-                addQuickBtn(actRow, "Otvori", v -> {
+                addQuickBtn(actRow, "Open", v -> {
                     Uri u = resolveDownloadedFileUri(item);
                     if (u == null) {
-                        Toast.makeText(this, "Datoteka još nije spremna ili je premještena", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "File is not ready or was moved", Toast.LENGTH_SHORT).show();
                         return;
                     }
                     try {
                         Intent viewInt = new Intent(Intent.ACTION_VIEW);
                         viewInt.setDataAndType(u, TextUtils.isEmpty(mime) ? "*/*" : mime);
                         viewInt.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                        startActivity(Intent.createChooser(viewInt, "Otvori datoteku..."));
+                        startActivity(Intent.createChooser(viewInt, "Open file..."));
                     } catch (Exception e) {
-                        Toast.makeText(this, "Nema aplikacije za ovu vrstu datoteke", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "No app available for this file type", Toast.LENGTH_SHORT).show();
                     }
                 });
 
-                addQuickBtn(actRow, "Podijeli", v -> {
+                addQuickBtn(actRow, "Share", v -> {
                     Uri u = resolveDownloadedFileUri(item);
                     if (u == null) {
-                        Toast.makeText(this, "Datoteka nije dostupna za dijeljenje", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "File unavailable for sharing", Toast.LENGTH_SHORT).show();
                         return;
                     }
                     try {
@@ -2121,11 +2153,11 @@ public class MainActivity extends AppCompatActivity {
                         share.setType(TextUtils.isEmpty(mime) ? "*/*" : mime);
                         share.putExtra(Intent.EXTRA_STREAM, u);
                         share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                        startActivity(Intent.createChooser(share, "Podijeli datoteku..."));
+                        startActivity(Intent.createChooser(share, "Share file..."));
                     } catch (Exception ignored) {}
                 });
 
-                addQuickBtn(actRow, "Briši", v -> {
+                addQuickBtn(actRow, "Delete", v -> {
                     long dmId = item.optLong("dmId", -1L);
                     if (dmId > 0) {
                         try {
@@ -2154,21 +2186,22 @@ public class MainActivity extends AppCompatActivity {
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setPadding(0, dp(10), 0, 0);
 
-        Button btnClear = makePillActionButton("Očisti popis", cDanger(), Color.WHITE);
+        Button btnClear = makePillActionButton("Clear list", cDanger(), Color.WHITE);
         btnClear.setOnClickListener(v -> {
             saveDownloadsArray(new JSONArray());
-            dialog.dismiss();
-            Toast.makeText(this, "Popis preuzimanja očišćen", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Download list cleared", Toast.LENGTH_SHORT).show();
+            closeSubDialogToMenuIfNeeded(dialog);
         });
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
         cLp.setMargins(0, 0, dp(6), 0);
         footer.addView(btnClear, cLp);
 
-        Button btnClose = makePillActionButton("Zatvori", cSurfaceAlt(), cText());
-        btnClose.setOnClickListener(v -> dialog.dismiss());
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
         footer.addView(btnClose, new LinearLayout.LayoutParams(0, dp(38), 1f));
 
         box.addView(footer);
+        attachReturnToMenuOnCancel(dialog);
         dialog.show();
         styleBottomSheetDialog(dialog);
     }
@@ -2251,13 +2284,13 @@ public class MainActivity extends AppCompatActivity {
             lp.gravity = Gravity.CENTER_VERTICAL | Gravity.START;
             lp.leftMargin = Math.min(dp(28), Math.max(dp(6), (int) (dx * 0.25f)));
             lp.rightMargin = 0;
-            gestureIndicator.setText(canBack ? "‹ Natrag" : "‹ Početna");
+            gestureIndicator.setText(canBack ? "‹ Back" : "‹ Home");
         } else {
             boolean canFwd = tab != null && tab.webView != null && tab.webView.canGoForward();
             lp.gravity = Gravity.CENTER_VERTICAL | Gravity.END;
             lp.rightMargin = Math.min(dp(28), Math.max(dp(6), (int) (-dx * 0.25f)));
             lp.leftMargin = 0;
-            gestureIndicator.setText(canFwd ? "Naprijed ›" : "Kraj ›");
+            gestureIndicator.setText(canFwd ? "Forward ›" : "End ›");
         }
 
         gestureIndicator.setLayoutParams(lp);
@@ -2316,7 +2349,7 @@ public class MainActivity extends AppCompatActivity {
                         BrowserTab tUp = getCurrentTab();
                         if (tUp != null && tUp.webView != null) {
                             tUp.webView.reload();
-                            Toast.makeText(this, "↻ Osvježavanje...", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(this, "↻ Refreshing...", Toast.LENGTH_SHORT).show();
                         }
                     }
                     return true;
@@ -2340,7 +2373,7 @@ public class MainActivity extends AppCompatActivity {
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) pullRefreshIndicator.getLayoutParams();
         lp.topMargin = Math.min(dp(56), Math.max(dp(10), (int) (dy * 0.35f)));
         pullRefreshIndicator.setLayoutParams(lp);
-        pullRefreshIndicator.setText(ready ? "↻ Pusti za osvježenje" : "↓ Povuci za osvježenje");
+        pullRefreshIndicator.setText(ready ? "↻ Release to refresh" : "↓ Pull to refresh");
         pullRefreshIndicator.setTextColor(ready ? cOnPrimary() : cText());
         pullRefreshIndicator.setBackground(pillBg(ready ? cPrimary() : cSurface(), cPrimary(), 1, 20));
         pullRefreshIndicator.setVisibility(View.VISIBLE);
@@ -2360,7 +2393,7 @@ public class MainActivity extends AppCompatActivity {
         if (t != null && t.webView.canGoForward()) {
             t.webView.goForward();
         } else {
-            Toast.makeText(this, "Nema sljedeće stranice", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "No forward page", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -2401,7 +2434,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void switchRelativeTab(int delta) {
         if (tabs.size() <= 1) {
-            Toast.makeText(this, "Otvoren je samo 1 tab", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Only 1 tab is open", Toast.LENGTH_SHORT).show();
             return;
         }
         int next = (currentTabIndex + delta + tabs.size()) % tabs.size();
@@ -2545,7 +2578,7 @@ public class MainActivity extends AppCompatActivity {
                 t.webView.evaluateJavascript("if(window.__hudSetAdblockBadge){window.__hudSetAdblockBadge(" + globalAdblockEnabled + ");}", null);
             }
         }
-        Toast.makeText(this, globalAdblockEnabled ? "🛡 AdBlocker UKLJUČEN" : "🛡 AdBlocker ISKLJUČEN", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, globalAdblockEnabled ? "AdBlocker ON" : "AdBlocker OFF", Toast.LENGTH_SHORT).show();
     }
 
     private void toggleGlobalForceDark() {
@@ -2554,7 +2587,7 @@ public class MainActivity extends AppCompatActivity {
         applyForceDarkToAllTabs();
         updateBottomBarUi();
         Toast.makeText(this,
-                globalForceDark ? "🌑 Force Dark (Smart Darken) UKLJUČEN" : "☀ Force Dark ISKLJUČEN",
+                globalForceDark ? "Force Dark ON" : "Force Dark OFF",
                 Toast.LENGTH_SHORT).show();
     }
 
@@ -2568,7 +2601,7 @@ public class MainActivity extends AppCompatActivity {
         applyPerSiteSettingsBeforeLoad(tab, host);
         updateBottomBarUi();
         if (!TextUtils.isEmpty(host) && tab.webView != null) tab.webView.reload();
-        Toast.makeText(this, nextGbot ? "🤖 Googlebot UKLJUČEN" : "Googlebot ISKLJUČEN (Android Chrome)", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, nextGbot ? "Googlebot ON" : "Googlebot OFF (Android Chrome)", Toast.LENGTH_SHORT).show();
     }
 
     private void applyForceDarkToAllTabs() {
@@ -2681,7 +2714,7 @@ public class MainActivity extends AppCompatActivity {
             magIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(magIntent);
         } catch (Exception e) {
-            Toast.makeText(MainActivity.this, "Nije pronađena aplikacija za magnet:// linkove", Toast.LENGTH_LONG).show();
+            Toast.makeText(MainActivity.this, "No app found to handle magnet:// links", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -2751,6 +2784,9 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 try {
+                    if (request == null || request.isForMainFrame()) {
+                        return super.shouldInterceptRequest(view, request);
+                    }
                     Uri reqUri = request.getUrl();
                     if (reqUri != null && reqUri.getHost() != null) {
                         String reqHost = reqUri.getHost().toLowerCase(Locale.ROOT);
@@ -2780,8 +2816,19 @@ public class MainActivity extends AppCompatActivity {
                     applyPerSiteSettingsBeforeLoad(tab, host);
                     return false;
                 }
+                if ("intent".equals(scheme) || "vnd.youtube".equals(scheme)) {
+                    try {
+                        Intent parsed = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME);
+                        String fallback = parsed.getStringExtra("browser_fallback_url");
+                        if (!TextUtils.isEmpty(fallback) && (fallback.startsWith("http://") || fallback.startsWith("https://"))) {
+                            view.loadUrl(fallback);
+                            return true;
+                        }
+                    } catch (Exception ignored) {}
+                    return true;
+                }
                 if (globalPopupBlocker) {
-                    Toast.makeText(MainActivity.this, "Blokirano preusmjeravanje: " + scheme + "://", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, "Blocked redirect: " + scheme + "://", Toast.LENGTH_SHORT).show();
                     return true;
                 }
                 try {
@@ -2931,7 +2978,7 @@ public class MainActivity extends AppCompatActivity {
                 } catch (Exception e) {
                     try { fileUploadCallback.onReceiveValue(null); } catch (Exception ignored) {}
                     fileUploadCallback = null;
-                    Toast.makeText(MainActivity.this, "Nije moguće otvoriti odabir datoteka", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, "Cannot open file chooser", Toast.LENGTH_SHORT).show();
                     return false;
                 }
             }
@@ -3015,7 +3062,7 @@ public class MainActivity extends AppCompatActivity {
         currentTabIndex = tabs.indexOf(keep);
         selectTab(Math.max(0, currentTabIndex));
         if (closedRegular > 0) {
-            showUndoClosedTabBanner(closedRegular + " zatvorena taba");
+            showUndoClosedTabBanner(closedRegular + " closed tabs");
         }
     }
 
@@ -3037,7 +3084,7 @@ public class MainActivity extends AppCompatActivity {
         currentTabIndex = -1;
         createNewTab(getEffectiveHomeUrl(), false, true);
         if (closedRegular > 0) {
-            showUndoClosedTabBanner("Svi tabovi (" + closedRegular + ")");
+            showUndoClosedTabBanner("All tabs (" + closedRegular + ")");
         }
     }
 
@@ -3263,7 +3310,7 @@ public class MainActivity extends AppCompatActivity {
             addContextRow(listContainer, "⧉   Background tab", v -> {
                 dialog.dismiss();
                 createNewTab(linkUrl, tab.incognito, false);
-                Toast.makeText(this, "Otvoreno u pozadinskom tabu", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Opened in background tab", Toast.LENGTH_SHORT).show();
             });
             addContextRow(listContainer, "🕵   Incognito tab", v -> {
                 dialog.dismiss();
@@ -3272,7 +3319,7 @@ public class MainActivity extends AppCompatActivity {
             addContextRow(listContainer, "🔗   Copy URL", v -> {
                 dialog.dismiss();
                 copyToClipboard("URL", linkUrl);
-                Toast.makeText(this, "URL kopiran", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "URL copied", Toast.LENGTH_SHORT).show();
             });
             addContextRow(listContainer, "⤴   Share URL", v -> {
                 dialog.dismiss();
@@ -3286,28 +3333,28 @@ public class MainActivity extends AppCompatActivity {
                 addContextRow(listContainer, "❐   Copy text", v -> {
                     dialog.dismiss();
                     copyToClipboard("Text", linkText);
-                    Toast.makeText(this, "Tekst kopiran", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Text copied", Toast.LENGTH_SHORT).show();
                 });
             }
             addContextRow(listContainer, "❖   Open with", v -> {
                 dialog.dismiss();
                 try {
                     Intent ext = new Intent(Intent.ACTION_VIEW, Uri.parse(linkUrl));
-                    startActivity(Intent.createChooser(ext, "Otvori s..."));
+                    startActivity(Intent.createChooser(ext, "Open with..."));
                 } catch (Exception e) {
-                    Toast.makeText(this, "Nema aplikacije za otvaranje", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "No app available to open link", Toast.LENGTH_SHORT).show();
                 }
             });
             if (!TextUtils.isEmpty(pageHost) && !TextUtils.isEmpty(linkSelector)) {
                 addContextRow(listContainer, "⊘   Block link", v -> {
                     dialog.dismiss();
-                    blockSelectorImmediately(tab, pageHost, linkSelector, "Link blokiran");
+                    blockSelectorImmediately(tab, pageHost, linkSelector, "Link blocked");
                 });
             }
             if (!TextUtils.isEmpty(pageHost) && !TextUtils.isEmpty(areaSelector)) {
                 addContextRow(listContainer, "⊞   Block area", v -> {
                     dialog.dismiss();
-                    blockSelectorImmediately(tab, pageHost, areaSelector, "Područje blokirano");
+                    blockSelectorImmediately(tab, pageHost, areaSelector, "Area blocked");
                 });
             }
         };
@@ -3349,7 +3396,7 @@ public class MainActivity extends AppCompatActivity {
             addContextRow(listContainer, "🔗   Copy image URL", v -> {
                 dialog.dismiss();
                 copyToClipboard("Image URL", imageUrl);
-                Toast.makeText(this, "URL slike kopiran", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Image URL copied", Toast.LENGTH_SHORT).show();
             });
             addContextRow(listContainer, "⤴   Share image URL", v -> {
                 dialog.dismiss();
@@ -3362,13 +3409,13 @@ public class MainActivity extends AppCompatActivity {
             if (!TextUtils.isEmpty(pageHost) && !TextUtils.isEmpty(imageSelector)) {
                 addContextRow(listContainer, "⊘   Block image", v -> {
                     dialog.dismiss();
-                    blockSelectorImmediately(tab, pageHost, imageSelector, "Slika blokirana");
+                    blockSelectorImmediately(tab, pageHost, imageSelector, "Image blocked");
                 });
             }
             if (!TextUtils.isEmpty(pageHost) && !TextUtils.isEmpty(areaSelector)) {
                 addContextRow(listContainer, "⊞   Block area", v -> {
                     dialog.dismiss();
-                    blockSelectorImmediately(tab, pageHost, areaSelector, "Područje blokirano");
+                    blockSelectorImmediately(tab, pageHost, areaSelector, "Area blocked");
                 });
             }
         };
@@ -3422,7 +3469,7 @@ public class MainActivity extends AppCompatActivity {
         box.setPadding(dp(14), dp(14), dp(14), dp(14));
 
         TextView hdr = new TextView(this);
-        hdr.setText("🚫 BLOKIRANI ELEMENTI: " + host.toUpperCase(Locale.ROOT) + " (" + arr.length() + ")");
+        hdr.setText("BLOCKED ELEMENTS: " + host.toUpperCase(Locale.ROOT) + " (" + arr.length() + ")");
         hdr.setTextColor(cPrimary());
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
@@ -3437,7 +3484,7 @@ public class MainActivity extends AppCompatActivity {
 
         if (arr.length() == 0) {
             TextView empty = new TextView(this);
-            empty.setText("Nema blokiranih elemenata na ovoj domeni.");
+            empty.setText("No blocked elements on this domain.");
             empty.setTextColor(cMuted());
             empty.setPadding(dp(6), dp(16), dp(6), dp(16));
             list.addView(empty);
@@ -3472,7 +3519,7 @@ public class MainActivity extends AppCompatActivity {
                         tab.webView.evaluateJavascript("if(window.__hudApplySelectors){window.__hudApplySelectors(" + updated.toString() + ");}", null);
                     }
                     dialog.dismiss();
-                    Toast.makeText(this, "Unos obrisan — element vraćen", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Rule removed — element restored", Toast.LENGTH_SHORT).show();
                     if (updated.length() > 0) showBlockedElementsDialog(tab, host);
                 });
                 LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(34), dp(34));
@@ -3490,24 +3537,25 @@ public class MainActivity extends AppCompatActivity {
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setPadding(0, dp(10), 0, 0);
 
-        Button btnResetAll = makePillActionButton("Resetiraj sve", cDanger(), Color.WHITE);
+        Button btnResetAll = makePillActionButton("Reset all", cDanger(), Color.WHITE);
         btnResetAll.setOnClickListener(v -> {
             saveSiteBlockedSelectors(host, new JSONArray());
             if (tab != null && tab.webView != null) {
                 tab.webView.evaluateJavascript("if(window.__hudApplySelectors){window.__hudApplySelectors([]);}", null);
             }
-            dialog.dismiss();
-            Toast.makeText(this, "Sva pravila za " + host + " resetirana", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "All rules reset for " + host, Toast.LENGTH_SHORT).show();
+            closeSubDialogToMenuIfNeeded(dialog);
         });
         LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
         rLp.setMargins(0, 0, dp(6), 0);
         footer.addView(btnResetAll, rLp);
 
-        Button btnClose = makePillActionButton("Zatvori", cSurfaceAlt(), cText());
-        btnClose.setOnClickListener(v -> dialog.dismiss());
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
         footer.addView(btnClose, new LinearLayout.LayoutParams(0, dp(38), 1f));
 
         box.addView(footer);
+        attachReturnToMenuOnCancel(dialog);
         dialog.show();
         styleBottomSheetDialog(dialog);
     }
@@ -3534,7 +3582,7 @@ public class MainActivity extends AppCompatActivity {
 
         AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
 
-        TextView openBtn = makeBarButton("Otvori ↗", 12f, cPrimary());
+        TextView openBtn = makeBarButton("Open ↗", 12f, cPrimary());
         openBtn.setPadding(dp(10), dp(4), dp(10), dp(4));
         openBtn.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
         openBtn.setOnClickListener(v -> {
@@ -3593,25 +3641,25 @@ public class MainActivity extends AppCompatActivity {
                 String decoded = new JSONArray("[" + val + "]").getString(0);
                 JSONArray imgs = new JSONArray(decoded);
                 if (imgs.length() == 0) {
-                    Toast.makeText(this, "Nema pronađenih slika na stranici", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "No images found on this page", Toast.LENGTH_SHORT).show();
                     return;
                 }
                 new AlertDialog.Builder(this)
-                        .setTitle("Preuzeti sve slike?")
-                        .setMessage("Pronađeno slika: " + imgs.length() + ". Spremiti sve u mapu Downloads?")
-                        .setPositiveButton("Spremi sve", (d, w) -> {
+                        .setTitle("Download all images?")
+                        .setMessage("Images found: " + imgs.length() + ". Save all to Downloads?")
+                        .setPositiveButton("Save all", (d, w) -> {
                             for (int i = 0; i < imgs.length(); i++) {
                                 String u = imgs.optString(i);
                                 if (!TextUtils.isEmpty(u)) {
                                     startNativeDownload(u, ua, "", "image/*", tab.url);
                                 }
                             }
-                            Toast.makeText(this, "Pokrenuto preuzimanje " + imgs.length() + " slika", Toast.LENGTH_LONG).show();
+                            Toast.makeText(this, "Started downloading " + imgs.length() + " images", Toast.LENGTH_LONG).show();
                         })
-                        .setNegativeButton("Odustani", null)
+                        .setNegativeButton("Cancel", null)
                         .show();
             } catch (Exception e) {
-                Toast.makeText(this, "Greška pri čitanju slika", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Failed to read images", Toast.LENGTH_SHORT).show();
             }
         });
     }
@@ -3622,12 +3670,12 @@ public class MainActivity extends AppCompatActivity {
             send.setType("text/plain");
             if (!TextUtils.isEmpty(subject)) send.putExtra(Intent.EXTRA_SUBJECT, subject);
             send.putExtra(Intent.EXTRA_TEXT, url);
-            startActivity(Intent.createChooser(send, "Podijeli..."));
+            startActivity(Intent.createChooser(send, "Share..."));
         } catch (Exception ignored) {}
     }
 
     private void shareDownloadedImageFile(String imageUrl, String refererUrl) {
-        Toast.makeText(this, "Pripremam sliku za dijeljenje...", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Preparing image to share...", Toast.LENGTH_SHORT).show();
         bgExecutor.execute(() -> {
             HttpURLConnection conn = null;
             try {
@@ -3663,10 +3711,10 @@ public class MainActivity extends AppCompatActivity {
                     share.setType("image/*");
                     share.putExtra(Intent.EXTRA_STREAM, contentUri);
                     share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    startActivity(Intent.createChooser(share, "Podijeli sliku..."));
+                    startActivity(Intent.createChooser(share, "Share image..."));
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> Toast.makeText(this, "Neuspješno dijeljenje slike", Toast.LENGTH_SHORT).show());
+                runOnUiThread(() -> Toast.makeText(this, "Failed to share image", Toast.LENGTH_SHORT).show());
             } finally {
                 if (conn != null) conn.disconnect();
             }
@@ -3716,11 +3764,11 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateAllAdFiltersAsync(boolean showProgressToast, Runnable onComplete) {
         if (isUpdatingFilters) {
-            if (showProgressToast) Toast.makeText(this, "Ažuriranje filtera je već u tijeku...", Toast.LENGTH_SHORT).show();
+            if (showProgressToast) Toast.makeText(this, "Filter update already in progress...", Toast.LENGTH_SHORT).show();
             return;
         }
         isUpdatingFilters = true;
-        if (showProgressToast) Toast.makeText(this, "↻ Preuzimam Ad filtere...", Toast.LENGTH_SHORT).show();
+        if (showProgressToast) Toast.makeText(this, "↻ Updating ad filters...", Toast.LENGTH_SHORT).show();
 
         bgExecutor.execute(() -> {
             int updatedCount = 0;
@@ -3735,7 +3783,7 @@ public class MainActivity extends AppCompatActivity {
             runOnUiThread(() -> {
                 if (showProgressToast) {
                     Toast.makeText(this,
-                            "Ažurirano filtera: " + finalUpdated + " (" + activeBlockedHosts.size() + " domena)",
+                            "Updated filters: " + finalUpdated + " (" + activeBlockedHosts.size() + " domains)",
                             Toast.LENGTH_LONG).show();
                 }
                 if (onComplete != null) onComplete.run();
@@ -3744,12 +3792,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void updateSingleAdFilterAsync(AdFilterDef f, Runnable onComplete) {
-        Toast.makeText(this, "↻ Ažuriram " + f.name + "...", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "↻ Updating " + f.name + "...", Toast.LENGTH_SHORT).show();
         bgExecutor.execute(() -> {
             boolean ok = downloadSingleAdFilter(f);
             if (ok) rebuildAdFilterIndexSync();
             runOnUiThread(() -> {
-                Toast.makeText(this, ok ? ("Ažuriran: " + f.name) : ("Greška pri ažuriranju: " + f.name), Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, ok ? ("Updated: " + f.name) : ("Update failed: " + f.name), Toast.LENGTH_SHORT).show();
                 if (onComplete != null) onComplete.run();
             });
         });
@@ -3894,7 +3942,12 @@ public class MainActivity extends AppCompatActivity {
                 if (opt.equals("badfilter") || opt.startsWith("csp=") || opt.startsWith("removeparam")
                         || opt.startsWith("redirect") || opt.startsWith("replace=") || opt.equals("popup")
                         || opt.equals("generichide") || opt.equals("elemhide") || opt.equals("document")
-                        || opt.equals("websocket") || opt.equals("stealth") || opt.startsWith("denyallow=")) {
+                        || opt.equals("websocket") || opt.equals("stealth") || opt.startsWith("denyallow=")
+                        || opt.equals("subdocument") || opt.equals("frame") || opt.equals("xmlhttprequest")
+                        || opt.equals("xhr") || opt.equals("fetch") || opt.equals("script")
+                        || opt.equals("image") || opt.equals("media") || opt.equals("stylesheet")
+                        || opt.equals("font") || opt.equals("ping") || opt.equals("beacon")
+                        || opt.equals("object") || opt.equals("other")) {
                     return;
                 }
                 if (opt.equals("third-party") || opt.equals("3p")) {
@@ -4043,7 +4096,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private String formatFilterDate(long ts) {
-        if (ts <= 0) return "Nije ažurirano";
+        if (ts <= 0) return "Not updated";
         return new SimpleDateFormat("MM/dd/yyyy", Locale.US).format(new Date(ts));
     }
 
@@ -4113,7 +4166,7 @@ public class MainActivity extends AppCompatActivity {
         box.setPadding(dp(14), dp(14), dp(14), dp(14));
 
         TextView hdr = new TextView(this);
-        hdr.setText("✓ ADBLOCK WHITELIST (" + arr.length() + ")");
+        hdr.setText("ADBLOCK WHITELIST (" + arr.length() + ")");
         hdr.setTextColor(cMint());
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
@@ -4123,12 +4176,12 @@ public class MainActivity extends AppCompatActivity {
         AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
 
         if (!TextUtils.isEmpty(curHost) && !isHostWhitelisted(curHost)) {
-            addMenuActionRow(box, "+ Dodaj trenutnu domenu (" + curHost + ")", cMint(), v -> {
+            addMenuActionRow(box, "+ Add current domain (" + curHost + ")", cMint(), v -> {
                 addHostToWhitelist(curHost);
                 dialog.dismiss();
                 updateBottomBarUi();
                 if (curTab != null && curTab.webView != null) curTab.webView.reload();
-                Toast.makeText(this, "✓ " + curHost + " dodan na Whitelist", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "✓ " + curHost + " added to Whitelist", Toast.LENGTH_SHORT).show();
                 showAdblockWhitelistDialog();
             });
         }
@@ -4136,16 +4189,16 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout addRow = new LinearLayout(this);
         addRow.setOrientation(LinearLayout.HORIZONTAL);
         addRow.setGravity(Gravity.CENTER_VERTICAL);
-        EditText etDom = styledDialogInput("Dodaj domenu (npr. index.hr)", "", false);
+        EditText etDom = styledDialogInput("Add domain (e.g. example.com)", "", false);
         addRow.addView(etDom, new LinearLayout.LayoutParams(0, dp(38), 1f));
 
-        Button btnAdd = makePillActionButton("+ Dodaj", cPrimary(), cOnPrimary());
+        Button btnAdd = makePillActionButton("+ Add", cPrimary(), cOnPrimary());
         btnAdd.setOnClickListener(v -> {
             String d = etDom.getText().toString().trim();
             if (TextUtils.isEmpty(d)) return;
             addHostToWhitelist(d);
             dialog.dismiss();
-            Toast.makeText(this, "Dodano na Whitelist: " + d, Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Added to Whitelist: " + d, Toast.LENGTH_SHORT).show();
             showAdblockWhitelistDialog();
         });
         LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
@@ -4159,7 +4212,7 @@ public class MainActivity extends AppCompatActivity {
 
         if (arr.length() == 0) {
             TextView empty = new TextView(this);
-            empty.setText("Whitelist je prazan. Stranice na ovom popisu prikazuju se bez blokiranja oglasa.");
+            empty.setText("Whitelist is empty. Sites on this list load without ad blocking.");
             empty.setTextColor(cMuted());
             empty.setPadding(dp(4), dp(12), dp(4), dp(12));
             list.addView(empty);
@@ -4198,12 +4251,13 @@ public class MainActivity extends AppCompatActivity {
         scroll.addView(list);
         box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
 
-        Button btnClose = makePillActionButton("Zatvori", cSurfaceAlt(), cText());
-        btnClose.setOnClickListener(v -> dialog.dismiss());
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
         clp.setMargins(0, dp(8), 0, 0);
         box.addView(btnClose, clp);
 
+        attachReturnToMenuOnCancel(dialog);
         dialog.show();
         styleBottomSheetDialog(dialog);
     }
@@ -4223,7 +4277,7 @@ public class MainActivity extends AppCompatActivity {
         topBar.setPadding(0, 0, 0, dp(10));
 
         TextView backBtn = makeBarButton("‹", 22, cText());
-        backBtn.setOnClickListener(v -> dialog.dismiss());
+        backBtn.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
         topBar.addView(backBtn, new LinearLayout.LayoutParams(dp(34), dp(36)));
 
         TextView title = new TextView(this);
@@ -4247,7 +4301,7 @@ public class MainActivity extends AppCompatActivity {
         });
         topBar.addView(btnAddRule, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
-        EditText searchInput = styledDialogInput("Pretraži filtere...", "", false);
+        EditText searchInput = styledDialogInput("Search filters...", "", false);
         searchInput.setVisibility(View.GONE);
 
         TextView btnSearch = makeBarButton("🔍", 14, cPrimary());
@@ -4262,18 +4316,18 @@ public class MainActivity extends AppCompatActivity {
         sheet.addView(searchInput, marginBottom(dp(8)));
 
         // Auto-Update Switch + Indexed summary
-        addSwitchRow(sheet, "Automatsko ažuriranje AdBlockera (7 dana)", adblockAutoUpdate, checked -> {
+        addSwitchRow(sheet, "Auto-update AdBlocker (7 days)", adblockAutoUpdate, checked -> {
             adblockAutoUpdate = checked;
             prefs.edit().putBoolean("adblock_auto_update", checked).apply();
         });
 
-        addMenuActionRow(sheet, "✓ AdBlock Whitelist (" + adblockWhitelistHosts.size() + " domena)", cMint(), v -> {
+        addMenuActionRow(sheet, "✓ AdBlock Whitelist (" + adblockWhitelistHosts.size() + " domains)", cMint(), v -> {
             dialog.dismiss();
             showAdblockWhitelistDialog();
         });
 
         TextView stats = new TextView(this);
-        stats.setText("Aktivno u memoriji: " + activeBlockedHosts.size() + " domena  •  " + activeDomainCss.size() + " domena s CSS pravilima");
+        stats.setText("Active in memory: " + activeBlockedHosts.size() + " domains  •  " + activeDomainCss.size() + " domains with CSS rules");
         stats.setTextColor(cMuted());
         stats.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         stats.setPadding(dp(4), dp(2), dp(4), dp(8));
@@ -4321,7 +4375,7 @@ public class MainActivity extends AppCompatActivity {
                 String metaText;
                 if (f.isUser) {
                     int ruleCnt = getUserFilterRules().length();
-                    metaText = formatFilterDate(updatedAt) + "   (" + ruleCnt + " pravila)";
+                    metaText = formatFilterDate(updatedAt) + "   (" + ruleCnt + " rules)";
                 } else {
                     String sz = formatBytesReadable(sizeBytes);
                     metaText = formatFilterDate(updatedAt) + (TextUtils.isEmpty(sz) ? "" : ("   " + sz));
@@ -4374,12 +4428,13 @@ public class MainActivity extends AppCompatActivity {
         int listH = (int) (getResources().getDisplayMetrics().heightPixels * 0.48f);
         sheet.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listH));
 
-        Button btnClose = makePillActionButton("Zatvori", cSurfaceAlt(), cText());
-        btnClose.setOnClickListener(v -> dialog.dismiss());
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
         clp.setMargins(0, dp(8), 0, 0);
         sheet.addView(btnClose, clp);
 
+        attachReturnToMenuOnCancel(dialog);
         dialog.show();
         styleBottomSheetDialog(dialog);
     }
@@ -4391,7 +4446,7 @@ public class MainActivity extends AppCompatActivity {
         box.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         TextView title = new TextView(this);
-        title.setText("+ Dodaj pravilo u User filter");
+        title.setText("+ Add rule to User filter");
         title.setTextColor(cPrimary());
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
@@ -4399,20 +4454,20 @@ public class MainActivity extends AppCompatActivity {
         box.addView(title);
 
         TextView hint = new TextView(this);
-        hint.setText("Primjeri: ads.example.com  ili  ||tracker.net^  ili  portal.hr##.banner");
+        hint.setText("Examples: ads.example.com  or  ||tracker.net^  or  site.com##.banner");
         hint.setTextColor(cMuted());
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         hint.setPadding(0, 0, 0, dp(8));
         box.addView(hint);
 
-        EditText etRule = styledDialogInput("Upiši domenu ili filter pravilo...", "", false);
+        EditText etRule = styledDialogInput("Enter domain or filter rule...", "", false);
         box.addView(etRule, marginBottom(dp(12)));
 
         AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
 
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
-        Button btnCancel = makePillActionButton("Odustani", cSurfaceAlt(), cText());
+        Button btnCancel = makePillActionButton("Cancel", cSurfaceAlt(), cText());
         btnCancel.setOnClickListener(v -> {
             dialog.dismiss();
             showAdFilterManagerDialog();
@@ -4421,7 +4476,7 @@ public class MainActivity extends AppCompatActivity {
         cLp.setMargins(0, 0, dp(6), 0);
         btns.addView(btnCancel, cLp);
 
-        Button btnSave = makePillActionButton("Spremi", cPrimary(), cOnPrimary());
+        Button btnSave = makePillActionButton("Save", cPrimary(), cOnPrimary());
         btnSave.setOnClickListener(v -> {
             String rule = etRule.getText().toString().trim();
             if (TextUtils.isEmpty(rule)) return;
@@ -4430,7 +4485,7 @@ public class MainActivity extends AppCompatActivity {
             saveUserFilterRules(rules);
             rebuildAdFilterIndexAsync(null);
             dialog.dismiss();
-            Toast.makeText(this, "Pravilo dodano u User filter", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Rule added to User filter", Toast.LENGTH_SHORT).show();
             showAdFilterManagerDialog();
         });
         btns.addView(btnSave, new LinearLayout.LayoutParams(0, dp(38), 1f));
@@ -4448,7 +4503,7 @@ public class MainActivity extends AppCompatActivity {
         box.setPadding(dp(14), dp(14), dp(14), dp(14));
 
         TextView hdr = new TextView(this);
-        hdr.setText("USER FILTER PRAVILA (" + rules.length() + ")");
+        hdr.setText("USER FILTER RULES (" + rules.length() + ")");
         hdr.setTextColor(cPrimary());
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
@@ -4463,7 +4518,7 @@ public class MainActivity extends AppCompatActivity {
 
         if (rules.length() == 0) {
             TextView empty = new TextView(this);
-            empty.setText("Nema ručno dodanih pravila.");
+            empty.setText("No custom rules added.");
             empty.setTextColor(cMuted());
             empty.setPadding(dp(6), dp(14), dp(6), dp(14));
             list.addView(empty);
@@ -4506,7 +4561,7 @@ public class MainActivity extends AppCompatActivity {
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setPadding(0, dp(10), 0, 0);
 
-        Button btnAdd = makePillActionButton("+ Dodaj", cPrimary(), cOnPrimary());
+        Button btnAdd = makePillActionButton("+ Add", cPrimary(), cOnPrimary());
         btnAdd.setOnClickListener(v -> {
             dialog.dismiss();
             showAddUserFilterRuleDialog();
@@ -4515,7 +4570,7 @@ public class MainActivity extends AppCompatActivity {
         aLp.setMargins(0, 0, dp(6), 0);
         footer.addView(btnAdd, aLp);
 
-        Button btnBackList = makePillActionButton("Natrag", cSurfaceAlt(), cText());
+        Button btnBackList = makePillActionButton("Back", cSurfaceAlt(), cText());
         btnBackList.setOnClickListener(v -> {
             dialog.dismiss();
             showAdFilterManagerDialog();
@@ -4538,7 +4593,7 @@ public class MainActivity extends AppCompatActivity {
         box.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         TextView title = new TextView(this);
-        title.setText("🏠 Postavi Home stranicu");
+        title.setText("Set Home Page");
         title.setTextColor(cPrimary());
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
@@ -4546,35 +4601,35 @@ public class MainActivity extends AppCompatActivity {
         box.addView(title);
 
         String displayHome = BUILTIN_HOME_URL.equals(customHomeUrl) ? "" : customHomeUrl;
-        EditText etHome = styledDialogInput("URL (prazno = ugrađeni Speed Dial)", displayHome, false);
+        EditText etHome = styledDialogInput("URL (blank = built-in Speed Dial)", displayHome, false);
         box.addView(etHome, marginBottom(dp(10)));
 
         AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
 
         if (curTab != null && !TextUtils.isEmpty(curTab.url) && !BUILTIN_HOME_URL.equals(curTab.url)) {
-            addMenuActionRow(box, "📌 Koristi trenutnu stranicu (" + extractHost(curTab.url) + ")", cSecondary(), v -> {
+            addMenuActionRow(box, "Use current page (" + extractHost(curTab.url) + ")", cSecondary(), v -> {
                 etHome.setText(curTab.url);
             });
         }
 
-        addMenuActionRow(box, "↺ Vrati ugrađeni Speed Dial", cMuted(), v -> {
+        addMenuActionRow(box, "↺ Reset to built-in Speed Dial", cMuted(), v -> {
             customHomeUrl = BUILTIN_HOME_URL;
             prefs.edit().putString("custom_home_url", BUILTIN_HOME_URL).apply();
             dialog.dismiss();
-            Toast.makeText(this, "Home vraćen na Speed Dial", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Home reset to Speed Dial", Toast.LENGTH_SHORT).show();
         });
 
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
         btns.setPadding(0, dp(6), 0, 0);
 
-        Button btnCancel = makePillActionButton("Odustani", cSurfaceAlt(), cText());
-        btnCancel.setOnClickListener(v -> dialog.dismiss());
+        Button btnCancel = makePillActionButton("Cancel", cSurfaceAlt(), cText());
+        btnCancel.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
         cLp.setMargins(0, 0, dp(6), 0);
         btns.addView(btnCancel, cLp);
 
-        Button btnSave = makePillActionButton("Spremi", cPrimary(), cOnPrimary());
+        Button btnSave = makePillActionButton("Save", cPrimary(), cOnPrimary());
         btnSave.setOnClickListener(v -> {
             String raw = etHome.getText().toString().trim();
             if (TextUtils.isEmpty(raw)) {
@@ -4583,12 +4638,13 @@ public class MainActivity extends AppCompatActivity {
                 customHomeUrl = normalizeInputToUrl(raw);
             }
             prefs.edit().putString("custom_home_url", customHomeUrl).apply();
-            dialog.dismiss();
-            Toast.makeText(this, "Home stranica spremljena", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Home page saved", Toast.LENGTH_SHORT).show();
+            closeSubDialogToMenuIfNeeded(dialog);
         });
         btns.addView(btnSave, new LinearLayout.LayoutParams(0, dp(38), 1f));
 
         box.addView(btns);
+        attachReturnToMenuOnCancel(dialog);
         dialog.show();
         styleBottomSheetDialog(dialog);
     }
@@ -4727,22 +4783,22 @@ public class MainActivity extends AppCompatActivity {
 
     private String toolbarLabelFor(String id) {
         switch (id) {
-            case "back": return "‹ Natrag / Naprijed";
-            case "home": return "⌂ Početna (Home)";
+            case "back": return "‹ Back / Forward";
+            case "home": return "⌂ Home";
             case "bookmarks": return "★ Bookmarks";
-            case "history": return "🕒 History (Povijest)";
-            case "downloads": return "⬇ Preuzimanja (Downloads)";
-            case "offline": return "📥 Offline stranice";
-            case "find": return "🔍 Pronađi na stranici";
-            case "url": return "🔎 Adresna traka (URL)";
+            case "history": return "↺ History";
+            case "downloads": return "↓ Downloads";
+            case "offline": return "▤ Offline pages";
+            case "find": return "⌕ Find in page";
+            case "url": return "Address bar (URL)";
             case "translate": return "Aあ Google Translate";
-            case "adblock": return "🛡 AdBlocker prekidač";
+            case "adblock": return "⊘ AdBlocker toggle";
             case "darken": return "◐ Force Dark (web)";
             case "googlebot": return "🤖 Googlebot (User-Agent)";
             case "fullscreen": return "⛶ Full Screen";
-            case "onehand": return "✋ One Hand način";
-            case "tabs": return "❏ Broj tabova";
-            case "menu": return "⋮ Izbornik";
+            case "onehand": return "◱ One Hand mode";
+            case "tabs": return "❏ Tab count";
+            case "menu": return "⋮ Menu";
             default: return id;
         }
     }
@@ -4754,7 +4810,7 @@ public class MainActivity extends AppCompatActivity {
         box.setPadding(dp(14), dp(14), dp(14), dp(14));
 
         TextView hdr = new TextView(this);
-        hdr.setText("IKONE DONJE TRAKE (REDOSLIJED I PRIKAZ)");
+        hdr.setText("BOTTOM BAR ICONS (ORDER & VISIBILITY)");
         hdr.setTextColor(cPrimary());
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
@@ -4762,7 +4818,7 @@ public class MainActivity extends AppCompatActivity {
         box.addView(hdr);
 
         TextView sub = new TextView(this);
-        sub.setText("Uključi/isključi bilo koju ikonu prekidačem ili promijeni redoslijed strelicama.");
+        sub.setText("Toggle any icon on/off or reorder using the arrows.");
         sub.setTextColor(cMuted());
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         sub.setPadding(0, 0, 0, dp(8));
@@ -4782,7 +4838,7 @@ public class MainActivity extends AppCompatActivity {
 
             // 1. Active icons (with ↑ / ↓ reorder buttons AND ON/OFF Switch in the exact same row!)
             if (!toolbarOrder.isEmpty()) {
-                addSectionDivider(list, "AKTIVNE IKONE (" + toolbarOrder.size() + ")");
+                addSectionDivider(list, "ACTIVE ICONS (" + toolbarOrder.size() + ")");
             }
             for (int i = 0; i < toolbarOrder.size(); i++) {
                 final int idx = i;
@@ -4856,7 +4912,7 @@ public class MainActivity extends AppCompatActivity {
                 if (!toolbarOrder.contains(cand)) hiddenIds.add(cand);
             }
             if (!hiddenIds.isEmpty()) {
-                addSectionDivider(list, "SKRIVENE IKONE — UKLJUČI ZA VRAĆANJE (" + hiddenIds.size() + ")");
+                addSectionDivider(list, "HIDDEN ICONS — TOGGLE ON TO RESTORE (" + hiddenIds.size() + ")");
                 for (final String hid : hiddenIds) {
                     LinearLayout row = new LinearLayout(this);
                     row.setOrientation(LinearLayout.HORIZONTAL);
@@ -4909,7 +4965,7 @@ public class MainActivity extends AppCompatActivity {
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setPadding(0, dp(10), 0, 0);
 
-        Button btnReset = makePillActionButton("Zadani raspored", cSurfaceAlt(), cText());
+        Button btnReset = makePillActionButton("Default layout", cSurfaceAlt(), cText());
         btnReset.setOnClickListener(v -> {
             toolbarOrder = new ArrayList<>(DEFAULT_TOOLBAR_ORDER);
             saveToolbarOrder();
@@ -4920,11 +4976,12 @@ public class MainActivity extends AppCompatActivity {
         rLp.setMargins(0, 0, dp(6), 0);
         footer.addView(btnReset, rLp);
 
-        Button btnDone = makePillActionButton("Gotovo", cPrimary(), cOnPrimary());
-        btnDone.setOnClickListener(v -> dialog.dismiss());
+        Button btnDone = makePillActionButton("Done", cPrimary(), cOnPrimary());
+        btnDone.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
         footer.addView(btnDone, new LinearLayout.LayoutParams(0, dp(38), 1f));
 
         box.addView(footer);
+        attachReturnToMenuOnCancel(dialog);
         dialog.show();
         styleBottomSheetDialog(dialog);
     }
@@ -5011,34 +5068,34 @@ public class MainActivity extends AppCompatActivity {
         box.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         TextView title = new TextView(this);
-        title.setText("🔑 Spremiti lozinku za " + host + "?");
+        title.setText("Save password for " + host + "?");
         title.setTextColor(cPrimary());
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
         title.setPadding(0, 0, 0, dp(10));
         box.addView(title);
 
-        EditText etUser = styledDialogInput("Korisničko ime / Email", username, false);
+        EditText etUser = styledDialogInput("Username / Email", username, false);
         box.addView(etUser, marginBottom(dp(8)));
 
-        EditText etPass = styledDialogInput("Lozinka", password, true);
+        EditText etPass = styledDialogInput("Password", password, true);
         box.addView(etPass, marginBottom(dp(12)));
 
         AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
 
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
-        Button btnNo = makePillActionButton("Ne", cSurfaceAlt(), cText());
+        Button btnNo = makePillActionButton("No", cSurfaceAlt(), cText());
         btnNo.setOnClickListener(v -> dialog.dismiss());
         LinearLayout.LayoutParams nLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
         nLp.setMargins(0, 0, dp(6), 0);
         btns.addView(btnNo, nLp);
 
-        Button btnSave = makePillActionButton("Spremi", cPrimary(), cOnPrimary());
+        Button btnSave = makePillActionButton("Save", cPrimary(), cOnPrimary());
         btnSave.setOnClickListener(v -> {
             upsertPassword(host, etUser.getText().toString().trim(), etPass.getText().toString());
             dialog.dismiss();
-            Toast.makeText(this, "Lozinka spremljena za " + host, Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Password saved for " + host, Toast.LENGTH_SHORT).show();
         });
         btns.addView(btnSave, new LinearLayout.LayoutParams(0, dp(38), 1f));
 
@@ -5055,11 +5112,11 @@ public class MainActivity extends AppCompatActivity {
         for (int i = 0; i < creds.length(); i++) {
             JSONObject o = creds.optJSONObject(i);
             String u = o != null ? o.optString("username") : "";
-            labels[i] = TextUtils.isEmpty(u) ? ("Račun #" + (i + 1)) : u;
+            labels[i] = TextUtils.isEmpty(u) ? ("Account #" + (i + 1)) : u;
         }
 
         new AlertDialog.Builder(this)
-                .setTitle("Odaberi račun za " + host)
+                .setTitle("Choose account for " + host)
                 .setItems(labels, (d, which) -> {
                     JSONObject chosen = creds.optJSONObject(which);
                     if (chosen != null && tab.webView != null) {
@@ -5083,7 +5140,7 @@ public class MainActivity extends AppCompatActivity {
         JSONArray arr = getPasswordsArray();
 
         TextView hdr = new TextView(this);
-        hdr.setText("🔑 PASSWORD MANAGER (" + arr.length() + ")");
+        hdr.setText("PASSWORD MANAGER (" + arr.length() + ")");
         hdr.setTextColor(cPrimary());
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
@@ -5098,7 +5155,7 @@ public class MainActivity extends AppCompatActivity {
 
         if (arr.length() == 0) {
             TextView empty = new TextView(this);
-            empty.setText("Nema spremljenih lozinki.\nPrijavi se na bilo koju stranicu ili dodaj ručno ispod.");
+            empty.setText("No saved passwords.\nSign in on any site or add one manually below.");
             empty.setTextColor(cMuted());
             empty.setPadding(dp(6), dp(16), dp(6), dp(16));
             list.addView(empty);
@@ -5126,14 +5183,14 @@ public class MainActivity extends AppCompatActivity {
                 card.addView(tvHost);
 
                 TextView tvUser = new TextView(this);
-                tvUser.setText("Korisnik: " + (TextUtils.isEmpty(u) ? "-" : u));
+                tvUser.setText("User: " + (TextUtils.isEmpty(u) ? "-" : u));
                 tvUser.setTextColor(cText());
                 tvUser.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
                 card.addView(tvUser);
 
                 final boolean[] visible = {false};
                 TextView tvPass = new TextView(this);
-                tvPass.setText("Lozinka: ••••••••");
+                tvPass.setText("Password: ••••••••");
                 tvPass.setTextColor(cMuted());
                 tvPass.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
                 tvPass.setPadding(0, dp(2), 0, dp(6));
@@ -5142,16 +5199,17 @@ public class MainActivity extends AppCompatActivity {
                 LinearLayout actRow = new LinearLayout(this);
                 actRow.setOrientation(LinearLayout.HORIZONTAL);
 
-                addQuickBtn(actRow, "Prikaži", v -> {
+                addQuickBtn(actRow, "Show", v -> {
                     visible[0] = !visible[0];
-                    tvPass.setText("Lozinka: " + (visible[0] ? p : "••••••••"));
+                    tvPass.setText("Password: " + (visible[0] ? p : "••••••••"));
                 });
-                addQuickBtn(actRow, "Kopiraj", v -> {
-                    copyToClipboard("Lozinka", p);
-                    Toast.makeText(this, "Lozinka kopirana", Toast.LENGTH_SHORT).show();
+                addQuickBtn(actRow, "Copy", v -> {
+                    copyToClipboard("Password", p);
+                    Toast.makeText(this, "Password copied", Toast.LENGTH_SHORT).show();
                 });
                 if (!TextUtils.isEmpty(curHost) && curTab != null && curTab.webView != null) {
-                    addQuickBtn(actRow, "Popuni", v -> {
+                    addQuickBtn(actRow, "Fill", v -> {
+                        returnToMenuOnClose = false;
                         dialog.dismiss();
                         curTab.webView.evaluateJavascript(
                                 "if(window.__hudFillCredentials){window.__hudFillCredentials(" + JSONObject.quote(u) + "," + JSONObject.quote(p) + ");}",
@@ -5159,7 +5217,7 @@ public class MainActivity extends AppCompatActivity {
                         );
                     });
                 }
-                addQuickBtn(actRow, "Briši", v -> {
+                addQuickBtn(actRow, "Delete", v -> {
                     JSONArray updated = new JSONArray();
                     for (int k = 0; k < arr.length(); k++) {
                         if (k != idx) updated.put(arr.opt(k));
@@ -5181,7 +5239,7 @@ public class MainActivity extends AppCompatActivity {
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setPadding(0, dp(10), 0, 0);
 
-        Button btnAdd = makePillActionButton("+ Dodaj lozinku", cPrimary(), cOnPrimary());
+        Button btnAdd = makePillActionButton("+ Add password", cPrimary(), cOnPrimary());
         btnAdd.setOnClickListener(v -> {
             dialog.dismiss();
             showManualAddPasswordDialog();
@@ -5190,11 +5248,12 @@ public class MainActivity extends AppCompatActivity {
         aLp.setMargins(0, 0, dp(6), 0);
         footer.addView(btnAdd, aLp);
 
-        Button btnClose = makePillActionButton("Zatvori", cSurfaceAlt(), cText());
-        btnClose.setOnClickListener(v -> dialog.dismiss());
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
         footer.addView(btnClose, new LinearLayout.LayoutParams(0, dp(38), 1f));
 
         box.addView(footer);
+        attachReturnToMenuOnCancel(dialog);
         dialog.show();
         styleBottomSheetDialog(dialog);
     }
@@ -5209,16 +5268,16 @@ public class MainActivity extends AppCompatActivity {
         box.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         TextView title = new TextView(this);
-        title.setText("Dodaj novu lozinku");
+        title.setText("Add new password");
         title.setTextColor(cPrimary());
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         title.setPadding(0, 0, 0, dp(10));
         box.addView(title);
 
-        EditText etHost = styledDialogInput("Domena (npr. github.com)", defaultHost, false);
-        EditText etUser = styledDialogInput("Korisničko ime / Email", "", false);
-        EditText etPass = styledDialogInput("Lozinka", "", true);
+        EditText etHost = styledDialogInput("Domain (e.g. github.com)", defaultHost, false);
+        EditText etUser = styledDialogInput("Username / Email", "", false);
+        EditText etPass = styledDialogInput("Password", "", true);
         box.addView(etHost, marginBottom(dp(8)));
         box.addView(etUser, marginBottom(dp(8)));
         box.addView(etPass, marginBottom(dp(12)));
@@ -5227,19 +5286,19 @@ public class MainActivity extends AppCompatActivity {
 
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
-        Button btnCancel = makePillActionButton("Odustani", cSurfaceAlt(), cText());
+        Button btnCancel = makePillActionButton("Cancel", cSurfaceAlt(), cText());
         btnCancel.setOnClickListener(v -> dialog.dismiss());
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
         cLp.setMargins(0, 0, dp(6), 0);
         btns.addView(btnCancel, cLp);
 
-        Button btnSave = makePillActionButton("Spremi", cPrimary(), cOnPrimary());
+        Button btnSave = makePillActionButton("Save", cPrimary(), cOnPrimary());
         btnSave.setOnClickListener(v -> {
             String h = etHost.getText().toString().trim();
             String u = etUser.getText().toString().trim();
             String p = etPass.getText().toString();
             if (TextUtils.isEmpty(h) || TextUtils.isEmpty(p)) {
-                Toast.makeText(this, "Upiši domenu i lozinku", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Enter domain and password", Toast.LENGTH_SHORT).show();
                 return;
             }
             upsertPassword(h, u, p);
@@ -5288,7 +5347,7 @@ public class MainActivity extends AppCompatActivity {
                 if (o != null && !url.equals(o.optString("url"))) next.put(o);
             }
             saveBookmarksArray(next);
-            Toast.makeText(this, "Uklonjeno iz Bookmarks", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Removed from Bookmarks", Toast.LENGTH_SHORT).show();
         } else {
             try {
                 JSONObject o = new JSONObject();
@@ -5297,7 +5356,7 @@ public class MainActivity extends AppCompatActivity {
                 o.put("addedAt", System.currentTimeMillis());
                 arr.put(o);
                 saveBookmarksArray(arr);
-                Toast.makeText(this, "★ Spremljeno u Bookmarks", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "★ Saved to Bookmarks", Toast.LENGTH_SHORT).show();
             } catch (Exception ignored) {}
         }
     }
@@ -5325,7 +5384,7 @@ public class MainActivity extends AppCompatActivity {
 
         if (arr.length() == 0) {
             TextView empty = new TextView(this);
-            empty.setText("Nema spremljenih oznaka (Bookmarks).");
+            empty.setText("No saved bookmarks.");
             empty.setTextColor(cMuted());
             empty.setPadding(dp(6), dp(16), dp(6), dp(16));
             list.addView(empty);
@@ -5377,6 +5436,7 @@ public class MainActivity extends AppCompatActivity {
                 row.addView(del, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
                 row.setOnClickListener(v -> {
+                    returnToMenuOnClose = false;
                     dialog.dismiss();
                     navigateCurrentTab(u);
                 });
@@ -5387,12 +5447,13 @@ public class MainActivity extends AppCompatActivity {
         scroll.addView(list);
         box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300)));
 
-        Button btnClose = makePillActionButton("Zatvori", cSurfaceAlt(), cText());
-        btnClose.setOnClickListener(v -> dialog.dismiss());
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
         clp.setMargins(0, dp(10), 0, 0);
         box.addView(btnClose, clp);
 
+        attachReturnToMenuOnCancel(dialog);
         dialog.show();
         styleBottomSheetDialog(dialog);
     }
@@ -5435,7 +5496,7 @@ public class MainActivity extends AppCompatActivity {
         box.setPadding(dp(14), dp(14), dp(14), dp(14));
 
         TextView hdr = new TextView(this);
-        hdr.setText("🕒 POVIJEST / HISTORY (" + arr.length() + ")");
+        hdr.setText("HISTORY (" + arr.length() + ")");
         hdr.setTextColor(cPrimary());
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
@@ -5450,7 +5511,7 @@ public class MainActivity extends AppCompatActivity {
 
         if (arr.length() == 0) {
             TextView empty = new TextView(this);
-            empty.setText("Povijest pregledavanja je prazna.");
+            empty.setText("Browsing history is empty.");
             empty.setTextColor(cMuted());
             empty.setPadding(dp(6), dp(16), dp(6), dp(16));
             list.addView(empty);
@@ -5485,6 +5546,7 @@ public class MainActivity extends AppCompatActivity {
                 row.addView(tvT);
                 row.addView(tvU);
                 row.setOnClickListener(v -> {
+                    returnToMenuOnClose = false;
                     dialog.dismiss();
                     navigateCurrentTab(u);
                 });
@@ -5499,21 +5561,22 @@ public class MainActivity extends AppCompatActivity {
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setPadding(0, dp(10), 0, 0);
 
-        Button btnClear = makePillActionButton("Obriši sve", cDanger(), Color.WHITE);
+        Button btnClear = makePillActionButton("Clear all", cDanger(), Color.WHITE);
         btnClear.setOnClickListener(v -> {
             saveHistoryArray(new JSONArray());
-            dialog.dismiss();
-            Toast.makeText(this, "Povijest obrisana", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "History cleared", Toast.LENGTH_SHORT).show();
+            closeSubDialogToMenuIfNeeded(dialog);
         });
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(38), 1f);
         clp.setMargins(0, 0, dp(6), 0);
         footer.addView(btnClear, clp);
 
-        Button btnClose = makePillActionButton("Zatvori", cSurfaceAlt(), cText());
-        btnClose.setOnClickListener(v -> dialog.dismiss());
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
         footer.addView(btnClose, new LinearLayout.LayoutParams(0, dp(38), 1f));
 
         box.addView(footer);
+        attachReturnToMenuOnCancel(dialog);
         dialog.show();
         styleBottomSheetDialog(dialog);
     }
@@ -5608,10 +5671,10 @@ public class MainActivity extends AppCompatActivity {
             }
 
             Toast.makeText(this,
-                    "Backup spremljen (" + passwords.length() + " lozinki, " + bookmarks.length() + " bookmarka, " + history.length() + " povijesti)",
+                    "Backup saved (" + passwords.length() + " passwords, " + bookmarks.length() + " bookmarks, " + history.length() + " history)",
                     Toast.LENGTH_LONG).show();
         } catch (Exception e) {
-            Toast.makeText(this, "Greška pri izvozu backupa: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Backup export error: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -5631,14 +5694,14 @@ public class MainActivity extends AppCompatActivity {
             if (!startsJson && (rawContent.toLowerCase(Locale.ROOT).contains("<a ")
                     || rawContent.toLowerCase(Locale.ROOT).contains("netscape-bookmark"))) {
                 int importedBm = importHtmlBookmarks(rawContent);
-                Toast.makeText(this, "Uvezeno " + importedBm + " novih bookmarka iz HTML datoteke", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Imported " + importedBm + " new bookmarks from HTML file", Toast.LENGTH_LONG).show();
                 return;
             }
 
             if (!startsJson && rawContent.contains(",")
                     && rawContent.toLowerCase(Locale.ROOT).contains("password")) {
                 int importedPw = importCsvPasswords(rawContent);
-                Toast.makeText(this, "Uvezeno " + importedPw + " lozinki iz CSV datoteke", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Imported " + importedPw + " passwords from CSV file", Toast.LENGTH_LONG).show();
                 return;
             }
 
@@ -5771,10 +5834,10 @@ public class MainActivity extends AppCompatActivity {
             }
 
             Toast.makeText(this,
-                    "Backup uvezen (" + pCount + " lozinki, " + bCount + " novih bookmarka, " + hCount + " povijesti)",
+                    "Backup imported (" + pCount + " passwords, " + bCount + " new bookmarks, " + hCount + " history)",
                     Toast.LENGTH_LONG).show();
         } catch (Exception e) {
-            Toast.makeText(this, "Neispravna ili šifrirana datoteka (podržani: JSON, HTML bookmarks, CSV lozinke)", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Invalid or encrypted file (supported: JSON, HTML bookmarks, CSV passwords)", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -5875,7 +5938,7 @@ public class MainActivity extends AppCompatActivity {
     private void toggleFullPageTranslate() {
         BrowserTab tab = getCurrentTab();
         if (tab == null || BUILTIN_HOME_URL.equals(tab.url)) {
-            Toast.makeText(this, "Otvori web stranicu za prijevod", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Open a web page to translate", Toast.LENGTH_SHORT).show();
             return;
         }
         if (tab.isTranslated && !TextUtils.isEmpty(tab.originalUrlBeforeTranslate)) {
@@ -5883,7 +5946,7 @@ public class MainActivity extends AppCompatActivity {
             tab.isTranslated = false;
             tab.originalUrlBeforeTranslate = null;
             tab.webView.loadUrl(orig);
-            Toast.makeText(this, "Vraćeno na izvornu stranicu", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Restored original page", Toast.LENGTH_SHORT).show();
             return;
         }
         translateTabUrl(tab, tab.url);
@@ -5897,16 +5960,16 @@ public class MainActivity extends AppCompatActivity {
             String gtUrl = "https://translate.google.com/translate?sl=auto&tl=" + translateTargetLang + "&u=" + encoded;
             tab.webView.loadUrl(gtUrl);
             updateBottomBarUi();
-            Toast.makeText(this, "Prevodim stranicu (" + translateTargetLang.toUpperCase(Locale.ROOT) + ")...", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Translating page (" + translateTargetLang.toUpperCase(Locale.ROOT) + ")...", Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
-            Toast.makeText(this, "Greška pri pokretanju prijevoda", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Failed to start translation", Toast.LENGTH_SHORT).show();
         }
     }
 
     private void toggleTranslateLanguage() {
         translateTargetLang = "hr".equals(translateTargetLang) ? "en" : "hr";
         prefs.edit().putString("translate_target_lang", translateTargetLang).apply();
-        Toast.makeText(this, "Ciljni jezik prijevoda: " + ("hr".equals(translateTargetLang) ? "Hrvatski (HR)" : "English (EN)"), Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Target translation language: " + ("hr".equals(translateTargetLang) ? "Croatian (HR)" : "English (EN)"), Toast.LENGTH_SHORT).show();
     }
 
     private void exportCurrentPageToPdf() {
@@ -5914,7 +5977,7 @@ public class MainActivity extends AppCompatActivity {
         if (tab == null || tab.webView == null) return;
         PrintManager pm = (PrintManager) getSystemService(Context.PRINT_SERVICE);
         if (pm == null) {
-            Toast.makeText(this, "PDF izvoz nije podržan", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "PDF export is not supported", Toast.LENGTH_SHORT).show();
             return;
         }
         String jobName = (TextUtils.isEmpty(tab.title) ? "WebBrowser_Page" : tab.title).replaceAll("[^a-zA-Z0-9._-]", "_");
@@ -5968,7 +6031,7 @@ public class MainActivity extends AppCompatActivity {
         box.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         TextView title = new TextView(this);
-        title.setText("↓ Preuzimanje datoteke");
+        title.setText("↓ Download File");
         title.setTextColor(cPrimary());
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
@@ -5976,18 +6039,18 @@ public class MainActivity extends AppCompatActivity {
         box.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("Želiš li spremiti u mapu Downloads ili odabrati drugu lokaciju?");
+        sub.setText("Save to Downloads folder or choose another location?");
         sub.setTextColor(cMuted());
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         sub.setPadding(0, 0, 0, dp(10));
         box.addView(sub);
 
-        EditText etName = styledDialogInput("Naziv datoteke", suggestedName, false);
+        EditText etName = styledDialogInput("File name", suggestedName, false);
         box.addView(etName, marginBottom(dp(12)));
 
         AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
 
-        Button btnDefault = makePillActionButton("↓ Spremi u Downloads", cPrimary(), cOnPrimary());
+        Button btnDefault = makePillActionButton("↓ Save to Downloads", cPrimary(), cOnPrimary());
         btnDefault.setOnClickListener(v -> {
             String finalName = etName.getText().toString().trim();
             if (TextUtils.isEmpty(finalName)) finalName = suggestedName;
@@ -5997,7 +6060,7 @@ public class MainActivity extends AppCompatActivity {
         });
         box.addView(btnDefault, marginBottom(dp(8)));
 
-        Button btnPickLoc = makePillActionButton("⊞ Promijeni lokaciju...", cSurfaceAlt(), cText());
+        Button btnPickLoc = makePillActionButton("⊞ Change location...", cSurfaceAlt(), cText());
         btnPickLoc.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 20));
         btnPickLoc.setOnClickListener(v -> {
             String finalName = etName.getText().toString().trim();
@@ -6029,7 +6092,7 @@ public class MainActivity extends AppCompatActivity {
         });
         box.addView(btnPickLoc, marginBottom(dp(8)));
 
-        Button btnCancel = makePillActionButton("Odustani", cBg(), cMuted());
+        Button btnCancel = makePillActionButton("Cancel", cBg(), cMuted());
         btnCancel.setBackground(pillBg(cBg(), cBorder(), 1, 20));
         btnCancel.setOnClickListener(v -> dialog.dismiss());
         box.addView(btnCancel);
@@ -6065,22 +6128,22 @@ public class MainActivity extends AppCompatActivity {
                 req.setMimeType(mimeType);
             }
             req.setTitle(fileName);
-            req.setDescription("Preuzimanje datoteke...");
+            req.setDescription("Downloading file...");
             req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
             DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
             if (dm != null) {
                 long dmId = dm.enqueue(req);
                 recordDownloadEntry(fileName, url, mimeType, dmId, "", "");
-                Toast.makeText(this, "⬇ Preuzimanje: " + fileName, Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Downloading: " + fileName, Toast.LENGTH_SHORT).show();
             }
         } catch (Exception e) {
-            Toast.makeText(this, "Neuspješno preuzimanje: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Download failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
     private void downloadToCustomUri(final Uri destUri, final String url, final String userAgent, final String refererUrl, final String mimeType, final String fileName) {
-        Toast.makeText(this, "⬇ Spremam " + fileName + "...", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Saving " + fileName + "...", Toast.LENGTH_SHORT).show();
         bgExecutor.execute(() -> {
             HttpURLConnection conn = null;
             try {
@@ -6117,10 +6180,10 @@ public class MainActivity extends AppCompatActivity {
                 }
                 runOnUiThread(() -> {
                     recordDownloadEntry(fileName, url, mimeType, -1L, destUri.toString(), "");
-                    Toast.makeText(this, "✓ Spremljeno: " + fileName, Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, "✓ Saved: " + fileName, Toast.LENGTH_LONG).show();
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> Toast.makeText(this, "Greška pri spremanju na odabranu lokaciju", Toast.LENGTH_LONG).show());
+                runOnUiThread(() -> Toast.makeText(this, "Error saving to chosen location", Toast.LENGTH_LONG).show());
             } finally {
                 if (conn != null) conn.disconnect();
             }
@@ -6180,10 +6243,10 @@ public class MainActivity extends AppCompatActivity {
                 final String fPath = savedFilePath;
                 runOnUiThread(() -> {
                     recordDownloadEntry(savedName, "", fMime, -1L, fUri, fPath);
-                    Toast.makeText(this, "✓ Spremljeno u Downloads: " + savedName, Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, "✓ Saved to Downloads: " + savedName, Toast.LENGTH_LONG).show();
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> Toast.makeText(this, "Greška pri spremanju datoteke", Toast.LENGTH_SHORT).show());
+                runOnUiThread(() -> Toast.makeText(this, "Error saving file", Toast.LENGTH_SHORT).show());
             }
         });
     }
@@ -6203,7 +6266,7 @@ public class MainActivity extends AppCompatActivity {
         hdrRow.setPadding(0, 0, 0, dp(10));
 
         TextView hdr = new TextView(this);
-        hdr.setText("OTVORENI TABOVI (" + tabs.size() + ")");
+        hdr.setText("OPEN TABS (" + tabs.size() + ")");
         hdr.setTextColor(cPrimary());
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
@@ -6212,7 +6275,7 @@ public class MainActivity extends AppCompatActivity {
         AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
 
         if (!closedTabsHistory.isEmpty()) {
-            TextView btnUndoTab = makeBarButton("↩ Vrati", 11f, cPrimary());
+            TextView btnUndoTab = makeBarButton("↩ Undo", 11f, cPrimary());
             btnUndoTab.setPadding(dp(8), dp(4), dp(8), dp(4));
             btnUndoTab.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
             btnUndoTab.setOnClickListener(v -> {
@@ -6247,7 +6310,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         if (tabs.size() > 1) {
-            TextView btnCloseOthers = makeBarButton("Zatvori ostale", 11f, cSecondary());
+            TextView btnCloseOthers = makeBarButton("Close others", 11f, cSecondary());
             btnCloseOthers.setPadding(dp(8), dp(4), dp(8), dp(4));
             btnCloseOthers.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
             btnCloseOthers.setOnClickListener(v -> {
@@ -6261,7 +6324,7 @@ public class MainActivity extends AppCompatActivity {
             hdrRow.addView(btnCloseOthers, oLp);
         }
 
-        TextView btnCloseAll = makeBarButton("Zatvori sve", 11f, cDanger());
+        TextView btnCloseAll = makeBarButton("Close all", 11f, cDanger());
         btnCloseAll.setPadding(dp(8), dp(4), dp(8), dp(4));
         btnCloseAll.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
         btnCloseAll.setOnClickListener(v -> {
@@ -6334,7 +6397,7 @@ public class MainActivity extends AppCompatActivity {
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setPadding(0, dp(10), 0, 0);
 
-        Button btnNew = makePillActionButton("+ Novi Tab", cPrimary(), cOnPrimary());
+        Button btnNew = makePillActionButton("+ New Tab", cPrimary(), cOnPrimary());
         btnNew.setOnClickListener(v -> {
             dialog.dismiss();
             createNewTab(getEffectiveHomeUrl(), false, true);
@@ -6360,6 +6423,7 @@ public class MainActivity extends AppCompatActivity {
     // MAIN MENU — OPCIJA 05: MINIMAL LIST (AMOLED + LIGHT GRAY)
     // =========================================================================
     private void showMainMenuDialog() {
+        returnToMenuOnClose = false;
         BrowserTab tab = getCurrentTab();
         if (tab == null) return;
         setBottomBarAutoHidden(false);
@@ -6377,24 +6441,24 @@ public class MainActivity extends AppCompatActivity {
         topStrip.setOrientation(LinearLayout.HORIZONTAL);
         topStrip.setPadding(dp(8), dp(12), dp(8), dp(6));
 
-        addMinimalTopAction(topStrip, "→", "Naprijed", v -> {
+        addMinimalTopAction(topStrip, "→", "Forward", v -> {
             dialog.dismiss();
             triggerForwardAction();
         });
-        addMinimalTopAction(topStrip, "↻", "Osvježi", v -> {
+        addMinimalTopAction(topStrip, "↻", "Refresh", v -> {
             dialog.dismiss();
             tab.webView.reload();
         });
-        addMinimalTopAction(topStrip, "⌂", "Početna", v -> {
+        addMinimalTopAction(topStrip, "⌂", "Home", v -> {
             dialog.dismiss();
             navigateCurrentTab(getEffectiveHomeUrl());
         });
         boolean bookmarked = hasHost && isBookmarked(tab.url);
-        addMinimalTopToggle(topStrip, bookmarked ? "★" : "☆", bookmarked ? "Spremljeno" : "Bookmark", bookmarked, v -> {
+        addMinimalTopToggle(topStrip, bookmarked ? "★" : "☆", bookmarked ? "Saved" : "Bookmark", bookmarked, v -> {
             dialog.dismiss();
             toggleBookmark(tab.title, tab.url);
         });
-        addMinimalTopAction(topStrip, "⌕", "Pronađi", v -> {
+        addMinimalTopAction(topStrip, "⌕", "Find", v -> {
             dialog.dismiss();
             showFindBar();
         });
@@ -6430,10 +6494,11 @@ public class MainActivity extends AppCompatActivity {
                 if (!targetUrl.equals(tab.url)) tab.webView.loadUrl(targetUrl);
                 else tab.webView.reload();
             }
-            Toast.makeText(this, !desktopActive ? "Desktop način UKLJUČEN" : "Desktop način ISKLJUČEN", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, !desktopActive ? "Desktop mode ON" : "Desktop mode OFF", Toast.LENGTH_SHORT).show();
         });
         addMinimalTopToggle(quickRow1, "↺", "History", false, v -> {
             dialog.dismiss();
+            returnToMenuOnClose = true;
             showHistoryDialog();
         });
         wrapper.addView(quickRow1);
@@ -6453,7 +6518,7 @@ public class MainActivity extends AppCompatActivity {
         addMinimalTopToggle(quickRow2, "⌖", "Picker", false, v -> {
             dialog.dismiss();
             if (!hasHost) {
-                Toast.makeText(this, "Otvori web stranicu prvo", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Open a web page first", Toast.LENGTH_SHORT).show();
                 return;
             }
             tab.webView.evaluateJavascript("if(window.__hudStartPicker){window.__hudStartPicker();}", null);
@@ -6473,7 +6538,7 @@ public class MainActivity extends AppCompatActivity {
             String uaTag = googlebotActive ? "   •   Googlebot"
                     : (desktopActive ? "   •   Desktop" : "");
             TextView hostInfo = new TextView(this);
-            hostInfo.setText(host + "   •   Blokirano oglasa: " + tab.blockedAds + uaTag);
+            hostInfo.setText(host + "   •   Ads blocked: " + tab.blockedAds + uaTag);
             hostInfo.setTextColor(cMuted());
             hostInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             hostInfo.setGravity(Gravity.CENTER);
@@ -6489,92 +6554,97 @@ public class MainActivity extends AppCompatActivity {
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(14), dp(4), dp(14), dp(14));
 
-        addMinimalListRow(list, "★", "Zabilješke (Bookmarks)", null, v -> {
+        addMinimalListRow(list, "★", "Bookmarks", null, v -> {
             dialog.dismiss();
+            returnToMenuOnClose = true;
             showBookmarksDialog();
         });
-        addMinimalListRow(list, "↓", "Preuzimanja (Downloads)", null, v -> {
+        addMinimalListRow(list, "↓", "Downloads", null, v -> {
             dialog.dismiss();
+            returnToMenuOnClose = true;
             showDownloadsDialog();
         });
-        addMinimalListRow(list, "▤", "Offline stranice", null, v -> {
+        addMinimalListRow(list, "▤", "Offline pages", null, v -> {
             dialog.dismiss();
+            returnToMenuOnClose = true;
             showOfflinePagesDialog();
         });
-        addMinimalListRow(list, "⌘", "Lozinke (Passwords)", null, v -> {
+        addMinimalListRow(list, "⌘", "Passwords", null, v -> {
             dialog.dismiss();
+            returnToMenuOnClose = true;
             showPasswordManagerDialog();
         });
         if (!closedTabsHistory.isEmpty()) {
-            addMinimalListRow(list, "↩", "Vrati zatvoreni tab", String.valueOf(closedTabsHistory.size()), v -> {
+            addMinimalListRow(list, "↩", "Reopen closed tab", String.valueOf(closedTabsHistory.size()), v -> {
                 dialog.dismiss();
                 undoCloseLastTab();
             });
         }
 
-        addMinimalSectionLabel(list, "BRZE OPCIJE");
+        addMinimalSectionLabel(list, "QUICK OPTIONS");
 
-        addMinimalSwitchRow(list, "◐", "Force Dark za webove", globalForceDark, checked -> {
+        addMinimalSwitchRow(list, "◐", "Force Dark for websites", globalForceDark, checked -> {
             globalForceDark = checked;
             prefs.edit().putBoolean("global_force_dark", checked).apply();
             applyForceDarkToAllTabs();
             updateBottomBarUi();
         });
 
-        addMinimalSwitchRow(list, "↕", "Auto-sakrij donju traku", autoHideBottomBar, checked -> {
+        addMinimalSwitchRow(list, "↕", "Auto-hide bottom bar", autoHideBottomBar, checked -> {
             autoHideBottomBar = checked;
             prefs.edit().putBoolean("auto_hide_bottom_bar", checked).apply();
             if (!checked) setBottomBarAutoHidden(false);
         });
 
-        addMinimalSectionLabel(list, "ALATI STRANICE");
+        addMinimalSectionLabel(list, "PAGE TOOLS");
 
-        addMinimalListRow(list, "⇩", "Spremi za offline čitanje", null, v -> {
+        addMinimalListRow(list, "⇩", "Save for offline reading", null, v -> {
             dialog.dismiss();
             saveCurrentPageOffline();
         });
-        addMinimalListRow(list, "≡", "Način čitanja (Reader Mode)", null, v -> {
+        addMinimalListRow(list, "≡", "Reader Mode", null, v -> {
             dialog.dismiss();
             tab.webView.evaluateJavascript("if(window.__hudToggleReader){window.__hudToggleReader();}", null);
         });
-        addMinimalListRow(list, "◫", "Izvezi stranicu u PDF", null, v -> {
+        addMinimalListRow(list, "◫", "Export page to PDF", null, v -> {
             dialog.dismiss();
             exportCurrentPageToPdf();
         });
 
         int customBlockedCount = hasHost ? getSiteBlockedSelectors(host).length() : 0;
         if (customBlockedCount > 0) {
-            addMinimalListRow(list, "⊘", "Blokirani elementi", String.valueOf(customBlockedCount), v -> {
+            addMinimalListRow(list, "⊘", "Blocked elements", String.valueOf(customBlockedCount), v -> {
                 dialog.dismiss();
-                showBlockedElementsDialog(tab, host);
+                returnToMenuOnClose = true;
+            showBlockedElementsDialog(tab, host);
             });
         }
 
         if (hasHost) {
-            addMinimalListRow(list, "⊕", "Dodaj u Speed Dial", null, v -> {
+            addMinimalListRow(list, "⊕", "Add to Speed Dial", null, v -> {
                 dialog.dismiss();
                 addSpeedDialEntry(TextUtils.isEmpty(tab.title) ? host : tab.title, tab.url);
-                Toast.makeText(this, "Dodano u Speed Dial", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Added to Speed Dial", Toast.LENGTH_SHORT).show();
             });
         }
 
         if (hasHost) {
-            addMinimalSectionLabel(list, "DOMENA: " + host.toUpperCase(Locale.ROOT));
+            addMinimalSectionLabel(list, "DOMAIN: " + host.toUpperCase(Locale.ROOT));
 
-            addMinimalSwitchRow(list, "◐", "Force Dark na ovoj domeni", isSiteForceDark(host), checked -> {
+            addMinimalSwitchRow(list, "◐", "Force Dark on this domain", isSiteForceDark(host), checked -> {
                 setSiteForceDark(host, checked);
                 applyPerSiteSettingsBeforeLoad(tab, host);
                 updateBottomBarUi();
                 tab.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + checked + ", false);}", null);
             });
 
-            addMinimalSwitchRow(list, "⊘", "AdBlock na ovoj domeni", isSiteAdblockEnabled(host), checked -> {
+            addMinimalSwitchRow(list, "⊘", "AdBlock on this domain", isSiteAdblockEnabled(host), checked -> {
                 setSiteAdblockEnabled(host, checked);
                 updateBottomBarUi();
                 tab.webView.reload();
             });
 
-            addMinimalSwitchRow(list, "Aあ", "Automatski prevedi domenu", isSiteAutoTranslate(host), checked -> {
+            addMinimalSwitchRow(list, "Aあ", "Auto-translate domain", isSiteAutoTranslate(host), checked -> {
                 setSiteAutoTranslate(host, checked);
                 if (checked && !tab.isTranslated) {
                     dialog.dismiss();
@@ -6583,34 +6653,38 @@ public class MainActivity extends AppCompatActivity {
             });
         }
 
-        addMinimalSectionLabel(list, "POSTAVKE I SUSTAV");
+        addMinimalSectionLabel(list, "SETTINGS & SYSTEM");
 
-        addMinimalListRow(list, "≡", "Ad filteri i ažuriranje", "8 lista", v -> {
+        addMinimalListRow(list, "≡", "Ad filters & updates", "8 lists", v -> {
             dialog.dismiss();
+            returnToMenuOnClose = true;
             showAdFilterManagerDialog();
         });
 
         addMinimalListRow(list, "✓", "AdBlock Whitelist", String.valueOf(adblockWhitelistHosts.size()), v -> {
             dialog.dismiss();
+            returnToMenuOnClose = true;
             showAdblockWhitelistDialog();
         });
 
-        addMinimalListRow(list, "⚙\uFE0E", "Ikone donje trake", null, v -> {
+        addMinimalListRow(list, "⚙\uFE0E", "Bottom bar icons", null, v -> {
             dialog.dismiss();
+            returnToMenuOnClose = true;
             showToolbarCustomizerDialog();
         });
 
-        addMinimalListRow(list, "⌂", "Home stranica", BUILTIN_HOME_URL.equals(customHomeUrl) ? "Speed Dial" : extractHost(customHomeUrl), v -> {
+        addMinimalListRow(list, "⌂", "Home page", BUILTIN_HOME_URL.equals(customHomeUrl) ? "Speed Dial" : extractHost(customHomeUrl), v -> {
             dialog.dismiss();
+            returnToMenuOnClose = true;
             showEditHomeUrlDialog();
         });
 
-        addMinimalSwitchRow(list, "↻", "Otvori zadnju sesiju pri pokretanju", restoreLastSession, checked -> {
+        addMinimalSwitchRow(list, "↻", "Restore last session on startup", restoreLastSession, checked -> {
             restoreLastSession = checked;
             prefs.edit().putBoolean("startup_restore_session", checked).apply();
         });
 
-        addMinimalSwitchRow(list, "☾", "Tamna tema sučelja", isDarkTheme, checked -> {
+        addMinimalSwitchRow(list, "☾", "Dark UI theme", isDarkTheme, checked -> {
             isDarkTheme = checked;
             prefs.edit().putBoolean("ui_dark_theme", checked).apply();
             applyUiTheme();
@@ -6618,52 +6692,17 @@ public class MainActivity extends AppCompatActivity {
             showMainMenuDialog();
         });
 
-        if (isDarkTheme) {
-            LinearLayout bgStyleRow = new LinearLayout(this);
-            bgStyleRow.setOrientation(LinearLayout.HORIZONTAL);
-            bgStyleRow.setPadding(dp(3), dp(3), dp(3), dp(3));
-            bgStyleRow.setBackground(pillBg(cBg(), cBorder(), 1, 12));
-
-            TextView btnBlack = makeBarButton("Potpuno crna", 11.5f, !isDarkGrayBg() ? cOnPrimary() : cText());
-            btnBlack.setBackground(pillBg(!isDarkGrayBg() ? cMint() : Color.TRANSPARENT, Color.TRANSPARENT, 0, 10));
-            btnBlack.setOnClickListener(v -> {
-                darkBgStyle = "black";
-                prefs.edit().putString("dark_bg_style", "black").apply();
-                applyUiTheme();
-                dialog.dismiss();
-                showMainMenuDialog();
-            });
-            bgStyleRow.addView(btnBlack, new LinearLayout.LayoutParams(0, dp(32), 1f));
-
-            TextView btnGray = makeBarButton("Tamno siva", 11.5f, isDarkGrayBg() ? cOnPrimary() : cText());
-            btnGray.setBackground(pillBg(isDarkGrayBg() ? cMint() : Color.TRANSPARENT, Color.TRANSPARENT, 0, 10));
-            btnGray.setOnClickListener(v -> {
-                darkBgStyle = "gray";
-                prefs.edit().putString("dark_bg_style", "gray").apply();
-                applyUiTheme();
-                dialog.dismiss();
-                showMainMenuDialog();
-            });
-            bgStyleRow.addView(btnGray, new LinearLayout.LayoutParams(0, dp(32), 1f));
-
-            LinearLayout.LayoutParams bgLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            bgLp.setMargins(0, dp(8), 0, dp(6));
-            list.addView(bgStyleRow, bgLp);
-        }
-
         addMinimalSwitchRow(list, "⊘", "Cookie-Banner Killer", globalCookieKiller, checked -> {
             globalCookieKiller = checked;
             prefs.edit().putBoolean("global_cookie_killer", checked).apply();
         });
 
-        addMinimalSwitchRow(list, "⊠", "Blokada skočnih prozora", globalPopupBlocker, checked -> {
+        addMinimalSwitchRow(list, "⊠", "Pop-up blocker", globalPopupBlocker, checked -> {
             globalPopupBlocker = checked;
             prefs.edit().putBoolean("global_popup_blocker", checked).apply();
         });
 
-        addMinimalSwitchRow(list, "▷", "Pozadinska reprodukcija", globalBackgroundPlay, checked -> {
+        addMinimalSwitchRow(list, "▷", "Background playback", globalBackgroundPlay, checked -> {
             globalBackgroundPlay = checked;
             prefs.edit().putBoolean("global_bg_play", checked).apply();
             for (BrowserTab t : tabs) t.webView.backgroundPlayEnabled = checked;
@@ -6691,17 +6730,17 @@ public class MainActivity extends AppCompatActivity {
         backupRow.addView(btnImport, new LinearLayout.LayoutParams(0, dp(36), 1f));
         list.addView(backupRow);
 
-        addMinimalListRow(list, "◎", "Novi Incognito tab", null, v -> {
+        addMinimalListRow(list, "◎", "New Incognito tab", null, v -> {
             dialog.dismiss();
             createNewTab(BUILTIN_HOME_URL, true, true);
         });
 
-        addMinimalListRow(list, "⌫", "Očisti cache i kolačiće", null, v -> {
+        addMinimalListRow(list, "⌫", "Clear cache & cookies", null, v -> {
             dialog.dismiss();
             CookieManager.getInstance().removeAllCookies(null);
             CookieManager.getInstance().flush();
             tab.webView.clearCache(true);
-            Toast.makeText(this, "Cache i kolačići očišćeni", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Cache and cookies cleared", Toast.LENGTH_SHORT).show();
         });
 
         scroll.addView(list);
@@ -6980,7 +7019,7 @@ public class MainActivity extends AppCompatActivity {
                 {"Jutarnji", "https://www.jutarnji.hr"},
                 {"Njuškalo", "https://www.njuskalo.hr"},
                 {"GitHub", "https://github.com"},
-                {"Wikipedia", "https://hr.wikipedia.org"}
+                {"Wikipedia", "https://en.wikipedia.org"}
         };
         for (String[] it : items) {
             try {
@@ -7002,6 +7041,25 @@ public class MainActivity extends AppCompatActivity {
             arr.put(obj);
             prefs.edit().putString("speed_dial_v1", arr.toString()).apply();
         } catch (Exception ignored) {}
+    }
+
+    private void updateSpeedDialEntry(String oldUrl, String newTitle, String newUrl) {
+        JSONArray arr = getSpeedDialArray();
+        boolean updated = false;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o != null && oldUrl != null && oldUrl.equals(o.optString("url"))) {
+                try {
+                    o.put("title", newTitle);
+                    o.put("url", newUrl);
+                    updated = true;
+                } catch (Exception ignored) {}
+                break;
+            }
+        }
+        if (updated) {
+            prefs.edit().putString("speed_dial_v1", arr.toString()).apply();
+        }
     }
 
     private void removeSpeedDialEntry(String url) {
@@ -7130,7 +7188,7 @@ public class MainActivity extends AppCompatActivity {
             JSONArray arr = getSiteBlockedSelectors(host);
             arr.put(selector);
             saveSiteBlockedSelectors(host, arr);
-            runOnUiThread(() -> Toast.makeText(MainActivity.this, "Element blokiran", Toast.LENGTH_SHORT).show());
+            runOnUiThread(() -> Toast.makeText(MainActivity.this, "Element blocked", Toast.LENGTH_SHORT).show());
             return arr.toString();
         }
 
@@ -7140,7 +7198,7 @@ public class MainActivity extends AppCompatActivity {
             JSONArray next = new JSONArray();
             for (int i = 0; i < arr.length() - 1; i++) next.put(arr.optString(i));
             saveSiteBlockedSelectors(host, next);
-            runOnUiThread(() -> Toast.makeText(MainActivity.this, "Zadnje pravilo poništeno", Toast.LENGTH_SHORT).show());
+            runOnUiThread(() -> Toast.makeText(MainActivity.this, "Last rule undone", Toast.LENGTH_SHORT).show());
             return next.toString();
         }
 
@@ -7176,6 +7234,11 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void addSpeedDial(String title, String url) {
             addSpeedDialEntry(title, url);
+        }
+
+        @JavascriptInterface
+        public void updateSpeedDial(String oldUrl, String title, String newUrl) {
+            updateSpeedDialEntry(oldUrl, title, newUrl);
         }
 
         @JavascriptInterface
@@ -7223,7 +7286,7 @@ public class MainActivity extends AppCompatActivity {
             }
             return out.toString();
         } catch (Exception e) {
-            return "Greška prijevoda (provjeri internet vezu).";
+            return "Translation error (check internet connection).";
         } finally {
             if (conn != null) conn.disconnect();
         }

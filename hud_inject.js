@@ -20,7 +20,7 @@
       cookieKiller: true,
       forceDark: true,
       forceDarkSmart: true,
-      darkBgStyle: 'black',
+      darkBgStyle: 'gray',
       desktopMode: false,
       backgroundPlay: true,
       targetLang: 'hr',
@@ -249,7 +249,7 @@
     return { r: r, g: g, b: b, a: a, lum: lum, minC: minC, maxC: maxC, chroma: chroma, h: hsl.h, s: hsl.s, l: hsl.l };
   }
 
-  let hudDarkBgStyle = cfg.darkBgStyle === 'gray' ? 'gray' : 'black';
+  let hudDarkBgStyle = cfg.darkBgStyle === 'black' ? 'black' : 'gray';
 
   function getBaseDarkCss() {
     const bgHex = hudDarkBgStyle === 'gray' ? '#16181c' : '#000000';
@@ -661,7 +661,7 @@
   }
 
   window.__hudSetDarkStyle = function(styleName) {
-    hudDarkBgStyle = styleName === 'gray' ? 'gray' : 'black';
+    hudDarkBgStyle = styleName === 'black' ? 'black' : 'gray';
     if (hudDarkDesired && !isInternal) {
       window.__hudSetForceDark(true, hudDarkSmart);
     }
@@ -772,7 +772,7 @@
         })
         .catch(function() {
           if (window.HudBridge && typeof window.HudBridge.showToast === 'function') {
-            window.HudBridge.showToast('Neuspješno preuzimanje blob datoteke');
+            window.HudBridge.showToast('Failed to download blob file');
           }
         });
     } catch (e) {}
@@ -1050,8 +1050,8 @@
       autofillBtn.id = '__hud_autofill_btn';
       autofillBtn.type = 'button';
       const label = creds.length === 1
-        ? ('🔑 Popuni (' + (creds[0].username || host).slice(0, 18) + ')')
-        : ('🔑 Lozinke (' + creds.length + ')');
+        ? ('🔑 Fill (' + (creds[0].username || host).slice(0, 18) + ')')
+        : ('🔑 Passwords (' + creds.length + ')');
       autofillBtn.textContent = label;
       autofillBtn.style.cssText =
         'position:fixed;left:14px;bottom:14px;z-index:2147483647;' +
@@ -1158,13 +1158,13 @@
     pickerBar.innerHTML =
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">' +
         '<span style="font-size:12px;font-weight:900;color:#c8ccd0;letter-spacing:0.08em;">ELEMENT BLOCKER</span>' +
-        '<span id="__hud_picker_info" style="font-size:10px;color:#787d85;font-family:monospace;">Dodirni element za sakrivanje</span>' +
+        '<span id="__hud_picker_info" style="font-size:10px;color:#787d85;font-family:monospace;">Tap element to hide</span>' +
       '</div>' +
       '<div style="display:grid;grid-template-columns:1fr 1.2fr 1fr 1fr;gap:6px;">' +
-        '<button id="__hp_parent" style="height:32px;border-radius:999px;border:1px solid #4a4e56;background:#161618;color:#c8ccd0;font-size:11px;font-weight:800;">Šire ↑</button>' +
-        '<button id="__hp_block" style="height:32px;border-radius:999px;border:none;background:#e05252;color:#ffffff;font-size:11px;font-weight:900;">Blokiraj</button>' +
+        '<button id="__hp_parent" style="height:32px;border-radius:999px;border:1px solid #4a4e56;background:#161618;color:#c8ccd0;font-size:11px;font-weight:800;">Broader ↑</button>' +
+        '<button id="__hp_block" style="height:32px;border-radius:999px;border:none;background:#e05252;color:#ffffff;font-size:11px;font-weight:900;">Block</button>' +
         '<button id="__hp_undo" style="height:32px;border-radius:999px;border:1px solid #4a4e56;background:#161618;color:#a3a8b0;font-size:11px;font-weight:800;">Undo</button>' +
-        '<button id="__hp_done" style="height:32px;border-radius:999px;border:none;background:#c8ccd0;color:#000000;font-size:11px;font-weight:900;">Gotovo</button>' +
+        '<button id="__hp_done" style="height:32px;border-radius:999px;border:none;background:#c8ccd0;color:#000000;font-size:11px;font-weight:900;">Done</button>' +
       '</div>';
 
     document.documentElement.appendChild(pickerBar);
@@ -1237,19 +1237,19 @@
     }
     transCard.innerHTML =
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
-        '<span style="font-size:11px;font-weight:900;color:#c8ccd0;letter-spacing:0.08em;">GOOGLE PRIJEVOD</span>' +
+        '<span style="font-size:11px;font-weight:900;color:#c8ccd0;letter-spacing:0.08em;">GOOGLE TRANSLATE</span>' +
         '<div style="display:flex;gap:8px;">' +
-          '<button id="__ht_copy" style="border:1px solid #4a4e56;background:#161618;color:#c8ccd0;border-radius:999px;padding:3px 10px;font-size:11px;font-weight:800;">Kopiraj</button>' +
+          '<button id="__ht_copy" style="border:1px solid #4a4e56;background:#161618;color:#c8ccd0;border-radius:999px;padding:3px 10px;font-size:11px;font-weight:800;">Copy</button>' +
           '<button id="__ht_close" style="border:1px solid #4a4e56;background:#161618;color:#c8ccd0;border-radius:999px;width:24px;height:24px;font-size:13px;font-weight:900;">×</button>' +
         '</div>' +
       '</div>' +
       '<div id="__ht_body" style="font-size:14px;line-height:1.45;color:#c8ccd0;max-height:38vh;overflow-y:auto;"></div>';
-    document.getElementById('__ht_body').textContent = resultText || 'Prijevod nije dostupan.';
+    document.getElementById('__ht_body').textContent = resultText || 'Translation unavailable.';
     document.getElementById('__ht_close').onclick = removeTransUi;
     document.getElementById('__ht_copy').onclick = function() {
       try { navigator.clipboard.writeText(resultText || ''); } catch (e) {}
       if (window.HudBridge && typeof window.HudBridge.showToast === 'function') {
-        window.HudBridge.showToast('Prijevod kopiran');
+        window.HudBridge.showToast('Translation copied');
       }
     };
   };
@@ -1268,7 +1268,7 @@
           transBtn = document.createElement('button');
           transBtn.id = '__hud_trans_btn';
           transBtn.type = 'button';
-          transBtn.textContent = '🌐 Prevedi označeno';
+          transBtn.textContent = '🌐 Translate selection';
           transBtn.style.cssText =
             'position:fixed;right:14px;bottom:14px;z-index:2147483647;' +
             'height:36px;padding:0 14px;border-radius:999px;border:1px solid #4a4e56;' +
@@ -1282,7 +1282,7 @@
           const currentSel = window.getSelection ? window.getSelection().toString().trim() : sel;
           if (!currentSel) return;
           activeReqId = Date.now();
-          transBtn.textContent = 'Prevodim...';
+          transBtn.textContent = 'Translating...';
           if (window.HudBridge && typeof window.HudBridge.translateSelection === 'function') {
             window.HudBridge.translateSelection(currentSel, String(activeReqId));
           }
@@ -1339,7 +1339,7 @@
       '<div style="display:flex;gap:6px;">' +
         '<button id="__hr_dec" style="border:1px solid #4a4e56;background:#161618;color:#c8ccd0;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:800;">A-</button>' +
         '<button id="__hr_inc" style="border:1px solid #4a4e56;background:#161618;color:#c8ccd0;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:800;">A+</button>' +
-        '<button id="__hr_exit" style="border:none;background:#c8ccd0;color:#000000;border-radius:999px;padding:4px 12px;font-size:12px;font-weight:900;">Zatvori</button>' +
+        '<button id="__hr_exit" style="border:none;background:#c8ccd0;color:#000000;border-radius:999px;padding:4px 12px;font-size:12px;font-weight:900;">Close</button>' +
       '</div>';
 
     const content = document.createElement('div');
