@@ -168,10 +168,13 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private static final List<String> DEFAULT_MENU_TOP_ORDER = Arrays.asList(
             "forward", "refresh", "home", "bookmark", "find",
-            "adblock", "translate", "desktop", "history", "timer",
-            "fullscreen", "onehand", "picker", "googlebot", "ip_whois",
-            "clear_urls", "site_notes", "consent_matic", "sidebery", "single_file",
-            "stylus"
+            "adblock", "translate", "desktop", "history",
+            "fullscreen", "onehand", "picker", "googlebot"
+    );
+
+    private static final List<String> DEFAULT_TOOLS_GRID_ORDER = Arrays.asList(
+            "timer", "ip_whois", "clear_urls", "site_notes",
+            "consent_matic", "sidebery", "single_file", "stylus"
     );
 
     private static final List<String> DEFAULT_MENU_LIST_ORDER = Arrays.asList(
@@ -296,6 +299,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private List<String> toolbarOrder = new ArrayList<>(DEFAULT_TOOLBAR_ORDER);
     private List<String> menuTopOrder = new ArrayList<>(DEFAULT_MENU_TOP_ORDER);
+    private List<String> menuToolsOrder = new ArrayList<>(DEFAULT_TOOLS_GRID_ORDER);
     private List<String> menuListOrder = new ArrayList<>(DEFAULT_MENU_LIST_ORDER);
 
     // Bottom bar gesture state (Tab Switch + Tab Switcher)
@@ -1192,16 +1196,16 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         btnBookmarks = makeBarButton("★", 15.5f, cPrimary());
         btnBookmarks.setOnClickListener(v -> { returnToMenuOnClose = false; showBookmarksDialog(); });
 
-        btnHistory = makeBarButton("🕒", 14f, cText());
+        btnHistory = makeBarButton("↺\uFE0E", 15f, cText());
         btnHistory.setOnClickListener(v -> { returnToMenuOnClose = false; showHistoryDialog(); });
 
         btnDownloads = makeBarButton("⬇", 15f, cText());
         btnDownloads.setOnClickListener(v -> { returnToMenuOnClose = false; showDownloadsDialog(); });
 
-        btnOffline = makeBarButton("📥", 14f, cText());
+        btnOffline = makeBarButton("▤", 14.5f, cText());
         btnOffline.setOnClickListener(v -> { returnToMenuOnClose = false; showOfflinePagesDialog(); });
 
-        btnFind = makeBarButton("🔍", 13.5f, cText());
+        btnFind = makeBarButton("⌕", 15f, cText());
         btnFind.setOnClickListener(v -> showFindBar());
 
         urlBarWrapper = new LinearLayout(this);
@@ -1325,7 +1329,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             return true;
         });
 
-        btnAdblock = makeBarButton("🛡", 14, cPrimary());
+        btnAdblock = makeBarButton("⊘", 15f, cPrimary());
         btnAdblock.setOnClickListener(v -> {
             toggleGlobalAdblock();
             BrowserTab t = getCurrentTab();
@@ -1359,28 +1363,28 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             return true;
         });
 
-        btnGooglebot = makeBarButton("🤖", 13.5f, cText());
+        btnGooglebot = makeBarButton("◈", 14.5f, cText());
         btnGooglebot.setOnClickListener(v -> toggleGooglebotForCurrentTab());
 
         btnFullScreen = makeBarButton("⛶", 15, cText());
         btnFullScreen.setOnClickListener(v -> toggleFullScreenMode());
 
-        btnOneHand = makeBarButton("✋", 13.5f, cText());
+        btnOneHand = makeBarButton("◱", 14.5f, cText());
         btnOneHand.setOnClickListener(v -> toggleOneHandMode());
 
         btnTabsBadge = makeBarButton("1", 12, cText());
         btnTabsBadge.setOnClickListener(v -> showTabSwitcherDialog());
 
-        btnTimer = makeBarButton("⏱", 14f, cMint());
+        btnTimer = makeBarButton("◷", 15f, cPrimary());
         btnTimer.setOnClickListener(v -> openVoiceTimerTab());
 
-        btnIpWhois = makeBarButton("🌐", 14f, cText());
+        btnIpWhois = makeBarButton("⊕", 15f, cText());
         btnIpWhois.setOnClickListener(v -> {
             BrowserTab ct = getCurrentTab();
             showServerIpWhoisDialog(ct != null ? extractHost(ct.url) : "");
         });
 
-        btnClearUrls = makeBarButton("✂", 14f, cMint());
+        btnClearUrls = makeBarButton("✂\uFE0E", 14.5f, cPrimary());
         btnClearUrls.setOnClickListener(v -> {
             extClearUrlsEnabled = !extClearUrlsEnabled;
             prefs.edit().putBoolean("ext_clear_urls_enabled", extClearUrlsEnabled).apply();
@@ -1388,13 +1392,13 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             Toast.makeText(this, extClearUrlsEnabled ? "ClearURLs ON" : "ClearURLs OFF", Toast.LENGTH_SHORT).show();
         });
 
-        btnSiteNotes = makeBarButton("📝", 14f, cText());
+        btnSiteNotes = makeBarButton("✎", 14.5f, cText());
         btnSiteNotes.setOnClickListener(v -> {
             BrowserTab ct = getCurrentTab();
             showWebsiteNotesDialog(ct != null ? ct.url : "");
         });
 
-        btnConsentMatic = makeBarButton("🍪", 14f, cMint());
+        btnConsentMatic = makeBarButton("⛨", 14.5f, cPrimary());
         btnConsentMatic.setOnClickListener(v -> {
             extConsentMaticEnabled = !extConsentMaticEnabled;
             prefs.edit().putBoolean("ext_consent_matic_enabled", extConsentMaticEnabled).apply();
@@ -1402,13 +1406,13 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             Toast.makeText(this, extConsentMaticEnabled ? "Consent-O-Matic ON" : "Consent-O-Matic OFF", Toast.LENGTH_SHORT).show();
         });
 
-        btnSidebery = makeBarButton("🌲", 14f, cText());
+        btnSidebery = makeBarButton("☰", 14.5f, cText());
         btnSidebery.setOnClickListener(v -> showSideberyTreeDialog());
 
-        btnSingleFile = makeBarButton("📄", 14f, cText());
+        btnSingleFile = makeBarButton("▤", 14.5f, cText());
         btnSingleFile.setOnClickListener(v -> saveCurrentPageAsSingleFileHtml());
 
-        btnStylus = makeBarButton("🎨", 14f, cText());
+        btnStylus = makeBarButton("✦", 14.5f, cText());
         btnStylus.setOnClickListener(v -> {
             BrowserTab ct = getCurrentTab();
             showStylusManagerDialog(ct != null ? extractHost(ct.url) : "");
@@ -7239,7 +7243,23 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private void loadMenuOrder() {
         Set<String> allValid = new HashSet<>();
         allValid.addAll(DEFAULT_MENU_TOP_ORDER);
+        allValid.addAll(DEFAULT_TOOLS_GRID_ORDER);
         allValid.addAll(DEFAULT_MENU_LIST_ORDER);
+
+        List<String> toolsLoaded = new ArrayList<>();
+        if (prefs.contains("menu_tools_order_v1")) {
+            try {
+                JSONArray arr = new JSONArray(prefs.getString("menu_tools_order_v1", "[]"));
+                for (int i = 0; i < arr.length(); i++) {
+                    String item = arr.optString(i);
+                    if (!TextUtils.isEmpty(item) && allValid.contains(item) && !toolsLoaded.contains(item)) {
+                        toolsLoaded.add(item);
+                    }
+                }
+            } catch (Exception ignored) {}
+        } else {
+            toolsLoaded.addAll(DEFAULT_TOOLS_GRID_ORDER);
+        }
 
         List<String> topLoaded = new ArrayList<>();
         if (prefs.contains("menu_top_order_v1")) {
@@ -7271,28 +7291,32 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         }
 
         for (String d : DEFAULT_MENU_TOP_ORDER) {
-            if (!topLoaded.contains(d) && !listLoaded.contains(d)) {
+            if (!topLoaded.contains(d) && !toolsLoaded.contains(d) && !listLoaded.contains(d)) {
                 if (topLoaded.size() < 25) topLoaded.add(d);
                 else listLoaded.add(d);
             }
         }
         for (String d : DEFAULT_MENU_LIST_ORDER) {
-            if (!topLoaded.contains(d) && !listLoaded.contains(d)) {
+            if (!topLoaded.contains(d) && !toolsLoaded.contains(d) && !listLoaded.contains(d)) {
                 listLoaded.add(d);
             }
         }
 
         menuTopOrder = topLoaded;
+        menuToolsOrder = toolsLoaded;
         menuListOrder = listLoaded;
     }
 
     private void saveMenuOrder() {
         JSONArray topArr = new JSONArray();
         for (String s : menuTopOrder) topArr.put(s);
+        JSONArray toolsArr = new JSONArray();
+        for (String s : menuToolsOrder) toolsArr.put(s);
         JSONArray listArr = new JSONArray();
         for (String s : menuListOrder) listArr.put(s);
         prefs.edit()
                 .putString("menu_top_order_v1", topArr.toString())
+                .putString("menu_tools_order_v1", toolsArr.toString())
                 .putString("menu_list_order_v1", listArr.toString())
                 .apply();
     }
@@ -7543,10 +7567,18 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         reorderHint.setVisibility(View.GONE);
         wrapper.addView(reorderHint);
 
-        // Dynamic container for the 3 top quick-action rows (5 + 4 + 4)
+        // Dynamic container for the top quick-action rows (up to 5x5)
         final LinearLayout topGridHost = new LinearLayout(this);
         topGridHost.setOrientation(LinearLayout.VERTICAL);
         wrapper.addView(topGridHost);
+
+        addHairlineDivider(wrapper);
+
+        // Dedicated monochrome TOOLS grid (4 cols x 2 rows = 8 slots)
+        final LinearLayout toolsSectionHost = new LinearLayout(this);
+        toolsSectionHost.setOrientation(LinearLayout.VERTICAL);
+        toolsSectionHost.setPadding(dp(8), dp(4), dp(8), dp(6));
+        wrapper.addView(toolsSectionHost);
 
         addHairlineDivider(wrapper);
 
@@ -7646,6 +7678,64 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 topGridHost.addView(row);
             }
 
+            // 1b. Render Dedicated Monochrome TOOLS Grid (4 cols x 2 rows = 8 slots)
+            toolsSectionHost.removeAllViews();
+            if (!menuToolsOrder.isEmpty()) {
+                TextView toolsHdr = new TextView(this);
+                toolsHdr.setText("TOOLS");
+                toolsHdr.setTextColor(cMuted());
+                toolsHdr.setTypeface(Typeface.DEFAULT_BOLD);
+                toolsHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+                toolsHdr.setPadding(dp(6), dp(1), dp(6), dp(3));
+                toolsSectionHost.addView(toolsHdr);
+
+                int maxToolsSlots = 8;
+                int toolsVisibleCount = Math.min(menuToolsOrder.size(), maxToolsSlots);
+                int cols = 4;
+                for (int rStart = 0; rStart < toolsVisibleCount; rStart += cols) {
+                    LinearLayout tRow = new LinearLayout(this);
+                    tRow.setOrientation(LinearLayout.HORIZONTAL);
+                    tRow.setPadding(0, dp(2), 0, dp(2));
+                    int rowCnt = Math.min(cols, toolsVisibleCount - rStart);
+                    for (int c = 0; c < rowCnt; c++) {
+                        final int tIdx = rStart + c;
+                        final String tid = menuToolsOrder.get(tIdx);
+                        if (isEditing) {
+                            addReorderableTopTile(tRow, menuTopIconFor(tid, bookmarked), menuTopLabelFor(tid, bookmarked),
+                                    tIdx > 0, tIdx < toolsVisibleCount - 1,
+                                    v -> {
+                                        if (tIdx > 0) {
+                                            Collections.swap(menuToolsOrder, tIdx, tIdx - 1);
+                                            saveMenuOrder();
+                                            renderMenu[0].run();
+                                        }
+                                    },
+                                    v -> {
+                                        if (tIdx < toolsVisibleCount - 1) {
+                                            Collections.swap(menuToolsOrder, tIdx, tIdx + 1);
+                                            saveMenuOrder();
+                                            renderMenu[0].run();
+                                        }
+                                    },
+                                    v -> {
+                                        if (tIdx >= 0 && tIdx < menuToolsOrder.size()) {
+                                            String removed = menuToolsOrder.remove(tIdx);
+                                            if (removed != null && !menuListOrder.contains(removed)) {
+                                                menuListOrder.add(0, removed);
+                                            }
+                                            saveMenuOrder();
+                                            renderMenu[0].run();
+                                            Toast.makeText(this, "Moved down to list", Toast.LENGTH_SHORT).show();
+                                        }
+                                    });
+                        } else {
+                            bindMinimalTopItem(tRow, tid, tab, host, hasHost, dialog, bookmarked, adActive, desktopActive, googlebotActive);
+                        }
+                    }
+                    toolsSectionHost.addView(tRow);
+                }
+            }
+
             // 2. Render Vertical Settings List
             list.removeAllViews();
             boolean isDefaultListOrder = menuListOrder.equals(DEFAULT_MENU_LIST_ORDER);
@@ -7716,6 +7806,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
         btnResetOrder.setOnClickListener(v -> {
             menuTopOrder = new ArrayList<>(DEFAULT_MENU_TOP_ORDER);
+            menuToolsOrder = new ArrayList<>(DEFAULT_TOOLS_GRID_ORDER);
             menuListOrder = new ArrayList<>(DEFAULT_MENU_LIST_ORDER);
             saveMenuOrder();
             renderMenu[0].run();
@@ -8315,6 +8406,25 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         dnLp.setMargins(0, 0, dp(3), 0);
         row.addView(btnDown, dnLp);
 
+        boolean canPromoteTools = menuToolsOrder.size() < 8;
+        TextView btnToolsZone = makeBarButton("⊞", 10.5f, canPromoteTools ? cSecondary() : cMuted());
+        btnToolsZone.setAlpha(canPromoteTools ? 1.0f : 0.3f);
+        btnToolsZone.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
+        btnToolsZone.setOnClickListener(v -> {
+            if (menuToolsOrder.size() < 8 && index >= 0 && index < menuListOrder.size()) {
+                String itemId = menuListOrder.remove(index);
+                if (!menuToolsOrder.contains(itemId)) {
+                    menuToolsOrder.add(itemId);
+                }
+                saveMenuOrder();
+                if (onTopPromoteRefresh != null) onTopPromoteRefresh.run();
+                Toast.makeText(this, "Added to TOOLS grid", Toast.LENGTH_SHORT).show();
+            }
+        });
+        LinearLayout.LayoutParams tzLp = new LinearLayout.LayoutParams(dp(25), dp(30));
+        tzLp.setMargins(0, 0, dp(3), 0);
+        row.addView(btnToolsZone, tzLp);
+
         TextView btnTopZone = makeBarButton("▲", 11f, canPromoteTop ? cMint() : cMuted());
         btnTopZone.setAlpha(canPromoteTop ? 1.0f : 0.3f);
         btnTopZone.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
@@ -8329,7 +8439,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 Toast.makeText(this, "Added to top icon zone", Toast.LENGTH_SHORT).show();
             }
         });
-        row.addView(btnTopZone, new LinearLayout.LayoutParams(dp(26), dp(30)));
+        row.addView(btnTopZone, new LinearLayout.LayoutParams(dp(25), dp(30)));
 
         parent.addView(row, marginBottom(dp(5)));
     }
@@ -8689,7 +8799,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
         TextView tvIcon = new TextView(this);
         tvIcon.setText(icon);
-        tvIcon.setTextColor(active ? cMint() : cPrimary());
+        tvIcon.setTextColor(active ? cPrimary() : cSecondary());
         tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, icon.length() > 1 ? 13.5f : 17f);
         tvIcon.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         tvIcon.setGravity(Gravity.CENTER);
@@ -8697,7 +8807,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
         TextView tvLabel = new TextView(this);
         tvLabel.setText(label);
-        tvLabel.setTextColor(active ? cMint() : cMuted());
+        tvLabel.setTextColor(active ? cPrimary() : cMuted());
         tvLabel.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
         tvLabel.setGravity(Gravity.CENTER);
@@ -9522,7 +9632,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         box.setPadding(dp(14), dp(14), dp(14), dp(14));
 
         TextView title = new TextView(this);
-        title.setText("📝 Website Notes (Domain / Page)");
+        title.setText("✎ Website Notes (Domain / Page)");
         title.setTextColor(cPrimary());
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
@@ -9777,7 +9887,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         box.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         TextView title = new TextView(this);
-        title.setText("🍪 Consent-O-Matic");
+        title.setText("⛨ Consent-O-Matic");
         title.setTextColor(cPrimary());
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
@@ -9834,7 +9944,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         box.setPadding(dp(14), dp(14), dp(14), dp(14));
 
         TextView hdr = new TextView(this);
-        hdr.setText("🌲 SIDEBERY TREE TABS (" + tabs.size() + ")");
+        hdr.setText("☰ SIDEBERY TREE TABS (" + tabs.size() + ")");
         hdr.setTextColor(cMint());
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
@@ -9989,7 +10099,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         box.setPadding(dp(14), dp(14), dp(14), dp(14));
 
         TextView hdr = new TextView(this);
-        hdr.setText("🎨 STYLUS USERCSS (" + arr.length() + ")");
+        hdr.setText("✦ STYLUS USERCSS (" + arr.length() + ")");
         hdr.setTextColor(cPrimary());
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
