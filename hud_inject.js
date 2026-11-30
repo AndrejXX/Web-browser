@@ -614,6 +614,8 @@
   }
 
   let darkGenMap = new WeakMap();
+  let hookedIframes = new WeakSet();
+  let observedIframeDocs = new WeakSet();
   let currentDarkGen = 1;
   let darkQueue = [];
   let darkQueueIdx = 0;
@@ -630,6 +632,44 @@
     }
   }
 
+  function darkenSameOriginIframe(frameEl) {
+    if (!hudDarkApplied || !frameEl || frameEl.getAttribute('data-hud-blocked-embed') === '1') return;
+    try {
+      const idoc = frameEl.contentDocument;
+      if (!idoc || !idoc.body) return;
+      ensureBaseDarkStyleInDoc(idoc);
+      const ipre = idoc.getElementById('__hud_pre_dark');
+      if (ipre) ipre.remove();
+      enqueueDarkSubtree(idoc.body, false);
+      if (!observedIframeDocs.has(idoc)) {
+        observedIframeDocs.add(idoc);
+        const io = new MutationObserver(function(muts) {
+          if (!hudDarkApplied) return;
+          for (let i = 0; i < muts.length; i++) {
+            const added = muts[i].addedNodes;
+            for (let j = 0; j < added.length; j++) {
+              const n = added[j];
+              if (n.nodeType === 1 && !SKIP_TAGS.has(n.tagName)) {
+                enqueueDarkSubtree(n, false);
+              }
+            }
+          }
+        });
+        io.observe(idoc.body, { childList: true, subtree: true });
+      }
+    } catch (e) {}
+  }
+
+  function hookIframeForDark(frameEl) {
+    if (!frameEl || hookedIframes.has(frameEl)) return;
+    hookedIframes.add(frameEl);
+    frameEl.addEventListener('load', function() {
+      if (!hudDarkApplied) return;
+      currentDarkGen++;
+      darkenSameOriginIframe(frameEl);
+    });
+  }
+
   function pushElementChildren(el, isColored, targetList) {
     // Open Shadow DOM support (custom web components / applets)
     if (el.shadowRoot && el.shadowRoot.children && el.shadowRoot.children.length > 0) {
@@ -641,13 +681,17 @@
         }
       }
     }
-    // Same-origin iframe support (inline interactive widgets / calculators)
+    // Same-origin / srcdoc iframe support (inline interactive widgets / calculators)
     if (el.tagName === 'IFRAME' && el.getAttribute('data-hud-blocked-embed') !== '1') {
+      hookIframeForDark(el);
       try {
         const idoc = el.contentDocument;
         if (idoc && idoc.body) {
           ensureBaseDarkStyleInDoc(idoc);
+          const ipre = idoc.getElementById('__hud_pre_dark');
+          if (ipre) ipre.remove();
           targetList.push([idoc.body, false]);
+          darkenSameOriginIframe(el);
         }
       } catch (e) {}
       return;
@@ -820,39 +864,52 @@
   let styleRescanCount = 0;
   let darkReadyNotified = false;
 
+  function removePreDarkShield() {
+    const pre = document.getElementById('__hud_pre_dark');
+    if (pre) pre.remove();
+  }
+
   function notifyNativeDarkReady() {
     if (isSubFrame || darkReadyNotified) return;
     darkReadyNotified = true;
-    try {
-      if (window.HudBridge && typeof window.HudBridge.onDarkReady === 'function') {
-        window.HudBridge.onDarkReady();
-      }
-    } catch (e) {}
+    // Wait 2 frames so Chromium composites the darkened pixels before native cover hides!
+    requestAnimationFrame(function() {
+      requestAnimationFrame(function() {
+        try {
+          if (window.HudBridge && typeof window.HudBridge.onDarkReady === 'function') {
+            window.HudBridge.onDarkReady();
+          }
+        } catch (e) {}
+      });
+    });
   }
 
-  function bumpDarkGenAndRescan(viewportBudgetMs) {
+  function bumpDarkGenAndRescan(viewportBudgetMs, allowReveal) {
     if (!hudDarkApplied || !document.body) return;
     currentDarkGen++;
     cancelDarkQueue();
     ensureBaseDarkStyleInDoc(document);
-    const preClean = document.getElementById('__hud_pre_dark');
-    if (preClean) preClean.remove();
-    darkenViewportFirst(viewportBudgetMs || 14);
+    darkenViewportFirst(viewportBudgetMs || 16);
     startDarkObserver();
+    if (allowReveal) {
+      removePreDarkShield();
+      notifyNativeDarkReady();
+    }
   }
 
   function scheduleStyleRescan() {
     if (!hudDarkDesired || isInternal) return;
-    if (styleRescanCount >= 5 || fullRescanTimer) return;
+    if (styleRescanCount >= 6 || fullRescanTimer) return;
     styleRescanCount++;
     fullRescanTimer = setTimeout(function() {
       fullRescanTimer = null;
+      const domReady = document.readyState !== 'loading';
       if (hudDarkApplied && document.body) {
-        bumpDarkGenAndRescan(12);
-      } else if (hudDarkDesired && document.body) {
+        bumpDarkGenAndRescan(14, domReady);
+      } else if (hudDarkDesired && document.body && domReady) {
         window.__hudRefreshDark();
       }
-    }, 180);
+    }, 120);
   }
 
   function flushDarkPending() {
@@ -954,8 +1011,7 @@
     stopDarkObserver();
 
     if (!hudDarkDesired || isInternal) {
-      const preOff = document.getElementById('__hud_pre_dark');
-      if (preOff) preOff.remove();
+      removePreDarkShield();
       if (hudDarkApplied) {
         restoreAllDarkenedNodes();
         hudDarkApplied = false;
@@ -969,9 +1025,10 @@
       hudDarkApplied = false;
     }
 
-    if (document.body && document.body.children.length > 0 && hudDarkSmart && isPageAlreadyDark()) {
-      const preNative = document.getElementById('__hud_pre_dark');
-      if (preNative) preNative.remove();
+    const domReady = document.readyState !== 'loading';
+
+    if (domReady && document.body && document.body.children.length > 0 && hudDarkSmart && isPageAlreadyDark()) {
+      removePreDarkShield();
       notifyNativeDarkReady();
       return 'skipped_native_dark';
     }
@@ -980,13 +1037,14 @@
     hudDarkApplied = true;
     currentDarkGen++;
 
-    if (document.body && document.body.children.length > 0) {
-      darkenViewportFirst(22);
-      const preDone = document.getElementById('__hud_pre_dark');
-      if (preDone) preDone.remove();
+    if (domReady && document.body && document.body.children.length > 0) {
+      darkenViewportFirst(26);
+      removePreDarkShield();
       startDarkObserver();
       notifyNativeDarkReady();
     } else if (document.body) {
+      // Still loading HTML/CSS: darken visible nodes silently while keeping __hud_pre_dark shield up!
+      darkenViewportFirst(14);
       startDarkObserver();
     }
     return 'darkened';
@@ -994,19 +1052,35 @@
 
   window.__hudRefreshDark = function() {
     if (!hudDarkDesired || isInternal || !document.body) return;
-    if (hudDarkSmart && !hudDarkApplied && isPageAlreadyDark()) {
-      const preNative = document.getElementById('__hud_pre_dark');
-      if (preNative) preNative.remove();
+    const domReady = document.readyState !== 'loading';
+    if (domReady && hudDarkSmart && !hudDarkApplied && isPageAlreadyDark()) {
+      removePreDarkShield();
       notifyNativeDarkReady();
       return;
     }
     if (hudDarkApplied) {
-      bumpDarkGenAndRescan(18);
-      if (document.body.children.length > 0) {
-        notifyNativeDarkReady();
-      }
+      bumpDarkGenAndRescan(domReady ? 24 : 12, domReady && document.body.children.length > 0);
     } else {
       window.__hudSetForceDark(true, hudDarkSmart);
+    }
+  };
+
+  // Failsafe called by DOC_START_DARK_JS timer if a slow streaming page hasn't fired DOMContentLoaded yet
+  window.__hudRevealDark = function() {
+    if (hudDarkDesired && !isInternal && document.body) {
+      if (hudDarkSmart && !hudDarkApplied && isPageAlreadyDark()) {
+        removePreDarkShield();
+        notifyNativeDarkReady();
+        return;
+      }
+      if (!hudDarkApplied) {
+        ensureBaseDarkStyleInDoc(document);
+        hudDarkApplied = true;
+      }
+      bumpDarkGenAndRescan(22, true);
+    } else {
+      removePreDarkShield();
+      notifyNativeDarkReady();
     }
   };
 
@@ -1016,34 +1090,36 @@
       startEmbedObserver();
     }
     if (!hudDarkDesired || isInternal) {
+      removePreDarkShield();
       notifyNativeDarkReady();
       return;
     }
-    if (document.body && document.body.children.length > 0) {
+    if (document.readyState !== 'loading' && document.body && document.body.children.length > 0) {
       window.__hudRefreshDark();
     }
   };
 
   if (cfg.forceDark && !isInternal) {
     window.__hudSetForceDark(true, cfg.forceDarkSmart !== false);
-    document.addEventListener('DOMContentLoaded', function() {
-      if (hudBlockEmbeds && document.body) {
-        sweepBlockedEmbeds(document.body);
-        startEmbedObserver();
-      }
-      window.__hudRefreshDark();
-    }, { once: true });
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', function() {
+        if (hudBlockEmbeds && document.body) {
+          sweepBlockedEmbeds(document.body);
+          startEmbedObserver();
+        }
+        window.__hudRefreshDark();
+      }, { once: true });
+    }
     window.addEventListener('load', function() {
       if (hudBlockEmbeds && document.body) sweepBlockedEmbeds(document.body);
       window.__hudRefreshDark();
       setTimeout(function() {
         if (hudBlockEmbeds && document.body) sweepBlockedEmbeds(document.body);
-        if (hudDarkApplied && document.body) bumpDarkGenAndRescan(12);
-      }, 750);
+        if (hudDarkApplied && document.body) bumpDarkGenAndRescan(14, true);
+      }, 650);
     }, { once: true });
   } else {
-    const preCleanup = document.getElementById('__hud_pre_dark');
-    if (preCleanup) preCleanup.remove();
+    removePreDarkShield();
     notifyNativeDarkReady();
   }
 
@@ -1098,6 +1174,25 @@
     if (!el || el === document.body || el === document.documentElement) return '';
     if (el.id && /^[a-zA-Z][\w-]{1,50}$/.test(el.id)) {
       return '#' + CSS.escape(el.id);
+    }
+    if (el.tagName === 'IFRAME' || el.tagName === 'EMBED' || el.tagName === 'OBJECT') {
+      const tag = el.tagName.toLowerCase();
+      const rawSrc = (el.getAttribute('src') || el.getAttribute('data-src') || el.getAttribute('data') || '').trim();
+      if (rawSrc && /^https?:\/\//i.test(rawSrc)) {
+        try {
+          const u = new URL(rawSrc);
+          const segs = u.pathname.split('/').filter(Boolean);
+          const token = u.hostname + (segs.length > 0 ? ('/' + segs[0]) : '');
+          if (token.length >= 4 && token.length <= 80 && !/["'\\]/.test(token)) {
+            return tag + '[src*="' + token + '"]';
+          }
+        } catch (e) {}
+      }
+      const titleAttr = (el.getAttribute('title') || el.getAttribute('name') || '').trim();
+      if (titleAttr && titleAttr.length >= 2 && titleAttr.length <= 60 && !/["'\\]/.test(titleAttr)) {
+        const attrName = el.getAttribute('title') ? 'title' : 'name';
+        return tag + '[' + attrName + '="' + titleAttr + '"]';
+      }
     }
     const parts = [];
     let cur = el;
@@ -1384,16 +1479,21 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 8. INTERACTIVE SELECTIVE ELEMENT BLOCKER (AMOLED LIGHT GRAY UI)
+  // 8. INTERACTIVE SELECTIVE ELEMENT BLOCKER (SUPPORTS APPLETS / IFRAMES / SHADOW DOM)
   // ---------------------------------------------------------------------------
   let pickerActive = false;
   let pickedEl = null;
   let pickerBox = null;
   let pickerBar = null;
+  let pickerCss = null;
+  let pickerTouchX = 0;
+  let pickerTouchY = 0;
+  let pickerTouchMoved = false;
+  let pickerHandledTouchAt = 0;
 
   function updatePickerHighlight() {
     if (!pickerBox) return;
-    if (!pickedEl) {
+    if (!pickedEl || !pickedEl.isConnected) {
       pickerBox.style.display = 'none';
       return;
     }
@@ -1406,27 +1506,108 @@
 
     const info = document.getElementById('__hud_picker_info');
     if (info) {
-      const sel = buildCssSelector(pickedEl);
+      const tagPrefix = pickedEl.tagName === 'IFRAME' ? '[APPLET] ' : '';
+      const sel = tagPrefix + buildCssSelector(pickedEl);
       info.textContent = sel.length > 42 ? sel.slice(0, 42) + '...' : sel;
     }
   }
 
-  function onPickerTap(e) {
+  function findAppletAtPoint(x, y) {
+    let best = null;
+    let bestArea = Infinity;
+    try {
+      const frames = document.querySelectorAll('iframe, embed, object, applet');
+      for (let i = 0; i < frames.length; i++) {
+        const fr = frames[i];
+        if (!fr || isHudOwnEl(fr)) continue;
+        const r = fr.getBoundingClientRect();
+        if (r.width < 12 || r.height < 12) continue;
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+          const area = r.width * r.height;
+          if (area < bestArea) {
+            bestArea = area;
+            best = fr;
+          }
+        }
+      }
+    } catch (e) {}
+    return best;
+  }
+
+  function pickElementAt(clientX, clientY) {
     if (!pickerActive) return;
-    if (pickerBar && pickerBar.contains(e.target)) return;
+    // 1. Check embedded applets (iframe/embed/object) first because pointer-events:none bypasses elementFromPoint
+    const appletHit = findAppletAtPoint(clientX, clientY);
+    if (appletHit) {
+      pickedEl = appletHit;
+      updatePickerHighlight();
+      return;
+    }
+    // 2. Fallback to standard DOM element (keeps Shadow host intact if it's a Web Component)
+    let hit = null;
+    try {
+      hit = document.elementFromPoint(clientX, clientY);
+    } catch (e) {}
+    if (hit && !isHudOwnEl(hit) && hit !== document.body && hit !== document.documentElement) {
+      pickedEl = hit;
+      updatePickerHighlight();
+    }
+  }
+
+  function isInsidePickerBar(target) {
+    return Boolean(pickerBar && target && (target === pickerBar || pickerBar.contains(target)));
+  }
+
+  function onPickerTouchStart(e) {
+    if (!pickerActive || isInsidePickerBar(e.target)) return;
+    if (e.touches && e.touches.length === 1) {
+      pickerTouchX = e.touches[0].clientX;
+      pickerTouchY = e.touches[0].clientY;
+      pickerTouchMoved = false;
+    }
+  }
+
+  function onPickerTouchMove(e) {
+    if (!pickerActive || !e.touches || e.touches.length !== 1) return;
+    const dx = Math.abs(e.touches[0].clientX - pickerTouchX);
+    const dy = Math.abs(e.touches[0].clientY - pickerTouchY);
+    if (dx > 12 || dy > 12) pickerTouchMoved = true;
+  }
+
+  function onPickerTouchEnd(e) {
+    if (!pickerActive || isInsidePickerBar(e.target)) return;
+    if (pickerTouchMoved) return; // allow normal page scrolling
+    if (e.changedTouches && e.changedTouches.length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      pickerHandledTouchAt = Date.now();
+      pickElementAt(e.changedTouches[0].clientX, e.changedTouches[0].clientY);
+    }
+  }
+
+  function onPickerClick(e) {
+    if (!pickerActive || isInsidePickerBar(e.target)) return;
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();
-    if (e.target && e.target !== document.body && e.target !== document.documentElement) {
-      pickedEl = e.target;
-      updatePickerHighlight();
-    }
+    if (Date.now() - pickerHandledTouchAt < 450) return;
+    pickElementAt(e.clientX, e.clientY);
+  }
+
+  function onPickerScroll() {
+    if (pickerActive && pickedEl) updatePickerHighlight();
   }
 
   window.__hudStopPicker = function() {
     pickerActive = false;
     pickedEl = null;
-    document.removeEventListener('click', onPickerTap, true);
+    window.removeEventListener('touchstart', onPickerTouchStart, true);
+    window.removeEventListener('touchmove', onPickerTouchMove, true);
+    window.removeEventListener('touchend', onPickerTouchEnd, true);
+    window.removeEventListener('click', onPickerClick, true);
+    window.removeEventListener('scroll', onPickerScroll, true);
+    if (pickerCss) { pickerCss.remove(); pickerCss = null; }
     if (pickerBox) { pickerBox.remove(); pickerBox = null; }
     if (pickerBar) { pickerBar.remove(); pickerBar = null; }
   };
@@ -1437,11 +1618,21 @@
     pickerActive = true;
     pickedEl = null;
 
+    // Prevent iframes/applets from swallowing taps and outline them subtly so they are easy to spot
+    pickerCss = document.createElement('style');
+    pickerCss.id = '__hud_picker_css';
+    pickerCss.textContent =
+      'iframe, embed, object, applet, video, canvas {' +
+      ' pointer-events: none !important;' +
+      ' outline: 1px dashed rgba(52, 211, 153, 0.55) !important;' +
+      '}';
+    (document.head || document.documentElement).appendChild(pickerCss);
+
     pickerBox = document.createElement('div');
     pickerBox.id = '__hud_picker_box';
     pickerBox.style.cssText =
       'position:fixed;z-index:2147483646;pointer-events:none;display:none;' +
-      'border:2px solid #c8ccd0;background:rgba(200,204,208,0.18);border-radius:4px;box-sizing:border-box;';
+      'border:2px solid #34d399;background:rgba(52,211,153,0.18);border-radius:4px;box-sizing:border-box;';
     document.documentElement.appendChild(pickerBox);
 
     pickerBar = document.createElement('div');
@@ -1453,8 +1644,8 @@
 
     pickerBar.innerHTML =
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">' +
-        '<span style="font-size:12px;font-weight:900;color:#c8ccd0;letter-spacing:0.08em;">ELEMENT BLOCKER</span>' +
-        '<span id="__hud_picker_info" style="font-size:10px;color:#787d85;font-family:monospace;">Tap element to hide</span>' +
+        '<span style="font-size:12px;font-weight:900;color:#34d399;letter-spacing:0.08em;">ELEMENT BLOCKER</span>' +
+        '<span id="__hud_picker_info" style="font-size:10px;color:#8b929e;font-family:monospace;">Tap element or applet</span>' +
       '</div>' +
       '<div style="display:grid;grid-template-columns:1fr 1.2fr 1fr 1fr;gap:6px;">' +
         '<button id="__hp_parent" style="height:32px;border-radius:999px;border:1px solid #4a4e56;background:#161618;color:#c8ccd0;font-size:11px;font-weight:800;">Broader ↑</button>' +
@@ -1476,8 +1667,15 @@
     document.getElementById('__hp_block').onclick = function(ev) {
       ev.stopPropagation();
       if (!pickedEl) return;
-      const sel = buildCssSelector(pickedEl);
+      const targetEl = pickedEl;
+      const sel = buildCssSelector(targetEl);
       if (!sel) return;
+      if (targetEl.tagName === 'IFRAME') {
+        try {
+          targetEl.setAttribute('data-hud-blocked-embed', '1');
+          if (targetEl.hasAttribute('srcdoc')) targetEl.removeAttribute('srcdoc');
+        } catch (e) {}
+      }
       if (window.HudBridge && typeof window.HudBridge.addBlockedSelector === 'function') {
         try {
           const updated = JSON.parse(window.HudBridge.addBlockedSelector(host, sel));
@@ -1503,7 +1701,11 @@
       window.__hudStopPicker();
     };
 
-    document.addEventListener('click', onPickerTap, true);
+    window.addEventListener('touchstart', onPickerTouchStart, { capture: true, passive: true });
+    window.addEventListener('touchmove', onPickerTouchMove, { capture: true, passive: true });
+    window.addEventListener('touchend', onPickerTouchEnd, { capture: true, passive: false });
+    window.addEventListener('click', onPickerClick, true);
+    window.addEventListener('scroll', onPickerScroll, { capture: true, passive: true });
   };
 
   // ---------------------------------------------------------------------------

@@ -137,13 +137,15 @@ public class MainActivity extends AppCompatActivity {
             "try{" +
             "if(location.protocol==='file:')return;" +
             "var h=(location.hostname||'').replace(/^www\\./,'');" +
-            "if(!h)return;" +
+            "var sub=false;try{sub=(window.self!==window.top);}catch(ex){sub=true;}" +
+            "if(!h&&!sub)return;" +
             "if(window.HudBridge&&window.HudBridge.shouldPreDarken&&window.HudBridge.shouldPreDarken(h)){" +
             "var bg=(window.HudBridge.getDarkBgHex?window.HudBridge.getDarkBgHex():'#16181c');" +
             "var s=document.createElement('style');" +
             "s.id='__hud_pre_dark';" +
-            "s.textContent='html,body{background-color:'+bg+'!important;color-scheme:dark!important;}';" +
+            "s.textContent='html{background-color:'+bg+'!important;color-scheme:dark!important;}body{background-color:'+bg+'!important;opacity:0!important;}';" +
             "(document.head||document.documentElement).appendChild(s);" +
+            "setTimeout(function(){try{if(window.__hudRevealDark){window.__hudRevealDark();}else{var e=document.getElementById('__hud_pre_dark');if(e)e.remove();}}catch(ex){}},1350);" +
             "}" +
             "}catch(e){}" +
             "})();";
@@ -2810,12 +2812,25 @@ public class MainActivity extends AppCompatActivity {
         pageCoverView.setVisibility(View.VISIBLE);
 
         // Safety auto-hide so slow sites never stay covered; fast pages hide immediately via onDarkReady()
-        long maxWaitMs = isSiteJsEnabled(host) ? 620L : 220L;
+        long maxWaitMs = isSiteJsEnabled(host) ? 1600L : 240L;
         hideCoverRunnable = () -> {
             if (pageCoverView != null) pageCoverView.setVisibility(View.GONE);
             hideCoverRunnable = null;
         };
         uiHandler.postDelayed(hideCoverRunnable, maxWaitMs);
+    }
+
+    private void extendPageDarkCover(long waitMs) {
+        if (pageCoverView == null || pageCoverView.getVisibility() != View.VISIBLE) return;
+        if (hideCoverRunnable != null) {
+            uiHandler.removeCallbacks(hideCoverRunnable);
+            hideCoverRunnable = null;
+        }
+        hideCoverRunnable = () -> {
+            if (pageCoverView != null) pageCoverView.setVisibility(View.GONE);
+            hideCoverRunnable = null;
+        };
+        uiHandler.postDelayed(hideCoverRunnable, waitMs);
     }
 
     private void hidePageDarkCover(long delayMs) {
@@ -2953,7 +2968,11 @@ public class MainActivity extends AppCompatActivity {
                     return true;
                 }
                 if ("http".equals(scheme) || "https".equals(scheme) || "file".equals(scheme)) {
-                    String host = extractHost(uri.toString());
+                    String target = uri.toString();
+                    String host = extractHost(target);
+                    if (request.isForMainFrame() && tab == getCurrentTab() && !BUILTIN_HOME_URL.equals(target)) {
+                        showPageDarkCover(target);
+                    }
                     applyPerSiteSettingsBeforeLoad(tab, host);
                     return false;
                 }
@@ -3003,6 +3022,13 @@ public class MainActivity extends AppCompatActivity {
                     if (!isSiteJsEnabled(host)) {
                         if (tab == getCurrentTab()) hidePageDarkCover(20L);
                     } else {
+                        if (tab == getCurrentTab()) {
+                            if (pageCoverView != null && pageCoverView.getVisibility() == View.VISIBLE) {
+                                extendPageDarkCover(750L);
+                            } else {
+                                showPageDarkCover(loadedUrl);
+                            }
+                        }
                         tab.hudInjectedForLoad = true;
                         injectHudScript(tab);
                     }
@@ -3027,7 +3053,7 @@ public class MainActivity extends AppCompatActivity {
                         tab.hudInjectedForLoad = true;
                         injectHudScript(tab);
                     }
-                    if (tab == getCurrentTab()) hidePageDarkCover(40L);
+                    if (tab == getCurrentTab()) hidePageDarkCover(120L);
                     if (!tab.incognito && !loadedUrl.contains("translate.google.com/translate")) {
                         recordHistory(tab.title, loadedUrl);
                     }
@@ -3140,11 +3166,13 @@ public class MainActivity extends AppCompatActivity {
 
         String host = extractHost(url);
         applyPerSiteSettingsBeforeLoad(tab, host);
-        wv.loadUrl(url);
 
         if (switchToIt || currentTabIndex < 0) {
             selectTab(tabs.size() - 1);
+            showPageDarkCover(url);
+            wv.loadUrl(url);
         } else {
+            wv.loadUrl(url);
             updateBottomBarUi();
             saveSessionState();
         }
@@ -7472,7 +7500,7 @@ public class MainActivity extends AppCompatActivity {
         public void onDarkReady() {
             runOnUiThread(() -> {
                 if (tab == getCurrentTab()) {
-                    hidePageDarkCover(20L);
+                    hidePageDarkCover(0L);
                 }
             });
         }
