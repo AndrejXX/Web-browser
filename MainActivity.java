@@ -160,6 +160,22 @@ public class MainActivity extends AppCompatActivity {
             "fullscreen", "onehand", "tabs", "menu"
     );
 
+    private static final List<String> DEFAULT_MENU_TOP_ORDER = Arrays.asList(
+            "forward", "refresh", "home", "bookmark", "find",
+            "adblock", "translate", "desktop", "history",
+            "fullscreen", "onehand", "picker", "googlebot"
+    );
+
+    private static final List<String> DEFAULT_MENU_LIST_ORDER = Arrays.asList(
+            "bookmarks", "downloads", "offline_pages", "passwords", "reopen_tab",
+            "force_dark", "auto_hide_bar", "font_size", "block_embeds", "js_enabled",
+            "save_offline", "reader_mode", "export_pdf", "blocked_elements", "add_speed_dial",
+            "site_dark", "site_adblock", "site_embeds", "site_js", "site_autotrans",
+            "ad_filters", "ad_whitelist", "bottom_bar_icons", "home_page",
+            "restore_session", "dark_ui_theme", "cookie_killer", "popup_blocker",
+            "bg_play", "backup_buttons", "incognito_tab", "clear_cache"
+    );
+
     private static class AdFilterDef {
         final String id;
         final String name;
@@ -269,6 +285,8 @@ public class MainActivity extends AppCompatActivity {
     private TextView btnMenu;
 
     private List<String> toolbarOrder = new ArrayList<>(DEFAULT_TOOLBAR_ORDER);
+    private List<String> menuTopOrder = new ArrayList<>(DEFAULT_MENU_TOP_ORDER);
+    private List<String> menuListOrder = new ArrayList<>(DEFAULT_MENU_LIST_ORDER);
 
     // Bottom bar gesture state (Tab Switch + Tab Switcher)
     private float barSwipeStartX = 0f;
@@ -456,6 +474,7 @@ public class MainActivity extends AppCompatActivity {
         darkBgStyle = "gray";
         reloadAdblockWhitelistCache();
         loadToolbarOrder();
+        loadMenuOrder();
 
         registerBackupLaunchers();
         loadBuiltinAdblockList();
@@ -5857,6 +5876,14 @@ public class MainActivity extends AppCompatActivity {
             for (String s : toolbarOrder) tbArr.put(s);
             backup.put("toolbarOrder", tbArr);
 
+            JSONArray mtArr = new JSONArray();
+            for (String s : menuTopOrder) mtArr.put(s);
+            backup.put("menuTopOrder", mtArr);
+
+            JSONArray mlArr = new JSONArray();
+            for (String s : menuListOrder) mlArr.put(s);
+            backup.put("menuListOrder", mlArr);
+
             JSONObject settings = new JSONObject();
             settings.put("darkTheme", isDarkTheme);
             settings.put("globalForceDark", globalForceDark);
@@ -6014,6 +6041,15 @@ public class MainActivity extends AppCompatActivity {
                 prefs.edit().putString("toolbar_order_v1", data.getJSONArray("toolbarOrder").toString()).apply();
                 loadToolbarOrder();
                 rebuildBottomBarOrder();
+            }
+
+            if (data.has("menuTopOrder")) {
+                prefs.edit().putString("menu_top_order_v1", data.getJSONArray("menuTopOrder").toString()).apply();
+                loadMenuOrder();
+            }
+            if (data.has("menuListOrder")) {
+                prefs.edit().putString("menu_list_order_v1", data.getJSONArray("menuListOrder").toString()).apply();
+                loadMenuOrder();
             }
 
             if (data.has("blockedSelectors")) {
@@ -6665,377 +6701,895 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // =========================================================================
-    // MAIN MENU — OPCIJA 05: MINIMAL LIST (AMOLED + LIGHT GRAY)
+    // MAIN MENU / SETTINGS ORDER STORAGE
+    // =========================================================================
+    private void loadMenuOrder() {
+        menuTopOrder = loadOrderedIds("menu_top_order_v1", DEFAULT_MENU_TOP_ORDER);
+        menuListOrder = loadOrderedIds("menu_list_order_v1", DEFAULT_MENU_LIST_ORDER);
+    }
+
+    private List<String> loadOrderedIds(String prefKey, List<String> defaults) {
+        List<String> loaded = new ArrayList<>();
+        if (prefs.contains(prefKey)) {
+            try {
+                JSONArray arr = new JSONArray(prefs.getString(prefKey, "[]"));
+                for (int i = 0; i < arr.length(); i++) {
+                    String item = arr.optString(i);
+                    if (!TextUtils.isEmpty(item) && defaults.contains(item) && !loaded.contains(item)) {
+                        loaded.add(item);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        for (String d : defaults) {
+            if (!loaded.contains(d)) loaded.add(d);
+        }
+        return loaded;
+    }
+
+    private void saveMenuOrder() {
+        JSONArray topArr = new JSONArray();
+        for (String s : menuTopOrder) topArr.put(s);
+        JSONArray listArr = new JSONArray();
+        for (String s : menuListOrder) listArr.put(s);
+        prefs.edit()
+                .putString("menu_top_order_v1", topArr.toString())
+                .putString("menu_list_order_v1", listArr.toString())
+                .apply();
+    }
+
+    private String menuTopIconFor(String id, boolean bookmarked) {
+        switch (id) {
+            case "forward": return "→";
+            case "refresh": return "↻";
+            case "home": return "⌂";
+            case "bookmark": return bookmarked ? "★" : "☆";
+            case "find": return "⌕";
+            case "adblock": return "⊘";
+            case "translate": return "Aあ";
+            case "desktop": return "▭";
+            case "history": return "↺";
+            case "fullscreen": return "⛶";
+            case "onehand": return "◱";
+            case "picker": return "⌖";
+            case "googlebot": return "◈";
+            default: return "•";
+        }
+    }
+
+    private String menuTopLabelFor(String id, boolean bookmarked) {
+        switch (id) {
+            case "forward": return "Forward";
+            case "refresh": return "Refresh";
+            case "home": return "Home";
+            case "bookmark": return bookmarked ? "Saved" : "Bookmark";
+            case "find": return "Find";
+            case "adblock": return "AdBlocker";
+            case "translate": return "Translate";
+            case "desktop": return "Desktop";
+            case "history": return "History";
+            case "fullscreen": return "Full Screen";
+            case "onehand": return "One Hand";
+            case "picker": return "Picker";
+            case "googlebot": return "Googlebot";
+            default: return id;
+        }
+    }
+
+    private String menuListIconFor(String id) {
+        switch (id) {
+            case "bookmarks": return "★";
+            case "downloads": return "↓";
+            case "offline_pages": return "▤";
+            case "passwords": return "⌘";
+            case "reopen_tab": return "↩";
+            case "force_dark": return "◐";
+            case "auto_hide_bar": return "↕";
+            case "font_size": return "Aa";
+            case "block_embeds": return "⊞";
+            case "js_enabled": return "JS";
+            case "save_offline": return "⇩";
+            case "reader_mode": return "≡";
+            case "export_pdf": return "◫";
+            case "blocked_elements": return "⊘";
+            case "add_speed_dial": return "⊕";
+            case "site_dark": return "◐";
+            case "site_adblock": return "⊘";
+            case "site_embeds": return "⊞";
+            case "site_js": return "JS";
+            case "site_autotrans": return "Aあ";
+            case "ad_filters": return "≡";
+            case "ad_whitelist": return "✓";
+            case "bottom_bar_icons": return "⚙\uFE0E";
+            case "home_page": return "⌂";
+            case "restore_session": return "↻";
+            case "dark_ui_theme": return "☾";
+            case "cookie_killer": return "⊘";
+            case "popup_blocker": return "⊠";
+            case "bg_play": return "▷";
+            case "backup_buttons": return "⇅";
+            case "incognito_tab": return "◎";
+            case "clear_cache": return "⌫";
+            default: return "•";
+        }
+    }
+
+    private String menuListLabelFor(String id) {
+        switch (id) {
+            case "bookmarks": return "Bookmarks";
+            case "downloads": return "Downloads";
+            case "offline_pages": return "Offline pages";
+            case "passwords": return "Passwords";
+            case "reopen_tab": return "Reopen closed tab";
+            case "force_dark": return "Force Dark for websites";
+            case "auto_hide_bar": return "Auto-hide bottom bar";
+            case "font_size": return "Font size";
+            case "block_embeds": return "Block applets/embeds";
+            case "js_enabled": return "JavaScript enabled";
+            case "save_offline": return "Save for offline reading";
+            case "reader_mode": return "Reader Mode";
+            case "export_pdf": return "Export page to PDF";
+            case "blocked_elements": return "Blocked elements";
+            case "add_speed_dial": return "Add to Speed Dial";
+            case "site_dark": return "Force Dark on this domain";
+            case "site_adblock": return "AdBlock on this domain";
+            case "site_embeds": return "Block applets on this domain";
+            case "site_js": return "JavaScript on this domain";
+            case "site_autotrans": return "Auto-translate domain";
+            case "ad_filters": return "Ad filters & updates";
+            case "ad_whitelist": return "AdBlock Whitelist";
+            case "bottom_bar_icons": return "Bottom bar icons";
+            case "home_page": return "Home page";
+            case "restore_session": return "Restore last session on startup";
+            case "dark_ui_theme": return "Dark UI theme";
+            case "cookie_killer": return "Cookie-Banner Killer";
+            case "popup_blocker": return "Pop-up blocker";
+            case "bg_play": return "Background playback";
+            case "backup_buttons": return "Export JSON / Import File";
+            case "incognito_tab": return "New Incognito tab";
+            case "clear_cache": return "Clear cache & cookies";
+            default: return id;
+        }
+    }
+
+    // =========================================================================
+    // MAIN MENU — MINIMAL LIST WITH FULL IN-PLACE REORDERING OF ALL ITEMS
     // =========================================================================
     private void showMainMenuDialog() {
         returnToMenuOnClose = false;
-        BrowserTab tab = getCurrentTab();
+        final BrowserTab tab = getCurrentTab();
         if (tab == null) return;
         setBottomBarAutoHidden(false);
-        String host = extractHost(tab.url);
-        boolean hasHost = !TextUtils.isEmpty(host);
+        final String host = extractHost(tab.url);
+        final boolean hasHost = !TextUtils.isEmpty(host);
 
         LinearLayout wrapper = new LinearLayout(this);
         wrapper.setOrientation(LinearLayout.VERTICAL);
         wrapper.setBackground(bottomSheetBg());
 
-        AlertDialog dialog = new AlertDialog.Builder(this).setView(wrapper).create();
+        final AlertDialog dialog = new AlertDialog.Builder(this).setView(wrapper).create();
 
-        // 1. Top Row 1: Navigation (Naprijed | Osvježi | Početna | Bookmark | Pronađi)
-        LinearLayout topStrip = new LinearLayout(this);
-        topStrip.setOrientation(LinearLayout.HORIZONTAL);
-        topStrip.setPadding(dp(8), dp(12), dp(8), dp(6));
+        // Compact header strip: domain/title on left, ⇅ Reorder (or ↺ Reset + Done) on right
+        final LinearLayout headerStrip = new LinearLayout(this);
+        headerStrip.setOrientation(LinearLayout.HORIZONTAL);
+        headerStrip.setGravity(Gravity.CENTER_VERTICAL);
+        headerStrip.setPadding(dp(14), dp(11), dp(12), dp(6));
 
-        addMinimalTopAction(topStrip, "→", "Forward", v -> {
-            dialog.dismiss();
-            triggerForwardAction();
-        });
-        addMinimalTopAction(topStrip, "↻", "Refresh", v -> {
-            dialog.dismiss();
-            tab.webView.reload();
-        });
-        addMinimalTopAction(topStrip, "⌂", "Home", v -> {
-            dialog.dismiss();
-            navigateCurrentTab(getEffectiveHomeUrl());
-        });
-        boolean bookmarked = hasHost && isBookmarked(tab.url);
-        addMinimalTopToggle(topStrip, bookmarked ? "★" : "☆", bookmarked ? "Saved" : "Bookmark", bookmarked, v -> {
-            dialog.dismiss();
-            toggleBookmark(tab.title, tab.url);
-        });
-        addMinimalTopAction(topStrip, "⌕", "Find", v -> {
-            dialog.dismiss();
-            showFindBar();
-        });
-        wrapper.addView(topStrip);
+        final TextView hdrTitle = new TextView(this);
+        hdrTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        hdrTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        hdrTitle.setSingleLine(true);
+        hdrTitle.setEllipsize(TextUtils.TruncateAt.END);
+        headerStrip.addView(hdrTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // 2. Top Row 2 & Row 3: Matching clean monochrome style (active options glow in MINT #34d399)
-        String activeUa = getEffectiveUaMode(host);
-        boolean adActive = globalAdblockEnabled && (!hasHost || (isSiteAdblockEnabled(host) && !isHostWhitelisted(host)));
-        boolean desktopActive = UA_MODE_DESKTOP.equals(activeUa);
-        boolean googlebotActive = UA_MODE_GOOGLEBOT.equals(activeUa);
+        final TextView btnResetOrder = makeBarButton("↺ Reset", 11f, cSecondary());
+        btnResetOrder.setPadding(dp(9), dp(4), dp(9), dp(4));
+        btnResetOrder.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+        btnResetOrder.setVisibility(View.GONE);
+        LinearLayout.LayoutParams rstLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        rstLp.setMargins(dp(6), 0, dp(6), 0);
+        headerStrip.addView(btnResetOrder, rstLp);
 
-        LinearLayout quickRow1 = new LinearLayout(this);
-        quickRow1.setOrientation(LinearLayout.HORIZONTAL);
-        quickRow1.setPadding(dp(8), dp(4), dp(8), dp(4));
+        final TextView btnToggleReorder = makeBarButton("⇅ Reorder", 11f, cSecondary());
+        btnToggleReorder.setPadding(dp(10), dp(4), dp(10), dp(4));
+        btnToggleReorder.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+        headerStrip.addView(btnToggleReorder, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        wrapper.addView(headerStrip);
 
-        addMinimalTopToggle(quickRow1, "⊘", "AdBlocker", adActive, v -> {
-            toggleGlobalAdblock();
-            dialog.dismiss();
-            if (hasHost) tab.webView.reload();
-        });
-        addMinimalTopToggle(quickRow1, "Aあ", "Translate", tab.isTranslated, v -> {
-            dialog.dismiss();
-            toggleFullPageTranslate();
-        });
-        addMinimalTopToggle(quickRow1, "▭", "Desktop", desktopActive, v -> {
-            String nextUa = desktopActive ? UA_MODE_CHROME : UA_MODE_DESKTOP;
-            setUaModeForCurrentContext(host, nextUa);
-            applyPerSiteSettingsBeforeLoad(tab, host);
-            updateBottomBarUi();
-            dialog.dismiss();
-            if (hasHost) {
-                String targetUrl = rewriteUrlForDesktopIfNeeded(tab.url, nextUa);
-                if (!targetUrl.equals(tab.url)) tab.webView.loadUrl(targetUrl);
-                else tab.webView.reload();
-            }
-            Toast.makeText(this, !desktopActive ? "Desktop mode ON" : "Desktop mode OFF", Toast.LENGTH_SHORT).show();
-        });
-        addMinimalTopToggle(quickRow1, "↺", "History", false, v -> {
-            dialog.dismiss();
-            returnToMenuOnClose = true;
-            showHistoryDialog();
-        });
-        wrapper.addView(quickRow1);
+        final TextView reorderHint = new TextView(this);
+        reorderHint.setText("Tap ◀/▶ or ↑/↓ to reorder  •  Long-press ↑/↓ for top / bottom");
+        reorderHint.setTextColor(cMuted());
+        reorderHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        reorderHint.setGravity(Gravity.CENTER);
+        reorderHint.setPadding(dp(12), 0, dp(12), dp(6));
+        reorderHint.setVisibility(View.GONE);
+        wrapper.addView(reorderHint);
 
-        LinearLayout quickRow2 = new LinearLayout(this);
-        quickRow2.setOrientation(LinearLayout.HORIZONTAL);
-        quickRow2.setPadding(dp(8), dp(4), dp(8), dp(8));
-
-        addMinimalTopToggle(quickRow2, "⛶", "Full Screen", isFullScreenMode, v -> {
-            dialog.dismiss();
-            toggleFullScreenMode();
-        });
-        addMinimalTopToggle(quickRow2, "◱", "One Hand", isOneHandMode, v -> {
-            dialog.dismiss();
-            toggleOneHandMode();
-        });
-        addMinimalTopToggle(quickRow2, "⌖", "Picker", false, v -> {
-            dialog.dismiss();
-            if (!hasHost) {
-                Toast.makeText(this, "Open a web page first", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            tab.webView.evaluateJavascript("if(window.__hudStartPicker){window.__hudStartPicker();}", null);
-        });
-        addMinimalTopToggle(quickRow2, "◈", "Googlebot", googlebotActive, v -> {
-            String nextUa = googlebotActive ? UA_MODE_CHROME : UA_MODE_GOOGLEBOT;
-            setUaModeForCurrentContext(host, nextUa);
-            applyPerSiteSettingsBeforeLoad(tab, host);
-            updateBottomBarUi();
-            dialog.dismiss();
-            if (hasHost) tab.webView.reload();
-            Toast.makeText(this, !googlebotActive ? "User-Agent: Googlebot" : "User-Agent: Android Chrome", Toast.LENGTH_SHORT).show();
-        });
-        wrapper.addView(quickRow2);
-
-        if (hasHost) {
-            String uaTag = googlebotActive ? "   •   Googlebot"
-                    : (desktopActive ? "   •   Desktop" : "");
-            TextView hostInfo = new TextView(this);
-            hostInfo.setText(host + "   •   Ads blocked: " + tab.blockedAds + uaTag);
-            hostInfo.setTextColor(cMuted());
-            hostInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-            hostInfo.setGravity(Gravity.CENTER);
-            hostInfo.setPadding(dp(12), 0, dp(12), dp(8));
-            wrapper.addView(hostInfo);
-        }
+        // Dynamic container for the 3 top quick-action rows (5 + 4 + 4)
+        final LinearLayout topGridHost = new LinearLayout(this);
+        topGridHost.setOrientation(LinearLayout.VERTICAL);
+        wrapper.addView(topGridHost);
 
         addHairlineDivider(wrapper);
 
-        // 3. Clean Minimal Vertical List (strictly monochrome icons matching row 1)
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout list = new LinearLayout(this);
+        // Scrollable vertical settings list
+        final ScrollView scroll = new ScrollView(this);
+        final LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(14), dp(4), dp(14), dp(14));
-
-        addMinimalListRow(list, "★", "Bookmarks", null, v -> {
-            dialog.dismiss();
-            returnToMenuOnClose = true;
-            showBookmarksDialog();
-        });
-        addMinimalListRow(list, "↓", "Downloads", null, v -> {
-            dialog.dismiss();
-            returnToMenuOnClose = true;
-            showDownloadsDialog();
-        });
-        addMinimalListRow(list, "▤", "Offline pages", null, v -> {
-            dialog.dismiss();
-            returnToMenuOnClose = true;
-            showOfflinePagesDialog();
-        });
-        addMinimalListRow(list, "⌘", "Passwords", null, v -> {
-            dialog.dismiss();
-            returnToMenuOnClose = true;
-            showPasswordManagerDialog();
-        });
-        if (!closedTabsHistory.isEmpty()) {
-            addMinimalListRow(list, "↩", "Reopen closed tab", String.valueOf(closedTabsHistory.size()), v -> {
-                dialog.dismiss();
-                undoCloseLastTab();
-            });
-        }
-
-        addMinimalSectionLabel(list, "QUICK OPTIONS");
-
-        addMinimalSwitchRow(list, "◐", "Force Dark for websites", globalForceDark, checked -> {
-            globalForceDark = checked;
-            prefs.edit().putBoolean("global_force_dark", checked).apply();
-            applyForceDarkToAllTabs();
-            updateBottomBarUi();
-        });
-
-        addMinimalSwitchRow(list, "↕", "Auto-hide bottom bar", autoHideBottomBar, checked -> {
-            autoHideBottomBar = checked;
-            prefs.edit().putBoolean("auto_hide_bottom_bar", checked).apply();
-            if (!checked) setBottomBarAutoHidden(false);
-        });
-
-        addFontSizeControlRow(list);
-
-        addMinimalSwitchRow(list, "⊞", "Block applets/embeds", globalBlockEmbeds, checked -> {
-            globalBlockEmbeds = checked;
-            prefs.edit().putBoolean("global_block_embeds", checked).apply();
-            updateBottomBarUi();
-            if (hasHost) {
-                if (isSiteBlockEmbeds(host)) {
-                    tab.webView.evaluateJavascript("if(window.__hudSetBlockEmbeds){window.__hudSetBlockEmbeds(true);}", null);
-                } else {
-                    tab.webView.reload();
-                }
-            }
-        });
-
-        addMinimalSwitchRow(list, "JS", "JavaScript enabled", globalJsEnabled, checked -> {
-            globalJsEnabled = checked;
-            prefs.edit().putBoolean("global_js_enabled", checked).apply();
-            if (hasHost) {
-                applyPerSiteSettingsBeforeLoad(tab, host);
-                tab.webView.reload();
-            }
-            updateBottomBarUi();
-        });
-
-        addMinimalSectionLabel(list, "PAGE TOOLS");
-
-        addMinimalListRow(list, "⇩", "Save for offline reading", null, v -> {
-            dialog.dismiss();
-            saveCurrentPageOffline();
-        });
-        addMinimalListRow(list, "≡", "Reader Mode", null, v -> {
-            dialog.dismiss();
-            tab.webView.evaluateJavascript("if(window.__hudToggleReader){window.__hudToggleReader();}", null);
-        });
-        addMinimalListRow(list, "◫", "Export page to PDF", null, v -> {
-            dialog.dismiss();
-            exportCurrentPageToPdf();
-        });
-
-        int customBlockedCount = hasHost ? getSiteBlockedSelectors(host).length() : 0;
-        if (customBlockedCount > 0) {
-            addMinimalListRow(list, "⊘", "Blocked elements", String.valueOf(customBlockedCount), v -> {
-                dialog.dismiss();
-                returnToMenuOnClose = true;
-            showBlockedElementsDialog(tab, host);
-            });
-        }
-
-        if (hasHost) {
-            addMinimalListRow(list, "⊕", "Add to Speed Dial", null, v -> {
-                dialog.dismiss();
-                addSpeedDialEntry(TextUtils.isEmpty(tab.title) ? host : tab.title, tab.url);
-                Toast.makeText(this, "Added to Speed Dial", Toast.LENGTH_SHORT).show();
-            });
-        }
-
-        if (hasHost) {
-            addMinimalSectionLabel(list, "DOMAIN: " + host.toUpperCase(Locale.ROOT));
-
-            addMinimalSwitchRow(list, "◐", "Force Dark on this domain", isSiteForceDark(host), checked -> {
-                setSiteForceDark(host, checked);
-                applyPerSiteSettingsBeforeLoad(tab, host);
-                updateBottomBarUi();
-                tab.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + checked + ", false);}", null);
-            });
-
-            addMinimalSwitchRow(list, "⊘", "AdBlock on this domain", isSiteAdblockEnabled(host), checked -> {
-                setSiteAdblockEnabled(host, checked);
-                updateBottomBarUi();
-                tab.webView.reload();
-            });
-
-            addMinimalSwitchRow(list, "⊞", "Block applets on this domain", isSiteBlockEmbeds(host), checked -> {
-                setSiteBlockEmbeds(host, checked);
-                updateBottomBarUi();
-                if (checked) {
-                    tab.webView.evaluateJavascript("if(window.__hudSetBlockEmbeds){window.__hudSetBlockEmbeds(true);}", null);
-                } else {
-                    tab.webView.reload();
-                }
-            });
-
-            addMinimalSwitchRow(list, "JS", "JavaScript on this domain", isSiteJsEnabled(host), checked -> {
-                setSiteJsEnabled(host, checked);
-                applyPerSiteSettingsBeforeLoad(tab, host);
-                updateBottomBarUi();
-                tab.webView.reload();
-            });
-
-            addMinimalSwitchRow(list, "Aあ", "Auto-translate domain", isSiteAutoTranslate(host), checked -> {
-                setSiteAutoTranslate(host, checked);
-                if (checked && !tab.isTranslated) {
-                    dialog.dismiss();
-                    translateTabUrl(tab, tab.url);
-                }
-            });
-        }
-
-        addMinimalSectionLabel(list, "SETTINGS & SYSTEM");
-
-        addMinimalListRow(list, "≡", "Ad filters & updates", "8 lists", v -> {
-            dialog.dismiss();
-            returnToMenuOnClose = true;
-            showAdFilterManagerDialog();
-        });
-
-        addMinimalListRow(list, "✓", "AdBlock Whitelist", String.valueOf(adblockWhitelistHosts.size()), v -> {
-            dialog.dismiss();
-            returnToMenuOnClose = true;
-            showAdblockWhitelistDialog();
-        });
-
-        addMinimalListRow(list, "⚙\uFE0E", "Bottom bar icons", null, v -> {
-            dialog.dismiss();
-            returnToMenuOnClose = true;
-            showToolbarCustomizerDialog();
-        });
-
-        addMinimalListRow(list, "⌂", "Home page", BUILTIN_HOME_URL.equals(customHomeUrl) ? "Speed Dial" : extractHost(customHomeUrl), v -> {
-            dialog.dismiss();
-            returnToMenuOnClose = true;
-            showEditHomeUrlDialog();
-        });
-
-        addMinimalSwitchRow(list, "↻", "Restore last session on startup", restoreLastSession, checked -> {
-            restoreLastSession = checked;
-            prefs.edit().putBoolean("startup_restore_session", checked).apply();
-        });
-
-        addMinimalSwitchRow(list, "☾", "Dark UI theme", isDarkTheme, checked -> {
-            isDarkTheme = checked;
-            prefs.edit().putBoolean("ui_dark_theme", checked).apply();
-            applyUiTheme();
-            dialog.dismiss();
-            showMainMenuDialog();
-        });
-
-        addMinimalSwitchRow(list, "⊘", "Cookie-Banner Killer", globalCookieKiller, checked -> {
-            globalCookieKiller = checked;
-            prefs.edit().putBoolean("global_cookie_killer", checked).apply();
-        });
-
-        addMinimalSwitchRow(list, "⊠", "Pop-up blocker", globalPopupBlocker, checked -> {
-            globalPopupBlocker = checked;
-            prefs.edit().putBoolean("global_popup_blocker", checked).apply();
-        });
-
-        addMinimalSwitchRow(list, "▷", "Background playback", globalBackgroundPlay, checked -> {
-            globalBackgroundPlay = checked;
-            prefs.edit().putBoolean("global_bg_play", checked).apply();
-            for (BrowserTab t : tabs) t.webView.backgroundPlayEnabled = checked;
-        });
-
-        LinearLayout backupRow = new LinearLayout(this);
-        backupRow.setOrientation(LinearLayout.HORIZONTAL);
-        backupRow.setPadding(0, dp(10), 0, dp(6));
-
-        Button btnExport = makePillActionButton("↓ Export JSON", cPrimary(), cOnPrimary());
-        btnExport.setOnClickListener(v -> {
-            dialog.dismiss();
-            startExportBackup();
-        });
-        LinearLayout.LayoutParams exLp = new LinearLayout.LayoutParams(0, dp(36), 1f);
-        exLp.setMargins(0, 0, dp(6), 0);
-        backupRow.addView(btnExport, exLp);
-
-        Button btnImport = makePillActionButton("↑ Import File", cSurfaceAlt(), cText());
-        btnImport.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 20));
-        btnImport.setOnClickListener(v -> {
-            dialog.dismiss();
-            startImportBackup();
-        });
-        backupRow.addView(btnImport, new LinearLayout.LayoutParams(0, dp(36), 1f));
-        list.addView(backupRow);
-
-        addMinimalListRow(list, "◎", "New Incognito tab", null, v -> {
-            dialog.dismiss();
-            createNewTab(BUILTIN_HOME_URL, true, true);
-        });
-
-        addMinimalListRow(list, "⌫", "Clear cache & cookies", null, v -> {
-            dialog.dismiss();
-            CookieManager.getInstance().removeAllCookies(null);
-            CookieManager.getInstance().flush();
-            tab.webView.clearCache(true);
-            Toast.makeText(this, "Cache and cookies cleared", Toast.LENGTH_SHORT).show();
-        });
-
         scroll.addView(list);
-        int maxMenuH = (int) (getResources().getDisplayMetrics().heightPixels * 0.64f);
+        int maxMenuH = (int) (getResources().getDisplayMetrics().heightPixels * 0.62f);
         wrapper.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxMenuH));
 
+        final boolean[] reorderMode = { false };
+        final Runnable[] renderMenu = new Runnable[1];
+
+        renderMenu[0] = () -> {
+            final int savedScrollY = scroll.getScrollY();
+            final boolean isEditing = reorderMode[0];
+
+            final String activeUa = getEffectiveUaMode(host);
+            final boolean bookmarked = hasHost && isBookmarked(tab.url);
+            final boolean adActive = globalAdblockEnabled && (!hasHost || (isSiteAdblockEnabled(host) && !isHostWhitelisted(host)));
+            final boolean desktopActive = UA_MODE_DESKTOP.equals(activeUa);
+            final boolean googlebotActive = UA_MODE_GOOGLEBOT.equals(activeUa);
+            final int customBlockedCount = hasHost ? getSiteBlockedSelectors(host).length() : 0;
+
+            // Update header
+            if (isEditing) {
+                hdrTitle.setText("REORDER SETTINGS ITEMS");
+                hdrTitle.setTextColor(cMint());
+                btnResetOrder.setVisibility(View.VISIBLE);
+                btnToggleReorder.setText("Done");
+                btnToggleReorder.setTextColor(cOnPrimary());
+                btnToggleReorder.setBackground(pillBg(cMint(), cMint(), 0, 10));
+                reorderHint.setVisibility(View.VISIBLE);
+            } else {
+                if (hasHost) {
+                    String uaTag = googlebotActive ? "  •  Googlebot" : (desktopActive ? "  •  Desktop" : "");
+                    hdrTitle.setText(host + "  •  Ads: " + tab.blockedAds + uaTag);
+                } else {
+                    hdrTitle.setText("SETTINGS");
+                }
+                hdrTitle.setTextColor(cMuted());
+                btnResetOrder.setVisibility(View.GONE);
+                btnToggleReorder.setText("⇅ Reorder");
+                btnToggleReorder.setTextColor(cSecondary());
+                btnToggleReorder.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+                reorderHint.setVisibility(View.GONE);
+            }
+
+            // 1. Render Top Quick-Action Rows (5, 4, 4)
+            topGridHost.removeAllViews();
+            int[] rowSizes = new int[] { 5, 4, 4 };
+            int cursor = 0;
+            for (int r = 0; r < rowSizes.length && cursor < menuTopOrder.size(); r++) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setPadding(dp(8), r == 0 ? dp(4) : dp(3), dp(8), r == rowSizes.length - 1 ? dp(8) : dp(3));
+                int count = Math.min(rowSizes[r], menuTopOrder.size() - cursor);
+                for (int c = 0; c < count; c++) {
+                    final int itemIdx = cursor++;
+                    final String id = menuTopOrder.get(itemIdx);
+                    if (isEditing) {
+                        addReorderableTopTile(row, menuTopIconFor(id, bookmarked), menuTopLabelFor(id, bookmarked),
+                                itemIdx > 0, itemIdx < menuTopOrder.size() - 1,
+                                v -> {
+                                    if (itemIdx > 0) {
+                                        Collections.swap(menuTopOrder, itemIdx, itemIdx - 1);
+                                        saveMenuOrder();
+                                        renderMenu[0].run();
+                                    }
+                                },
+                                v -> {
+                                    if (itemIdx < menuTopOrder.size() - 1) {
+                                        Collections.swap(menuTopOrder, itemIdx, itemIdx + 1);
+                                        saveMenuOrder();
+                                        renderMenu[0].run();
+                                    }
+                                });
+                    } else {
+                        bindMinimalTopItem(row, id, tab, host, hasHost, dialog, bookmarked, adActive, desktopActive, googlebotActive);
+                    }
+                }
+                topGridHost.addView(row);
+            }
+
+            // 2. Render Vertical Settings List
+            list.removeAllViews();
+            boolean isDefaultListOrder = menuListOrder.equals(DEFAULT_MENU_LIST_ORDER);
+
+            for (int i = 0; i < menuListOrder.size(); i++) {
+                final int idx = i;
+                final String id = menuListOrder.get(i);
+
+                if (isEditing) {
+                    addReorderableListRow(list, idx, menuListIconFor(id), menuListLabelFor(id),
+                            idx > 0, idx < menuListOrder.size() - 1,
+                            v -> {
+                                if (idx > 0) {
+                                    Collections.swap(menuListOrder, idx, idx - 1);
+                                    saveMenuOrder();
+                                    renderMenu[0].run();
+                                }
+                            },
+                            v -> {
+                                if (idx < menuListOrder.size() - 1) {
+                                    Collections.swap(menuListOrder, idx, idx + 1);
+                                    saveMenuOrder();
+                                    renderMenu[0].run();
+                                }
+                            },
+                            v -> {
+                                if (idx > 0) {
+                                    String moved = menuListOrder.remove(idx);
+                                    menuListOrder.add(0, moved);
+                                    saveMenuOrder();
+                                    renderMenu[0].run();
+                                }
+                                return true;
+                            },
+                            v -> {
+                                if (idx < menuListOrder.size() - 1) {
+                                    String moved = menuListOrder.remove(idx);
+                                    menuListOrder.add(moved);
+                                    saveMenuOrder();
+                                    renderMenu[0].run();
+                                }
+                                return true;
+                            });
+                } else {
+                    if (isDefaultListOrder) {
+                        if ("force_dark".equals(id)) {
+                            addMinimalSectionLabel(list, "QUICK OPTIONS");
+                        } else if ("save_offline".equals(id)) {
+                            addMinimalSectionLabel(list, "PAGE TOOLS");
+                        } else if ("site_dark".equals(id) && hasHost) {
+                            addMinimalSectionLabel(list, "DOMAIN: " + host.toUpperCase(Locale.ROOT));
+                        } else if ("ad_filters".equals(id)) {
+                            addMinimalSectionLabel(list, "SETTINGS & SYSTEM");
+                        }
+                    }
+                    bindMinimalListItem(list, id, tab, host, hasHost, customBlockedCount, dialog);
+                }
+            }
+
+            scroll.post(() -> scroll.scrollTo(0, savedScrollY));
+        };
+
+        btnToggleReorder.setOnClickListener(v -> {
+            reorderMode[0] = !reorderMode[0];
+            renderMenu[0].run();
+        });
+
+        btnResetOrder.setOnClickListener(v -> {
+            menuTopOrder = new ArrayList<>(DEFAULT_MENU_TOP_ORDER);
+            menuListOrder = new ArrayList<>(DEFAULT_MENU_LIST_ORDER);
+            saveMenuOrder();
+            renderMenu[0].run();
+            Toast.makeText(this, "Settings order reset to default", Toast.LENGTH_SHORT).show();
+        });
+
+        renderMenu[0].run();
         dialog.show();
         styleBottomSheetDialog(dialog);
+    }
+
+    private void bindMinimalTopItem(
+            LinearLayout parent,
+            String id,
+            BrowserTab tab,
+            String host,
+            boolean hasHost,
+            AlertDialog dialog,
+            boolean bookmarked,
+            boolean adActive,
+            boolean desktopActive,
+            boolean googlebotActive
+    ) {
+        switch (id) {
+            case "forward":
+                addMinimalTopAction(parent, "→", "Forward", v -> {
+                    dialog.dismiss();
+                    triggerForwardAction();
+                });
+                break;
+            case "refresh":
+                addMinimalTopAction(parent, "↻", "Refresh", v -> {
+                    dialog.dismiss();
+                    tab.webView.reload();
+                });
+                break;
+            case "home":
+                addMinimalTopAction(parent, "⌂", "Home", v -> {
+                    dialog.dismiss();
+                    navigateCurrentTab(getEffectiveHomeUrl());
+                });
+                break;
+            case "bookmark":
+                addMinimalTopToggle(parent, bookmarked ? "★" : "☆", bookmarked ? "Saved" : "Bookmark", bookmarked, v -> {
+                    dialog.dismiss();
+                    toggleBookmark(tab.title, tab.url);
+                });
+                break;
+            case "find":
+                addMinimalTopAction(parent, "⌕", "Find", v -> {
+                    dialog.dismiss();
+                    showFindBar();
+                });
+                break;
+            case "adblock":
+                addMinimalTopToggle(parent, "⊘", "AdBlocker", adActive, v -> {
+                    toggleGlobalAdblock();
+                    dialog.dismiss();
+                    if (hasHost) tab.webView.reload();
+                });
+                break;
+            case "translate":
+                addMinimalTopToggle(parent, "Aあ", "Translate", tab.isTranslated, v -> {
+                    dialog.dismiss();
+                    toggleFullPageTranslate();
+                });
+                break;
+            case "desktop":
+                addMinimalTopToggle(parent, "▭", "Desktop", desktopActive, v -> {
+                    String nextUa = desktopActive ? UA_MODE_CHROME : UA_MODE_DESKTOP;
+                    setUaModeForCurrentContext(host, nextUa);
+                    applyPerSiteSettingsBeforeLoad(tab, host);
+                    updateBottomBarUi();
+                    dialog.dismiss();
+                    if (hasHost) {
+                        String targetUrl = rewriteUrlForDesktopIfNeeded(tab.url, nextUa);
+                        if (!targetUrl.equals(tab.url)) tab.webView.loadUrl(targetUrl);
+                        else tab.webView.reload();
+                    }
+                    Toast.makeText(this, !desktopActive ? "Desktop mode ON" : "Desktop mode OFF", Toast.LENGTH_SHORT).show();
+                });
+                break;
+            case "history":
+                addMinimalTopToggle(parent, "↺", "History", false, v -> {
+                    dialog.dismiss();
+                    returnToMenuOnClose = true;
+                    showHistoryDialog();
+                });
+                break;
+            case "fullscreen":
+                addMinimalTopToggle(parent, "⛶", "Full Screen", isFullScreenMode, v -> {
+                    dialog.dismiss();
+                    toggleFullScreenMode();
+                });
+                break;
+            case "onehand":
+                addMinimalTopToggle(parent, "◱", "One Hand", isOneHandMode, v -> {
+                    dialog.dismiss();
+                    toggleOneHandMode();
+                });
+                break;
+            case "picker":
+                addMinimalTopToggle(parent, "⌖", "Picker", false, v -> {
+                    dialog.dismiss();
+                    if (!hasHost) {
+                        Toast.makeText(this, "Open a web page first", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    tab.webView.evaluateJavascript("if(window.__hudStartPicker){window.__hudStartPicker();}", null);
+                });
+                break;
+            case "googlebot":
+                addMinimalTopToggle(parent, "◈", "Googlebot", googlebotActive, v -> {
+                    String nextUa = googlebotActive ? UA_MODE_CHROME : UA_MODE_GOOGLEBOT;
+                    setUaModeForCurrentContext(host, nextUa);
+                    applyPerSiteSettingsBeforeLoad(tab, host);
+                    updateBottomBarUi();
+                    dialog.dismiss();
+                    if (hasHost) tab.webView.reload();
+                    Toast.makeText(this, !googlebotActive ? "User-Agent: Googlebot" : "User-Agent: Android Chrome", Toast.LENGTH_SHORT).show();
+                });
+                break;
+        }
+    }
+
+    private void addReorderableTopTile(
+            LinearLayout parent,
+            String icon,
+            String label,
+            boolean canLeft,
+            boolean canRight,
+            View.OnClickListener onLeft,
+            View.OnClickListener onRight
+    ) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER);
+        col.setPadding(dp(2), dp(5), dp(2), dp(5));
+        col.setBackground(pillBg(cBg(), cBorder(), 1, 10));
+
+        TextView tvIcon = new TextView(this);
+        tvIcon.setText(icon);
+        tvIcon.setTextColor(cPrimary());
+        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, icon.length() > 1 ? 12f : 14.5f);
+        tvIcon.setGravity(Gravity.CENTER);
+        col.addView(tvIcon);
+
+        TextView tvLabel = new TextView(this);
+        tvLabel.setText(label);
+        tvLabel.setTextColor(cMuted());
+        tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        tvLabel.setGravity(Gravity.CENTER);
+        tvLabel.setSingleLine(true);
+        tvLabel.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(tvLabel);
+
+        LinearLayout arrows = new LinearLayout(this);
+        arrows.setOrientation(LinearLayout.HORIZONTAL);
+        arrows.setGravity(Gravity.CENTER);
+        arrows.setPadding(0, dp(3), 0, 0);
+
+        TextView bLeft = makeBarButton("◀", 10.5f, canLeft ? cMint() : cMuted());
+        bLeft.setAlpha(canLeft ? 1.0f : 0.3f);
+        bLeft.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 6));
+        bLeft.setOnClickListener(onLeft);
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(dp(24), dp(22));
+        lLp.setMargins(0, 0, dp(3), 0);
+        arrows.addView(bLeft, lLp);
+
+        TextView bRight = makeBarButton("▶", 10.5f, canRight ? cMint() : cMuted());
+        bRight.setAlpha(canRight ? 1.0f : 0.3f);
+        bRight.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 6));
+        bRight.setOnClickListener(onRight);
+        arrows.addView(bRight, new LinearLayout.LayoutParams(dp(24), dp(22)));
+
+        col.addView(arrows);
+
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cLp.setMargins(dp(2), 0, dp(2), 0);
+        parent.addView(col, cLp);
+    }
+
+    private void addReorderableListRow(
+            LinearLayout parent,
+            int index,
+            String icon,
+            String label,
+            boolean canUp,
+            boolean canDown,
+            View.OnClickListener onUp,
+            View.OnClickListener onDown,
+            View.OnLongClickListener onTop,
+            View.OnLongClickListener onBottom
+    ) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(8), dp(7), dp(6), dp(7));
+        row.setBackground(pillBg(cBg(), cBorder(), 1, 10));
+
+        TextView tvNum = new TextView(this);
+        tvNum.setText(String.valueOf(index + 1));
+        tvNum.setTextColor(cMuted());
+        tvNum.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        tvNum.setGravity(Gravity.CENTER);
+        row.addView(tvNum, new LinearLayout.LayoutParams(dp(22), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView tvIcon = new TextView(this);
+        tvIcon.setText(icon);
+        tvIcon.setTextColor(cSecondary());
+        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tvIcon.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(26), ViewGroup.LayoutParams.WRAP_CONTENT);
+        iLp.setMargins(dp(2), 0, dp(6), 0);
+        row.addView(tvIcon, iLp);
+
+        TextView tvLabel = new TextView(this);
+        tvLabel.setText(label);
+        tvLabel.setTextColor(cText());
+        tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tvLabel.setSingleLine(true);
+        tvLabel.setEllipsize(TextUtils.TruncateAt.END);
+        row.addView(tvLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnUp = makeBarButton("↑", 14.5f, canUp ? cMint() : cMuted());
+        btnUp.setAlpha(canUp ? 1.0f : 0.3f);
+        btnUp.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
+        btnUp.setOnClickListener(onUp);
+        btnUp.setOnLongClickListener(onTop);
+        LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(dp(32), dp(30));
+        uLp.setMargins(dp(6), 0, dp(4), 0);
+        row.addView(btnUp, uLp);
+
+        TextView btnDown = makeBarButton("↓", 14.5f, canDown ? cMint() : cMuted());
+        btnDown.setAlpha(canDown ? 1.0f : 0.3f);
+        btnDown.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
+        btnDown.setOnClickListener(onDown);
+        btnDown.setOnLongClickListener(onBottom);
+        row.addView(btnDown, new LinearLayout.LayoutParams(dp(32), dp(30)));
+
+        parent.addView(row, marginBottom(dp(5)));
+    }
+
+    private void bindMinimalListItem(
+            LinearLayout list,
+            String id,
+            BrowserTab tab,
+            String host,
+            boolean hasHost,
+            int customBlockedCount,
+            AlertDialog dialog
+    ) {
+        switch (id) {
+            case "bookmarks":
+                addMinimalListRow(list, "★", "Bookmarks", null, v -> {
+                    dialog.dismiss();
+                    returnToMenuOnClose = true;
+                    showBookmarksDialog();
+                });
+                break;
+            case "downloads":
+                addMinimalListRow(list, "↓", "Downloads", null, v -> {
+                    dialog.dismiss();
+                    returnToMenuOnClose = true;
+                    showDownloadsDialog();
+                });
+                break;
+            case "offline_pages":
+                addMinimalListRow(list, "▤", "Offline pages", null, v -> {
+                    dialog.dismiss();
+                    returnToMenuOnClose = true;
+                    showOfflinePagesDialog();
+                });
+                break;
+            case "passwords":
+                addMinimalListRow(list, "⌘", "Passwords", null, v -> {
+                    dialog.dismiss();
+                    returnToMenuOnClose = true;
+                    showPasswordManagerDialog();
+                });
+                break;
+            case "reopen_tab":
+                if (!closedTabsHistory.isEmpty()) {
+                    addMinimalListRow(list, "↩", "Reopen closed tab", String.valueOf(closedTabsHistory.size()), v -> {
+                        dialog.dismiss();
+                        undoCloseLastTab();
+                    });
+                }
+                break;
+            case "force_dark":
+                addMinimalSwitchRow(list, "◐", "Force Dark for websites", globalForceDark, checked -> {
+                    globalForceDark = checked;
+                    prefs.edit().putBoolean("global_force_dark", checked).apply();
+                    applyForceDarkToAllTabs();
+                    updateBottomBarUi();
+                });
+                break;
+            case "auto_hide_bar":
+                addMinimalSwitchRow(list, "↕", "Auto-hide bottom bar", autoHideBottomBar, checked -> {
+                    autoHideBottomBar = checked;
+                    prefs.edit().putBoolean("auto_hide_bottom_bar", checked).apply();
+                    if (!checked) setBottomBarAutoHidden(false);
+                });
+                break;
+            case "font_size":
+                addFontSizeControlRow(list);
+                break;
+            case "block_embeds":
+                addMinimalSwitchRow(list, "⊞", "Block applets/embeds", globalBlockEmbeds, checked -> {
+                    globalBlockEmbeds = checked;
+                    prefs.edit().putBoolean("global_block_embeds", checked).apply();
+                    updateBottomBarUi();
+                    if (hasHost) {
+                        if (isSiteBlockEmbeds(host)) {
+                            tab.webView.evaluateJavascript("if(window.__hudSetBlockEmbeds){window.__hudSetBlockEmbeds(true);}", null);
+                        } else {
+                            tab.webView.reload();
+                        }
+                    }
+                });
+                break;
+            case "js_enabled":
+                addMinimalSwitchRow(list, "JS", "JavaScript enabled", globalJsEnabled, checked -> {
+                    globalJsEnabled = checked;
+                    prefs.edit().putBoolean("global_js_enabled", checked).apply();
+                    if (hasHost) {
+                        applyPerSiteSettingsBeforeLoad(tab, host);
+                        tab.webView.reload();
+                    }
+                    updateBottomBarUi();
+                });
+                break;
+            case "save_offline":
+                addMinimalListRow(list, "⇩", "Save for offline reading", null, v -> {
+                    dialog.dismiss();
+                    saveCurrentPageOffline();
+                });
+                break;
+            case "reader_mode":
+                addMinimalListRow(list, "≡", "Reader Mode", null, v -> {
+                    dialog.dismiss();
+                    tab.webView.evaluateJavascript("if(window.__hudToggleReader){window.__hudToggleReader();}", null);
+                });
+                break;
+            case "export_pdf":
+                addMinimalListRow(list, "◫", "Export page to PDF", null, v -> {
+                    dialog.dismiss();
+                    exportCurrentPageToPdf();
+                });
+                break;
+            case "blocked_elements":
+                if (customBlockedCount > 0) {
+                    addMinimalListRow(list, "⊘", "Blocked elements", String.valueOf(customBlockedCount), v -> {
+                        dialog.dismiss();
+                        returnToMenuOnClose = true;
+                        showBlockedElementsDialog(tab, host);
+                    });
+                }
+                break;
+            case "add_speed_dial":
+                if (hasHost) {
+                    addMinimalListRow(list, "⊕", "Add to Speed Dial", null, v -> {
+                        dialog.dismiss();
+                        addSpeedDialEntry(TextUtils.isEmpty(tab.title) ? host : tab.title, tab.url);
+                        Toast.makeText(this, "Added to Speed Dial", Toast.LENGTH_SHORT).show();
+                    });
+                }
+                break;
+            case "site_dark":
+                if (hasHost) {
+                    addMinimalSwitchRow(list, "◐", "Force Dark on this domain", isSiteForceDark(host), checked -> {
+                        setSiteForceDark(host, checked);
+                        applyPerSiteSettingsBeforeLoad(tab, host);
+                        updateBottomBarUi();
+                        tab.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + checked + ", false);}", null);
+                    });
+                }
+                break;
+            case "site_adblock":
+                if (hasHost) {
+                    addMinimalSwitchRow(list, "⊘", "AdBlock on this domain", isSiteAdblockEnabled(host), checked -> {
+                        setSiteAdblockEnabled(host, checked);
+                        updateBottomBarUi();
+                        tab.webView.reload();
+                    });
+                }
+                break;
+            case "site_embeds":
+                if (hasHost) {
+                    addMinimalSwitchRow(list, "⊞", "Block applets on this domain", isSiteBlockEmbeds(host), checked -> {
+                        setSiteBlockEmbeds(host, checked);
+                        updateBottomBarUi();
+                        if (checked) {
+                            tab.webView.evaluateJavascript("if(window.__hudSetBlockEmbeds){window.__hudSetBlockEmbeds(true);}", null);
+                        } else {
+                            tab.webView.reload();
+                        }
+                    });
+                }
+                break;
+            case "site_js":
+                if (hasHost) {
+                    addMinimalSwitchRow(list, "JS", "JavaScript on this domain", isSiteJsEnabled(host), checked -> {
+                        setSiteJsEnabled(host, checked);
+                        applyPerSiteSettingsBeforeLoad(tab, host);
+                        updateBottomBarUi();
+                        tab.webView.reload();
+                    });
+                }
+                break;
+            case "site_autotrans":
+                if (hasHost) {
+                    addMinimalSwitchRow(list, "Aあ", "Auto-translate domain", isSiteAutoTranslate(host), checked -> {
+                        setSiteAutoTranslate(host, checked);
+                        if (checked && !tab.isTranslated) {
+                            dialog.dismiss();
+                            translateTabUrl(tab, tab.url);
+                        }
+                    });
+                }
+                break;
+            case "ad_filters":
+                addMinimalListRow(list, "≡", "Ad filters & updates", "8 lists", v -> {
+                    dialog.dismiss();
+                    returnToMenuOnClose = true;
+                    showAdFilterManagerDialog();
+                });
+                break;
+            case "ad_whitelist":
+                addMinimalListRow(list, "✓", "AdBlock Whitelist", String.valueOf(adblockWhitelistHosts.size()), v -> {
+                    dialog.dismiss();
+                    returnToMenuOnClose = true;
+                    showAdblockWhitelistDialog();
+                });
+                break;
+            case "bottom_bar_icons":
+                addMinimalListRow(list, "⚙\uFE0E", "Bottom bar icons", null, v -> {
+                    dialog.dismiss();
+                    returnToMenuOnClose = true;
+                    showToolbarCustomizerDialog();
+                });
+                break;
+            case "home_page":
+                addMinimalListRow(list, "⌂", "Home page", BUILTIN_HOME_URL.equals(customHomeUrl) ? "Speed Dial" : extractHost(customHomeUrl), v -> {
+                    dialog.dismiss();
+                    returnToMenuOnClose = true;
+                    showEditHomeUrlDialog();
+                });
+                break;
+            case "restore_session":
+                addMinimalSwitchRow(list, "↻", "Restore last session on startup", restoreLastSession, checked -> {
+                    restoreLastSession = checked;
+                    prefs.edit().putBoolean("startup_restore_session", checked).apply();
+                });
+                break;
+            case "dark_ui_theme":
+                addMinimalSwitchRow(list, "☾", "Dark UI theme", isDarkTheme, checked -> {
+                    isDarkTheme = checked;
+                    prefs.edit().putBoolean("ui_dark_theme", checked).apply();
+                    applyUiTheme();
+                    dialog.dismiss();
+                    showMainMenuDialog();
+                });
+                break;
+            case "cookie_killer":
+                addMinimalSwitchRow(list, "⊘", "Cookie-Banner Killer", globalCookieKiller, checked -> {
+                    globalCookieKiller = checked;
+                    prefs.edit().putBoolean("global_cookie_killer", checked).apply();
+                });
+                break;
+            case "popup_blocker":
+                addMinimalSwitchRow(list, "⊠", "Pop-up blocker", globalPopupBlocker, checked -> {
+                    globalPopupBlocker = checked;
+                    prefs.edit().putBoolean("global_popup_blocker", checked).apply();
+                });
+                break;
+            case "bg_play":
+                addMinimalSwitchRow(list, "▷", "Background playback", globalBackgroundPlay, checked -> {
+                    globalBackgroundPlay = checked;
+                    prefs.edit().putBoolean("global_bg_play", checked).apply();
+                    for (BrowserTab t : tabs) t.webView.backgroundPlayEnabled = checked;
+                });
+                break;
+            case "backup_buttons":
+                LinearLayout backupRow = new LinearLayout(this);
+                backupRow.setOrientation(LinearLayout.HORIZONTAL);
+                backupRow.setPadding(0, dp(10), 0, dp(6));
+
+                Button btnExport = makePillActionButton("↓ Export JSON", cPrimary(), cOnPrimary());
+                btnExport.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    startExportBackup();
+                });
+                LinearLayout.LayoutParams exLp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+                exLp.setMargins(0, 0, dp(6), 0);
+                backupRow.addView(btnExport, exLp);
+
+                Button btnImport = makePillActionButton("↑ Import File", cSurfaceAlt(), cText());
+                btnImport.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 20));
+                btnImport.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    startImportBackup();
+                });
+                backupRow.addView(btnImport, new LinearLayout.LayoutParams(0, dp(36), 1f));
+                list.addView(backupRow);
+                break;
+            case "incognito_tab":
+                addMinimalListRow(list, "◎", "New Incognito tab", null, v -> {
+                    dialog.dismiss();
+                    createNewTab(BUILTIN_HOME_URL, true, true);
+                });
+                break;
+            case "clear_cache":
+                addMinimalListRow(list, "⌫", "Clear cache & cookies", null, v -> {
+                    dialog.dismiss();
+                    CookieManager.getInstance().removeAllCookies(null);
+                    CookieManager.getInstance().flush();
+                    tab.webView.clearCache(true);
+                    Toast.makeText(this, "Cache and cookies cleared", Toast.LENGTH_SHORT).show();
+                });
+                break;
+        }
     }
 
     private void addMinimalTopToggle(LinearLayout parent, String icon, String label, boolean active, View.OnClickListener click) {
