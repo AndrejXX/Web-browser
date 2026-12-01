@@ -8229,12 +8229,18 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); undoCloseLastTab(); });
                 break;
             case "force_dark":
-                addMinimalTopToggle(parent, icon, label, globalForceDark, v -> {
-                    globalForceDark = !globalForceDark;
-                    prefs.edit().putBoolean("global_force_dark", globalForceDark).apply();
-                    applyForceDarkToAllTabs();
-                    updateBottomBarUi();
+                addMinimalTopToggle(parent, icon, label, hasHost ? isSiteForceDark(host) : globalForceDark, v -> {
                     dialog.dismiss();
+                    if (hasHost) {
+                        boolean next = !isSiteForceDark(host);
+                        setSiteForceDark(host, next);
+                        applyPerSiteSettingsBeforeLoad(tab, host);
+                        updateBottomBarUi();
+                        tab.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + next + ", false);}", null);
+                        Toast.makeText(this, next ? "Force Dark ON for " + host : "Force Dark OFF for " + host, Toast.LENGTH_SHORT).show();
+                    } else {
+                        toggleGlobalForceDark();
+                    }
                 });
                 break;
             case "auto_hide_bar":
@@ -8317,6 +8323,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                         applyPerSiteSettingsBeforeLoad(tab, host);
                         updateBottomBarUi();
                         tab.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + next + ", false);}", null);
+                        Toast.makeText(this, next ? "Force Dark ON for " + host : "Force Dark OFF for " + host, Toast.LENGTH_SHORT).show();
                     }
                 });
                 break;
@@ -8713,11 +8720,19 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 }
                 break;
             case "force_dark":
-                addMinimalSwitchRow(list, "◐", "Force Dark for websites", globalForceDark, checked -> {
-                    globalForceDark = checked;
-                    prefs.edit().putBoolean("global_force_dark", checked).apply();
-                    applyForceDarkToAllTabs();
-                    updateBottomBarUi();
+                addMinimalSwitchRow(list, "◐", "Force Dark for websites", hasHost ? isSiteForceDark(host) : globalForceDark, checked -> {
+                    if (hasHost) {
+                        setSiteForceDark(host, checked);
+                        applyPerSiteSettingsBeforeLoad(tab, host);
+                        updateBottomBarUi();
+                        tab.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + checked + ", false);}", null);
+                        Toast.makeText(this, checked ? "Force Dark ON for " + host : "Force Dark OFF for " + host, Toast.LENGTH_SHORT).show();
+                    } else {
+                        globalForceDark = checked;
+                        prefs.edit().putBoolean("global_force_dark", checked).apply();
+                        applyForceDarkToAllTabs();
+                        updateBottomBarUi();
+                    }
                 });
                 break;
             case "auto_hide_bar":
