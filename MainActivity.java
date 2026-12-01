@@ -163,16 +163,13 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             "back", "home", "url", "embeds", "js", "bookmarks", "history", "downloads",
             "offline", "find", "translate", "adblock", "darken", "googlebot",
             "fullscreen", "onehand", "timer", "ip_whois", "clear_urls", "site_notes",
-            "consent_matic", "single_file", "tools_bar", "tabs", "menu"
+            "consent_matic", "single_file", "tabs", "menu"
     );
 
     private static final List<String> DEFAULT_MENU_TOP_ORDER = Arrays.asList(
             "forward", "refresh", "home", "bookmark", "find",
             "adblock", "translate", "desktop", "history",
-            "fullscreen", "onehand", "picker", "googlebot"
-    );
-
-    private static final List<String> DEFAULT_TOOLS_GRID_ORDER = Arrays.asList(
+            "fullscreen", "onehand", "picker", "googlebot",
             "timer", "ip_whois", "clear_urls", "site_notes",
             "consent_matic", "single_file"
     );
@@ -299,8 +296,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private List<String> toolbarOrder = new ArrayList<>(DEFAULT_TOOLBAR_ORDER);
     private List<String> menuTopOrder = new ArrayList<>(DEFAULT_MENU_TOP_ORDER);
-    private List<String> menuToolsOrder = new ArrayList<>(DEFAULT_TOOLS_GRID_ORDER);
     private List<String> menuListOrder = new ArrayList<>(DEFAULT_MENU_LIST_ORDER);
+    private final Set<String> hiddenMenuItems = new HashSet<>();
 
     // Bottom bar gesture state (Tab Switch + Tab Switcher)
     private float barSwipeStartX = 0f;
@@ -363,9 +360,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private TextView btnSiteNotes;
     private TextView btnConsentMatic;
     private TextView btnSingleFile;
-    private TextView btnToolsBar;
-    private LinearLayout inBrowserToolsStrip;
-    private boolean inBrowserToolsStripVisible = false;
 
     // v16 extension toggles & preferences
     private boolean extTimerEnabled = true;
@@ -1123,16 +1117,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
-        // 2b. In-browser Tools Strip (toggled by Tools icon in Bottom Bars)
-        inBrowserToolsStrip = new LinearLayout(this);
-        inBrowserToolsStrip.setOrientation(LinearLayout.HORIZONTAL);
-        inBrowserToolsStrip.setGravity(Gravity.CENTER_VERTICAL);
-        inBrowserToolsStrip.setPadding(dp(8), dp(5), dp(8), dp(5));
-        inBrowserToolsStrip.setVisibility(View.GONE);
-        rootLayout.addView(inBrowserToolsStrip, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-
         // 3. Progress Bar above Bottom Address Bar
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(100);
@@ -1335,7 +1319,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             return true;
         });
 
-        btnAdblock = makeBarButton("⊘", 15f, cPrimary());
+        btnAdblock = makeBarButton("🛡", 14.5f, cMint());
         btnAdblock.setOnClickListener(v -> {
             toggleGlobalAdblock();
             BrowserTab t = getCurrentTab();
@@ -1414,9 +1398,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
         btnSingleFile = makeBarButton("▤", 14.5f, cText());
         btnSingleFile.setOnClickListener(v -> saveCurrentPageAsSingleFileHtml());
-
-        btnToolsBar = makeBarButton("⊞", 15f, cText());
-        btnToolsBar.setOnClickListener(v -> toggleInBrowserToolsStrip());
 
         btnMenu = makeBarButton("⋮", 20, cText());
         btnMenu.setOnClickListener(v -> showMainMenuDialog());
@@ -1515,10 +1496,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
                 lp.setMargins(dp(2), 0, dp(2), 0);
                 bottomBar.addView(btnSingleFile, lp);
-            } else if ("tools_bar".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnToolsBar, lp);
             } else if ("tabs".equals(id)) {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(32));
                 lp.setMargins(dp(2), 0, dp(2), 0);
@@ -2066,9 +2043,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
         if (bottomBar != null) bottomBar.setVisibility(hideBar ? View.GONE : View.VISIBLE);
         if (bottomDivider != null) bottomDivider.setVisibility(hideBar ? View.GONE : View.VISIBLE);
-        if (inBrowserToolsStrip != null && (isFullScreenMode || !inBrowserToolsStripVisible)) {
-            inBrowserToolsStrip.setVisibility(View.GONE);
-        }
 
         if (fullScreenExitBtn != null) {
             fullScreenExitBtn.setVisibility(isFullScreenMode ? View.VISIBLE : View.GONE);
@@ -3438,11 +3412,19 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     }
                 }
 
-                String host = extractHost(loadedUrl);
+                if (isTranslatedUrl(loadedUrl)) {
+                    tab.isTranslated = true;
+                    if (TextUtils.isEmpty(tab.originalUrlBeforeTranslate)) {
+                        String recovered = getOriginalUrlForTab(tab);
+                        if (!TextUtils.isEmpty(recovered) && !isTranslatedUrl(recovered)) {
+                            tab.originalUrlBeforeTranslate = recovered;
+                        }
+                    }
+                }
+                String host = getEffectiveHostForTab(tab);
                 if (!TextUtils.isEmpty(host) && isSiteAutoTranslate(host)
                         && !tab.isTranslated
-                        && !loadedUrl.contains("translate.google.com")
-                        && !loadedUrl.contains(".translate.goog")) {
+                        && !isTranslatedUrl(loadedUrl)) {
                     translateTabUrl(tab, loadedUrl);
                 }
 
@@ -3739,9 +3721,11 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             btnJs.setBackground(pillBg(cSurfaceAlt(), jsOn ? cBorder() : cDanger(), 1, 11));
         }
 
-        boolean adOn = globalAdblockEnabled && isSiteAdblockEnabled(host);
-        btnAdblock.setAlpha(adOn ? 1.0f : 0.4f);
-        btnAdblock.setBackground(pillBg(cSurfaceAlt(), adOn ? cBorder() : cDanger(), 1, 11));
+        boolean adOn = globalAdblockEnabled && isSiteAdblockEnabled(host) && !isHostWhitelisted(host);
+        btnAdblock.setText("🛡");
+        btnAdblock.setTextColor(adOn ? cMint() : cMuted());
+        btnAdblock.setAlpha(adOn ? 1.0f : 0.42f);
+        btnAdblock.setBackground(pillBg(adOn ? cMintBg() : cSurfaceAlt(), adOn ? cMint() : cBorder(), 1, 11));
 
         boolean darkOn = TextUtils.isEmpty(host) ? globalForceDark : isSiteForceDark(host);
         btnDarken.setTextColor(darkOn ? cOnPrimary() : cMuted());
@@ -3781,13 +3765,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         }
         if (btnSingleFile != null) {
             btnSingleFile.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
-        }
-        if (btnToolsBar != null) {
-            btnToolsBar.setTextColor(inBrowserToolsStripVisible ? cOnPrimary() : cText());
-            btnToolsBar.setBackground(pillBg(inBrowserToolsStripVisible ? cPrimary() : cSurfaceAlt(), cBorder(), 1, 11));
-        }
-        if (inBrowserToolsStripVisible) {
-            renderInBrowserToolsStrip();
         }
     }
 
@@ -5286,6 +5263,55 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         }
     }
 
+    private boolean isTranslatedUrl(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        return url.contains("translate.google.com") || url.contains(".translate.goog");
+    }
+
+    private String getOriginalUrlForTab(BrowserTab tab) {
+        if (tab == null) return "";
+        if (!TextUtils.isEmpty(tab.originalUrlBeforeTranslate) && !isTranslatedUrl(tab.originalUrlBeforeTranslate)) {
+            return tab.originalUrlBeforeTranslate;
+        }
+        String u = tab.url;
+        if (TextUtils.isEmpty(u)) return "";
+        try {
+            Uri parsed = Uri.parse(u);
+            String h = parsed.getHost() != null ? parsed.getHost().toLowerCase(Locale.ROOT) : "";
+            if (h.contains("translate.google.com")) {
+                String origParam = parsed.getQueryParameter("u");
+                if (!TextUtils.isEmpty(origParam)) return origParam;
+            }
+            if (h.endsWith(".translate.goog")) {
+                String mappedUrl = prefs.getString("trans_url_map_" + h, "");
+                if (!TextUtils.isEmpty(mappedUrl)) return mappedUrl;
+                String mappedHost = prefs.getString("trans_host_map_" + h, "");
+                if (!TextUtils.isEmpty(mappedHost)) {
+                    Uri.Builder b = parsed.buildUpon().authority(mappedHost);
+                    return b.build().toString();
+                }
+                String sub = h.substring(0, h.length() - ".translate.goog".length());
+                String decodedHost = sub.replace("--", "\u0000").replace("-", ".").replace("\u0000", "-");
+                if (decodedHost.startsWith("www.")) decodedHost = decodedHost.substring(4);
+                if (!TextUtils.isEmpty(decodedHost)) {
+                    Uri.Builder b = parsed.buildUpon().authority(decodedHost);
+                    return b.build().toString();
+                }
+            }
+        } catch (Exception ignored) {}
+        return u;
+    }
+
+    private String getEffectiveHostForTab(BrowserTab tab) {
+        if (tab == null) return "";
+        String origUrl = getOriginalUrlForTab(tab);
+        String h = extractHost(origUrl);
+        if (!TextUtils.isEmpty(h) && !h.endsWith(".translate.goog") && !"translate.google.com".equals(h)) {
+            return h;
+        }
+        return extractHost(tab.url);
+    }
+
     private String getEffectiveUaMode(String host) {
         if (!TextUtils.isEmpty(host) && prefs.contains("site_ua_" + host)) {
             return prefs.getString("site_ua_" + host, globalUaMode);
@@ -5459,7 +5485,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "embeds": return "⊞ Block applets/embeds";
             case "js": return "JS JavaScript toggle";
             case "translate": return "Aあ Google Translate";
-            case "adblock": return "⊘ AdBlocker toggle";
+            case "adblock": return "🛡 AdBlocker toggle";
             case "darken": return "◐ Force Dark (web)";
             case "googlebot": return "🤖 Googlebot (User-Agent)";
             case "fullscreen": return "⛶ Full Screen";
@@ -5470,7 +5496,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "site_notes": return "📝 Domain & Page Notes";
             case "consent_matic": return "⛨ Consent-O-Matic";
             case "single_file": return "▤ SingleFile HTML";
-            case "tools_bar": return "⊞ Tools strip";
             case "tabs": return "❏ Tab count";
             case "menu": return "⋮ Menu";
             default: return id;
@@ -6307,6 +6332,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             for (String s : menuListOrder) mlArr.put(s);
             backup.put("menuListOrder", mlArr);
 
+            JSONArray mhArr = new JSONArray();
+            for (String s : hiddenMenuItems) mhArr.put(s);
+            backup.put("hiddenMenuItems", mhArr);
+
             JSONObject settings = new JSONObject();
             settings.put("darkTheme", isDarkTheme);
             settings.put("globalForceDark", globalForceDark);
@@ -6473,6 +6502,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             }
             if (data.has("menuListOrder")) {
                 prefs.edit().putString("menu_list_order_v1", data.getJSONArray("menuListOrder").toString()).apply();
+                loadMenuOrder();
+            }
+            if (data.has("hiddenMenuItems")) {
+                prefs.edit().putString("menu_hidden_items_v1", data.getJSONArray("hiddenMenuItems").toString()).apply();
                 loadMenuOrder();
             }
 
@@ -6661,9 +6694,22 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private void translateTabUrl(BrowserTab tab, String targetUrl) {
         try {
-            tab.originalUrlBeforeTranslate = targetUrl;
+            String cleanOrig = isTranslatedUrl(targetUrl) ? getOriginalUrlForTab(tab) : targetUrl;
+            if (TextUtils.isEmpty(cleanOrig)) cleanOrig = targetUrl;
+            tab.originalUrlBeforeTranslate = cleanOrig;
             tab.isTranslated = true;
-            String encoded = URLEncoder.encode(targetUrl, "UTF-8");
+            String origHost = extractHost(cleanOrig);
+            if (!TextUtils.isEmpty(origHost)) {
+                String googHost = origHost.replace("-", "--").replace(".", "-") + ".translate.goog";
+                String wwwGoogHost = "www-" + googHost;
+                prefs.edit()
+                        .putString("trans_host_map_" + googHost, origHost)
+                        .putString("trans_url_map_" + googHost, cleanOrig)
+                        .putString("trans_host_map_" + wwwGoogHost, origHost)
+                        .putString("trans_url_map_" + wwwGoogHost, cleanOrig)
+                        .apply();
+            }
+            String encoded = URLEncoder.encode(cleanOrig, "UTF-8");
             String gtUrl = "https://translate.google.com/translate?sl=auto&tl=" + translateTargetLang + "&u=" + encoded;
             tab.webView.loadUrl(gtUrl);
             updateBottomBarUi();
@@ -7235,27 +7281,24 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     }
 
     // =========================================================================
-    // MAIN MENU / SETTINGS ORDER STORAGE
+    // MAIN MENU / SETTINGS ORDER & VISIBILITY STORAGE
     // =========================================================================
     private void loadMenuOrder() {
         Set<String> allValid = new HashSet<>();
         allValid.addAll(DEFAULT_MENU_TOP_ORDER);
-        allValid.addAll(DEFAULT_TOOLS_GRID_ORDER);
         allValid.addAll(DEFAULT_MENU_LIST_ORDER);
 
-        List<String> toolsLoaded = new ArrayList<>();
-        if (prefs.contains("menu_tools_order_v1")) {
+        hiddenMenuItems.clear();
+        if (prefs.contains("menu_hidden_items_v1")) {
             try {
-                JSONArray arr = new JSONArray(prefs.getString("menu_tools_order_v1", "[]"));
-                for (int i = 0; i < arr.length(); i++) {
-                    String item = arr.optString(i);
-                    if (!TextUtils.isEmpty(item) && allValid.contains(item) && !toolsLoaded.contains(item)) {
-                        toolsLoaded.add(item);
+                JSONArray hArr = new JSONArray(prefs.getString("menu_hidden_items_v1", "[]"));
+                for (int i = 0; i < hArr.length(); i++) {
+                    String item = hArr.optString(i);
+                    if (!TextUtils.isEmpty(item) && allValid.contains(item)) {
+                        hiddenMenuItems.add(item);
                     }
                 }
             } catch (Exception ignored) {}
-        } else {
-            toolsLoaded.addAll(DEFAULT_TOOLS_GRID_ORDER);
         }
 
         List<String> topLoaded = new ArrayList<>();
@@ -7273,6 +7316,20 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             topLoaded.addAll(DEFAULT_MENU_TOP_ORDER);
         }
 
+        // Migrate any legacy menu_tools_order_v1 items seamlessly into unified topLoaded
+        if (prefs.contains("menu_tools_order_v1")) {
+            try {
+                JSONArray tArr = new JSONArray(prefs.getString("menu_tools_order_v1", "[]"));
+                for (int i = 0; i < tArr.length(); i++) {
+                    String item = tArr.optString(i);
+                    if (!TextUtils.isEmpty(item) && allValid.contains(item) && !topLoaded.contains(item)) {
+                        topLoaded.add(item);
+                    }
+                }
+                prefs.edit().remove("menu_tools_order_v1").apply();
+            } catch (Exception ignored) {}
+        }
+
         List<String> listLoaded = new ArrayList<>();
         if (prefs.contains("menu_list_order_v1")) {
             try {
@@ -7287,34 +7344,33 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             } catch (Exception ignored) {}
         }
 
+        // Unlimited top icons: ensure every default top item not in listLoaded is in topLoaded
         for (String d : DEFAULT_MENU_TOP_ORDER) {
-            if (!topLoaded.contains(d) && !toolsLoaded.contains(d) && !listLoaded.contains(d)) {
-                if (topLoaded.size() < 25) topLoaded.add(d);
-                else listLoaded.add(d);
+            if (!topLoaded.contains(d) && !listLoaded.contains(d)) {
+                topLoaded.add(d);
             }
         }
         for (String d : DEFAULT_MENU_LIST_ORDER) {
-            if (!topLoaded.contains(d) && !toolsLoaded.contains(d) && !listLoaded.contains(d)) {
+            if (!topLoaded.contains(d) && !listLoaded.contains(d)) {
                 listLoaded.add(d);
             }
         }
 
         menuTopOrder = topLoaded;
-        menuToolsOrder = toolsLoaded;
         menuListOrder = listLoaded;
     }
 
     private void saveMenuOrder() {
         JSONArray topArr = new JSONArray();
         for (String s : menuTopOrder) topArr.put(s);
-        JSONArray toolsArr = new JSONArray();
-        for (String s : menuToolsOrder) toolsArr.put(s);
         JSONArray listArr = new JSONArray();
         for (String s : menuListOrder) listArr.put(s);
+        JSONArray hiddenArr = new JSONArray();
+        for (String s : hiddenMenuItems) hiddenArr.put(s);
         prefs.edit()
                 .putString("menu_top_order_v1", topArr.toString())
-                .putString("menu_tools_order_v1", toolsArr.toString())
                 .putString("menu_list_order_v1", listArr.toString())
+                .putString("menu_hidden_items_v1", hiddenArr.toString())
                 .apply();
     }
 
@@ -7325,7 +7381,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "home": return "⌂";
             case "bookmark": return bookmarked ? "★\uFE0E" : "☆\uFE0E";
             case "find": return "⌕";
-            case "adblock": return "⊘";
+            case "adblock": return "🛡";
             case "translate": return "Aあ";
             case "desktop": return "▭";
             case "history": return "↺\uFE0E";
@@ -7426,7 +7482,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "blocked_elements": return "⊘";
             case "add_speed_dial": return "⊕";
             case "site_dark": return "◐";
-            case "site_adblock": return "⊘";
+            case "site_adblock": return "🛡";
             case "site_embeds": return "⊞";
             case "site_js": return "JS";
             case "site_autotrans": return "Aあ";
@@ -7498,14 +7554,14 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     }
 
     // =========================================================================
-    // MAIN MENU — MINIMAL LIST WITH FULL IN-PLACE REORDERING OF ALL ITEMS
+    // MAIN MENU — UNIFIED UNLIMITED TOP GRID + HIDE/SHOW FOR ALL SETTINGS ITEMS
     // =========================================================================
     private void showMainMenuDialog() {
         returnToMenuOnClose = false;
         final BrowserTab tab = getCurrentTab();
         if (tab == null) return;
         setBottomBarAutoHidden(false);
-        final String host = extractHost(tab.url);
+        final String host = getEffectiveHostForTab(tab);
         final boolean hasHost = !TextUtils.isEmpty(host);
 
         LinearLayout wrapper = new LinearLayout(this);
@@ -7514,7 +7570,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
         final AlertDialog dialog = new AlertDialog.Builder(this).setView(wrapper).create();
 
-        // Compact header strip: domain/title on left, ⇅ Reorder (or ↺ Reset + Done) on right
+        // Compact header strip: domain/title on left, ⇅ Edit/Reorder (or ↺ Reset + Done) on right
         final LinearLayout headerStrip = new LinearLayout(this);
         headerStrip.setOrientation(LinearLayout.HORIZONTAL);
         headerStrip.setGravity(Gravity.CENTER_VERTICAL);
@@ -7537,7 +7593,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         rstLp.setMargins(dp(6), 0, dp(6), 0);
         headerStrip.addView(btnResetOrder, rstLp);
 
-        final TextView btnToggleReorder = makeBarButton("⇅ Reorder", 11f, cSecondary());
+        final TextView btnToggleReorder = makeBarButton("⇅ Reorder / Hide", 11f, cSecondary());
         btnToggleReorder.setPadding(dp(10), dp(4), dp(10), dp(4));
         btnToggleReorder.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
         headerStrip.addView(btnToggleReorder, new LinearLayout.LayoutParams(
@@ -7546,7 +7602,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         wrapper.addView(headerStrip);
 
         final TextView reorderHint = new TextView(this);
-        reorderHint.setText("Tap ◀/▶ or ↑/↓ to reorder  •  Long-press ↑/↓ for top / bottom");
+        reorderHint.setText("◀/▶ or ↑/↓ to reorder  •  ⊘ to hide  •  Hidden items appear at bottom");
         reorderHint.setTextColor(cMuted());
         reorderHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         reorderHint.setGravity(Gravity.CENTER);
@@ -7554,28 +7610,26 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         reorderHint.setVisibility(View.GONE);
         wrapper.addView(reorderHint);
 
-        // Dynamic container for the top quick-action rows (up to 5x5)
+        // Scrollable container holding BOTH the unified unlimited top icon grid AND the vertical settings list
+        final ScrollView scroll = new ScrollView(this);
+        final LinearLayout scrollContent = new LinearLayout(this);
+        scrollContent.setOrientation(LinearLayout.VERTICAL);
+
         final LinearLayout topGridHost = new LinearLayout(this);
         topGridHost.setOrientation(LinearLayout.VERTICAL);
-        wrapper.addView(topGridHost);
+        scrollContent.addView(topGridHost);
 
-        addHairlineDivider(wrapper);
+        final View topListDivider = new View(this);
+        topListDivider.setBackgroundColor(cHairline());
+        scrollContent.addView(topListDivider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
 
-        // Dedicated monochrome TOOLS grid (4 cols x 2 rows = 8 slots)
-        final LinearLayout toolsSectionHost = new LinearLayout(this);
-        toolsSectionHost.setOrientation(LinearLayout.VERTICAL);
-        toolsSectionHost.setPadding(dp(8), dp(4), dp(8), dp(6));
-        wrapper.addView(toolsSectionHost);
-
-        addHairlineDivider(wrapper);
-
-        // Scrollable vertical settings list
-        final ScrollView scroll = new ScrollView(this);
         final LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(14), dp(4), dp(14), dp(14));
-        scroll.addView(list);
-        int maxMenuH = (int) (getResources().getDisplayMetrics().heightPixels * 0.62f);
+        scrollContent.addView(list);
+
+        scroll.addView(scrollContent);
+        int maxMenuH = (int) (getResources().getDisplayMetrics().heightPixels * 0.72f);
         wrapper.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxMenuH));
 
         final boolean[] reorderMode = { false };
@@ -7586,7 +7640,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             final boolean isEditing = reorderMode[0];
 
             final String activeUa = getEffectiveUaMode(host);
-            final boolean bookmarked = hasHost && isBookmarked(tab.url);
+            final String origUrl = getOriginalUrlForTab(tab);
+            final boolean bookmarked = hasHost && (isBookmarked(tab.url) || (!TextUtils.isEmpty(origUrl) && isBookmarked(origUrl)));
             final boolean adActive = globalAdblockEnabled && (!hasHost || (isSiteAdblockEnabled(host) && !isHostWhitelisted(host)));
             final boolean desktopActive = UA_MODE_DESKTOP.equals(activeUa);
             final boolean googlebotActive = UA_MODE_GOOGLEBOT.equals(activeUa);
@@ -7594,7 +7649,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
             // Update header
             if (isEditing) {
-                hdrTitle.setText("REORDER SETTINGS ITEMS");
+                hdrTitle.setText("REORDER & HIDE ITEMS");
                 hdrTitle.setTextColor(cMint());
                 btnResetOrder.setVisibility(View.VISIBLE);
                 btnToggleReorder.setText("Done");
@@ -7610,46 +7665,60 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 }
                 hdrTitle.setTextColor(cMuted());
                 btnResetOrder.setVisibility(View.GONE);
-                btnToggleReorder.setText("⇅ Reorder");
+                btnToggleReorder.setText("⇅ Reorder / Hide");
                 btnToggleReorder.setTextColor(cSecondary());
                 btnToggleReorder.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
                 reorderHint.setVisibility(View.GONE);
             }
 
-            // 1. Render Top Quick-Action Rows (5 rows x 5 cols = 25 slots)
+            // 1. Render Unified Top Quick-Action Grid (NO icon count limit, 5 cols per row)
             topGridHost.removeAllViews();
-            int maxTopSlots = 25;
-            int topVisibleCount = Math.min(menuTopOrder.size(), maxTopSlots);
-            int[] rowSizes = new int[] { 5, 5, 5, 5, 5 };
-            int cursor = 0;
-            for (int r = 0; r < rowSizes.length && cursor < topVisibleCount; r++) {
+            List<String> visibleTopIds = new ArrayList<>();
+            for (String tid : menuTopOrder) {
+                if (!hiddenMenuItems.contains(tid)) {
+                    visibleTopIds.add(tid);
+                }
+            }
+
+            int cols = 5;
+            int totalTop = visibleTopIds.size();
+            for (int rStart = 0; rStart < totalTop; rStart += cols) {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setPadding(dp(8), r == 0 ? dp(4) : dp(2), dp(8), r == rowSizes.length - 1 ? dp(7) : dp(2));
-                int count = Math.min(rowSizes[r], topVisibleCount - cursor);
-                for (int c = 0; c < count; c++) {
-                    final int itemIdx = cursor++;
-                    final String id = menuTopOrder.get(itemIdx);
+                row.setPadding(dp(8), rStart == 0 ? dp(6) : dp(3), dp(8), (rStart + cols >= totalTop) ? dp(8) : dp(3));
+                int rowCnt = Math.min(cols, totalTop - rStart);
+                for (int c = 0; c < rowCnt; c++) {
+                    final int visIdx = rStart + c;
+                    final String id = visibleTopIds.get(visIdx);
+                    final int realIdx = menuTopOrder.indexOf(id);
                     if (isEditing) {
+                        final String prevId = visIdx > 0 ? visibleTopIds.get(visIdx - 1) : null;
+                        final String nextId = visIdx < totalTop - 1 ? visibleTopIds.get(visIdx + 1) : null;
                         addReorderableTopTile(row, menuTopIconFor(id, bookmarked), menuTopLabelFor(id, bookmarked),
-                                itemIdx > 0, itemIdx < topVisibleCount - 1,
+                                prevId != null, nextId != null,
                                 v -> {
-                                    if (itemIdx > 0) {
-                                        Collections.swap(menuTopOrder, itemIdx, itemIdx - 1);
-                                        saveMenuOrder();
-                                        renderMenu[0].run();
+                                    if (prevId != null) {
+                                        int pIdx = menuTopOrder.indexOf(prevId);
+                                        if (realIdx >= 0 && pIdx >= 0) {
+                                            Collections.swap(menuTopOrder, realIdx, pIdx);
+                                            saveMenuOrder();
+                                            renderMenu[0].run();
+                                        }
                                     }
                                 },
                                 v -> {
-                                    if (itemIdx < topVisibleCount - 1) {
-                                        Collections.swap(menuTopOrder, itemIdx, itemIdx + 1);
-                                        saveMenuOrder();
-                                        renderMenu[0].run();
+                                    if (nextId != null) {
+                                        int nIdx = menuTopOrder.indexOf(nextId);
+                                        if (realIdx >= 0 && nIdx >= 0) {
+                                            Collections.swap(menuTopOrder, realIdx, nIdx);
+                                            saveMenuOrder();
+                                            renderMenu[0].run();
+                                        }
                                     }
                                 },
                                 v -> {
-                                    if (itemIdx >= 0 && itemIdx < menuTopOrder.size()) {
-                                        String removed = menuTopOrder.remove(itemIdx);
+                                    if (realIdx >= 0 && realIdx < menuTopOrder.size()) {
+                                        String removed = menuTopOrder.remove(realIdx);
                                         if (removed != null && !menuListOrder.contains(removed)) {
                                             menuListOrder.add(0, removed);
                                         }
@@ -7657,100 +7726,71 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                                         renderMenu[0].run();
                                         Toast.makeText(this, "Moved down to list", Toast.LENGTH_SHORT).show();
                                     }
+                                },
+                                v -> {
+                                    hiddenMenuItems.add(id);
+                                    saveMenuOrder();
+                                    renderMenu[0].run();
+                                    Toast.makeText(this, "Hidden (restore at bottom of Reorder)", Toast.LENGTH_SHORT).show();
                                 });
                     } else {
                         bindMinimalTopItem(row, id, tab, host, hasHost, dialog, bookmarked, adActive, desktopActive, googlebotActive);
                     }
                 }
+                // Pad incomplete last row to keep strict 5-column alignment
+                for (int pad = rowCnt; pad < cols; pad++) {
+                    View spacer = new View(this);
+                    LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, dp(1), 1f);
+                    sLp.setMargins(dp(2), 0, dp(2), 0);
+                    row.addView(spacer, sLp);
+                }
                 topGridHost.addView(row);
             }
-
-            // 1b. Render Dedicated Monochrome TOOLS Grid (4 cols x 2 rows = 8 slots)
-            toolsSectionHost.removeAllViews();
-            if (!menuToolsOrder.isEmpty()) {
-                TextView toolsHdr = new TextView(this);
-                toolsHdr.setText("TOOLS");
-                toolsHdr.setTextColor(cMuted());
-                toolsHdr.setTypeface(Typeface.DEFAULT_BOLD);
-                toolsHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
-                toolsHdr.setPadding(dp(6), dp(1), dp(6), dp(3));
-                toolsSectionHost.addView(toolsHdr);
-
-                int maxToolsSlots = 8;
-                int toolsVisibleCount = Math.min(menuToolsOrder.size(), maxToolsSlots);
-                int cols = 4;
-                for (int rStart = 0; rStart < toolsVisibleCount; rStart += cols) {
-                    LinearLayout tRow = new LinearLayout(this);
-                    tRow.setOrientation(LinearLayout.HORIZONTAL);
-                    tRow.setPadding(0, dp(2), 0, dp(2));
-                    int rowCnt = Math.min(cols, toolsVisibleCount - rStart);
-                    for (int c = 0; c < rowCnt; c++) {
-                        final int tIdx = rStart + c;
-                        final String tid = menuToolsOrder.get(tIdx);
-                        if (isEditing) {
-                            addReorderableTopTile(tRow, menuTopIconFor(tid, bookmarked), menuTopLabelFor(tid, bookmarked),
-                                    tIdx > 0, tIdx < toolsVisibleCount - 1,
-                                    v -> {
-                                        if (tIdx > 0) {
-                                            Collections.swap(menuToolsOrder, tIdx, tIdx - 1);
-                                            saveMenuOrder();
-                                            renderMenu[0].run();
-                                        }
-                                    },
-                                    v -> {
-                                        if (tIdx < toolsVisibleCount - 1) {
-                                            Collections.swap(menuToolsOrder, tIdx, tIdx + 1);
-                                            saveMenuOrder();
-                                            renderMenu[0].run();
-                                        }
-                                    },
-                                    v -> {
-                                        if (tIdx >= 0 && tIdx < menuToolsOrder.size()) {
-                                            String removed = menuToolsOrder.remove(tIdx);
-                                            if (removed != null && !menuListOrder.contains(removed)) {
-                                                menuListOrder.add(0, removed);
-                                            }
-                                            saveMenuOrder();
-                                            renderMenu[0].run();
-                                            Toast.makeText(this, "Moved down to list", Toast.LENGTH_SHORT).show();
-                                        }
-                                    });
-                        } else {
-                            bindMinimalTopItem(tRow, tid, tab, host, hasHost, dialog, bookmarked, adActive, desktopActive, googlebotActive);
-                        }
-                    }
-                    toolsSectionHost.addView(tRow);
-                }
-            }
+            topListDivider.setVisibility(totalTop > 0 ? View.VISIBLE : View.GONE);
 
             // 2. Render Vertical Settings List
             list.removeAllViews();
+            List<String> visibleListIds = new ArrayList<>();
+            for (String lid : menuListOrder) {
+                if (!hiddenMenuItems.contains(lid)) {
+                    visibleListIds.add(lid);
+                }
+            }
             boolean isDefaultListOrder = menuListOrder.equals(DEFAULT_MENU_LIST_ORDER);
 
-            for (int i = 0; i < menuListOrder.size(); i++) {
-                final int idx = i;
-                final String id = menuListOrder.get(i);
+            for (int i = 0; i < visibleListIds.size(); i++) {
+                final int visIdx = i;
+                final String id = visibleListIds.get(i);
+                final int realIdx = menuListOrder.indexOf(id);
 
                 if (isEditing) {
-                    addReorderableListRow(list, idx, menuListIconFor(id), menuListLabelFor(id),
-                            idx > 0, idx < menuListOrder.size() - 1, menuTopOrder.size() < 25,
+                    final String prevId = visIdx > 0 ? visibleListIds.get(visIdx - 1) : null;
+                    final String nextId = visIdx < visibleListIds.size() - 1 ? visibleListIds.get(visIdx + 1) : null;
+                    addReorderableListRow(list, visIdx, menuListIconFor(id), menuListLabelFor(id),
+                            prevId != null, nextId != null, true,
                             v -> {
-                                if (idx > 0) {
-                                    Collections.swap(menuListOrder, idx, idx - 1);
-                                    saveMenuOrder();
-                                    renderMenu[0].run();
+                                if (prevId != null) {
+                                    int pIdx = menuListOrder.indexOf(prevId);
+                                    if (realIdx >= 0 && pIdx >= 0) {
+                                        Collections.swap(menuListOrder, realIdx, pIdx);
+                                        saveMenuOrder();
+                                        renderMenu[0].run();
+                                    }
                                 }
                             },
                             v -> {
-                                if (idx < menuListOrder.size() - 1) {
-                                    Collections.swap(menuListOrder, idx, idx + 1);
-                                    saveMenuOrder();
-                                    renderMenu[0].run();
+                                if (nextId != null) {
+                                    int nIdx = menuListOrder.indexOf(nextId);
+                                    if (realIdx >= 0 && nIdx >= 0) {
+                                        Collections.swap(menuListOrder, realIdx, nIdx);
+                                        saveMenuOrder();
+                                        renderMenu[0].run();
+                                    }
                                 }
                             },
                             v -> {
-                                if (idx > 0) {
-                                    String moved = menuListOrder.remove(idx);
+                                if (realIdx > 0) {
+                                    String moved = menuListOrder.remove(realIdx);
                                     menuListOrder.add(0, moved);
                                     saveMenuOrder();
                                     renderMenu[0].run();
@@ -7758,15 +7798,31 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                                 return true;
                             },
                             v -> {
-                                if (idx < menuListOrder.size() - 1) {
-                                    String moved = menuListOrder.remove(idx);
+                                if (realIdx >= 0 && realIdx < menuListOrder.size() - 1) {
+                                    String moved = menuListOrder.remove(realIdx);
                                     menuListOrder.add(moved);
                                     saveMenuOrder();
                                     renderMenu[0].run();
                                 }
                                 return true;
                             },
-                            renderMenu[0]);
+                            v -> {
+                                hiddenMenuItems.add(id);
+                                saveMenuOrder();
+                                renderMenu[0].run();
+                                Toast.makeText(this, "Hidden (restore at bottom of Reorder)", Toast.LENGTH_SHORT).show();
+                            },
+                            () -> {
+                                if (realIdx >= 0 && realIdx < menuListOrder.size()) {
+                                    String itemId = menuListOrder.remove(realIdx);
+                                    if (!menuTopOrder.contains(itemId)) {
+                                        menuTopOrder.add(itemId);
+                                    }
+                                    saveMenuOrder();
+                                    renderMenu[0].run();
+                                    Toast.makeText(this, "Added to top icon grid", Toast.LENGTH_SHORT).show();
+                                }
+                            });
                 } else {
                     if (isDefaultListOrder) {
                         if ("force_dark".equals(id)) {
@@ -7783,6 +7839,53 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 }
             }
 
+            // 3. In Reorder/Hide mode, show all Hidden Items at the bottom with one-tap Show button
+            if (isEditing && !hiddenMenuItems.isEmpty()) {
+                addMinimalSectionLabel(list, "HIDDEN ITEMS (" + hiddenMenuItems.size() + ") — TAP TO RESTORE");
+                List<String> allOrdered = new ArrayList<>(menuTopOrder);
+                for (String s : menuListOrder) {
+                    if (!allOrdered.contains(s)) allOrdered.add(s);
+                }
+                for (final String hid : allOrdered) {
+                    if (!hiddenMenuItems.contains(hid)) continue;
+                    LinearLayout hRow = new LinearLayout(this);
+                    hRow.setOrientation(LinearLayout.HORIZONTAL);
+                    hRow.setGravity(Gravity.CENTER_VERTICAL);
+                    hRow.setPadding(dp(10), dp(7), dp(8), dp(7));
+                    hRow.setBackground(pillBg(cSurface(), cHairline(), 1, 10));
+
+                    TextView tvIcon = new TextView(this);
+                    tvIcon.setText(menuListIconFor(hid));
+                    tvIcon.setTextColor(cMuted());
+                    tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+                    tvIcon.setGravity(Gravity.CENTER);
+                    LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(26), ViewGroup.LayoutParams.WRAP_CONTENT);
+                    iLp.setMargins(0, 0, dp(6), 0);
+                    hRow.addView(tvIcon, iLp);
+
+                    TextView tvLabel = new TextView(this);
+                    tvLabel.setText(menuListLabelFor(hid));
+                    tvLabel.setTextColor(cMuted());
+                    tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                    tvLabel.setSingleLine(true);
+                    tvLabel.setEllipsize(TextUtils.TruncateAt.END);
+                    hRow.addView(tvLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                    TextView btnShow = makeBarButton("+ Show", 11f, cMint());
+                    btnShow.setPadding(dp(10), dp(4), dp(10), dp(4));
+                    btnShow.setBackground(pillBg(cSurfaceAlt(), cMint(), 1, 8));
+                    btnShow.setOnClickListener(v -> {
+                        hiddenMenuItems.remove(hid);
+                        saveMenuOrder();
+                        renderMenu[0].run();
+                        Toast.makeText(this, "Restored: " + menuListLabelFor(hid), Toast.LENGTH_SHORT).show();
+                    });
+                    hRow.addView(btnShow);
+
+                    list.addView(hRow, marginBottom(dp(5)));
+                }
+            }
+
             scroll.post(() -> scroll.scrollTo(0, savedScrollY));
         };
 
@@ -7793,11 +7896,11 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
         btnResetOrder.setOnClickListener(v -> {
             menuTopOrder = new ArrayList<>(DEFAULT_MENU_TOP_ORDER);
-            menuToolsOrder = new ArrayList<>(DEFAULT_TOOLS_GRID_ORDER);
             menuListOrder = new ArrayList<>(DEFAULT_MENU_LIST_ORDER);
+            hiddenMenuItems.clear();
             saveMenuOrder();
             renderMenu[0].run();
-            Toast.makeText(this, "Settings order reset to default", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Settings order & visibility reset", Toast.LENGTH_SHORT).show();
         });
 
         renderMenu[0].run();
@@ -7839,7 +7942,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "bookmark":
                 addMinimalTopToggle(parent, bookmarked ? "★\uFE0E" : "☆\uFE0E", bookmarked ? "Saved" : "Bookmark", bookmarked, v -> {
                     dialog.dismiss();
-                    toggleBookmark(tab.title, tab.url);
+                    String targetUrl = getOriginalUrlForTab(tab);
+                    if (TextUtils.isEmpty(targetUrl)) targetUrl = tab.url;
+                    toggleBookmark(tab.title, targetUrl);
                 });
                 break;
             case "find":
@@ -7849,7 +7954,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 });
                 break;
             case "adblock":
-                addMinimalTopToggle(parent, "⊘", "AdBlocker", adActive, v -> {
+                addMinimalTopToggle(parent, "🛡", "AdBlocker", adActive, v -> {
                     toggleGlobalAdblock();
                     dialog.dismiss();
                     if (hasHost) tab.webView.reload();
@@ -8113,7 +8218,24 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     if (hasHost) {
                         boolean next = !isSiteAutoTranslate(host);
                         setSiteAutoTranslate(host, next);
-                        if (next && !tab.isTranslated) translateTabUrl(tab, tab.url);
+                        String rawH = extractHost(tab.url);
+                        if (!TextUtils.isEmpty(rawH) && !rawH.equals(host)) {
+                            setSiteAutoTranslate(rawH, next);
+                        }
+                        if (next) {
+                            if (!tab.isTranslated && !isTranslatedUrl(tab.url)) {
+                                translateTabUrl(tab, tab.url);
+                            }
+                        } else {
+                            String orig = getOriginalUrlForTab(tab);
+                            tab.isTranslated = false;
+                            tab.originalUrlBeforeTranslate = null;
+                            if (!TextUtils.isEmpty(orig) && !orig.equals(tab.url)) {
+                                tab.webView.loadUrl(orig);
+                            }
+                            updateBottomBarUi();
+                            Toast.makeText(this, "Auto-translate OFF for " + host, Toast.LENGTH_SHORT).show();
+                        }
                     }
                 });
                 break;
@@ -8245,20 +8367,32 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             boolean canRight,
             View.OnClickListener onLeft,
             View.OnClickListener onRight,
-            View.OnClickListener onMoveDownToList
+            View.OnClickListener onMoveDownToList,
+            View.OnClickListener onHide
     ) {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER);
-        col.setPadding(dp(2), dp(5), dp(2), dp(5));
+        col.setPadding(dp(2), dp(4), dp(2), dp(4));
         col.setBackground(pillBg(cBg(), cBorder(), 1, 10));
+
+        // Top row inside tile: icon + Hide (⊘) button
+        LinearLayout topStrip = new LinearLayout(this);
+        topStrip.setOrientation(LinearLayout.HORIZONTAL);
+        topStrip.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView tvIcon = new TextView(this);
         tvIcon.setText(icon);
         tvIcon.setTextColor(cPrimary());
-        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, icon.length() > 1 ? 12f : 14.5f);
+        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, icon.length() > 1 ? 11.5f : 14f);
         tvIcon.setGravity(Gravity.CENTER);
-        col.addView(tvIcon);
+        topStrip.addView(tvIcon, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView bHide = makeBarButton("⊘", 10f, cDanger());
+        bHide.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 6));
+        bHide.setOnClickListener(onHide);
+        topStrip.addView(bHide, new LinearLayout.LayoutParams(dp(20), dp(20)));
+        col.addView(topStrip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView tvLabel = new TextView(this);
         tvLabel.setText(label);
@@ -8274,24 +8408,24 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         arrows.setGravity(Gravity.CENTER);
         arrows.setPadding(0, dp(3), 0, 0);
 
-        TextView bLeft = makeBarButton("◀", 10.5f, canLeft ? cMint() : cMuted());
+        TextView bLeft = makeBarButton("◀", 10f, canLeft ? cMint() : cMuted());
         bLeft.setAlpha(canLeft ? 1.0f : 0.3f);
         bLeft.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 6));
         bLeft.setOnClickListener(onLeft);
-        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(dp(24), dp(22));
-        lLp.setMargins(0, 0, dp(3), 0);
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(dp(22), dp(21));
+        lLp.setMargins(0, 0, dp(2), 0);
         arrows.addView(bLeft, lLp);
 
-        TextView bRight = makeBarButton("▶", 10.5f, canRight ? cMint() : cMuted());
+        TextView bRight = makeBarButton("▶", 10f, canRight ? cMint() : cMuted());
         bRight.setAlpha(canRight ? 1.0f : 0.3f);
         bRight.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 6));
         bRight.setOnClickListener(onRight);
-        arrows.addView(bRight, new LinearLayout.LayoutParams(dp(24), dp(22)));
+        arrows.addView(bRight, new LinearLayout.LayoutParams(dp(22), dp(21)));
 
-        TextView bDownList = makeBarButton("▼", 9.5f, cDanger());
+        TextView bDownList = makeBarButton("▼", 9.5f, cSecondary());
         bDownList.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 6));
         bDownList.setOnClickListener(onMoveDownToList);
-        LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(dp(20), dp(22));
+        LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(dp(20), dp(21));
         dlLp.setMargins(dp(2), 0, 0, 0);
         arrows.addView(bDownList, dlLp);
 
@@ -8314,7 +8448,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             View.OnClickListener onDown,
             View.OnLongClickListener onTop,
             View.OnLongClickListener onBottom,
-            Runnable onTopPromoteRefresh
+            View.OnClickListener onHide,
+            Runnable onPromoteTop
     ) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -8346,58 +8481,38 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         tvLabel.setEllipsize(TextUtils.TruncateAt.END);
         row.addView(tvLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView btnUp = makeBarButton("↑", 14.5f, canUp ? cMint() : cMuted());
+        TextView btnUp = makeBarButton("↑", 14f, canUp ? cMint() : cMuted());
         btnUp.setAlpha(canUp ? 1.0f : 0.3f);
         btnUp.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
         btnUp.setOnClickListener(onUp);
         btnUp.setOnLongClickListener(onTop);
-        LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(dp(32), dp(30));
-        uLp.setMargins(dp(6), 0, dp(4), 0);
+        LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(dp(28), dp(30));
+        uLp.setMargins(dp(4), 0, dp(3), 0);
         row.addView(btnUp, uLp);
 
-        TextView btnDown = makeBarButton("↓", 14.5f, canDown ? cMint() : cMuted());
+        TextView btnDown = makeBarButton("↓", 14f, canDown ? cMint() : cMuted());
         btnDown.setAlpha(canDown ? 1.0f : 0.3f);
         btnDown.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
         btnDown.setOnClickListener(onDown);
         btnDown.setOnLongClickListener(onBottom);
-        LinearLayout.LayoutParams dnLp = new LinearLayout.LayoutParams(dp(30), dp(30));
+        LinearLayout.LayoutParams dnLp = new LinearLayout.LayoutParams(dp(28), dp(30));
         dnLp.setMargins(0, 0, dp(3), 0);
         row.addView(btnDown, dnLp);
-
-        boolean canPromoteTools = menuToolsOrder.size() < 8;
-        TextView btnToolsZone = makeBarButton("⊞", 10.5f, canPromoteTools ? cSecondary() : cMuted());
-        btnToolsZone.setAlpha(canPromoteTools ? 1.0f : 0.3f);
-        btnToolsZone.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
-        btnToolsZone.setOnClickListener(v -> {
-            if (menuToolsOrder.size() < 8 && index >= 0 && index < menuListOrder.size()) {
-                String itemId = menuListOrder.remove(index);
-                if (!menuToolsOrder.contains(itemId)) {
-                    menuToolsOrder.add(itemId);
-                }
-                saveMenuOrder();
-                if (onTopPromoteRefresh != null) onTopPromoteRefresh.run();
-                Toast.makeText(this, "Added to TOOLS grid", Toast.LENGTH_SHORT).show();
-            }
-        });
-        LinearLayout.LayoutParams tzLp = new LinearLayout.LayoutParams(dp(25), dp(30));
-        tzLp.setMargins(0, 0, dp(3), 0);
-        row.addView(btnToolsZone, tzLp);
 
         TextView btnTopZone = makeBarButton("▲", 11f, canPromoteTop ? cMint() : cMuted());
         btnTopZone.setAlpha(canPromoteTop ? 1.0f : 0.3f);
         btnTopZone.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
         btnTopZone.setOnClickListener(v -> {
-            if (menuTopOrder.size() < 25 && index >= 0 && index < menuListOrder.size()) {
-                String itemId = menuListOrder.remove(index);
-                if (!menuTopOrder.contains(itemId)) {
-                    menuTopOrder.add(itemId);
-                }
-                saveMenuOrder();
-                if (onTopPromoteRefresh != null) onTopPromoteRefresh.run();
-                Toast.makeText(this, "Added to top icon zone", Toast.LENGTH_SHORT).show();
-            }
+            if (onPromoteTop != null) onPromoteTop.run();
         });
-        row.addView(btnTopZone, new LinearLayout.LayoutParams(dp(25), dp(30)));
+        LinearLayout.LayoutParams tzLp = new LinearLayout.LayoutParams(dp(28), dp(30));
+        tzLp.setMargins(0, 0, dp(3), 0);
+        row.addView(btnTopZone, tzLp);
+
+        TextView btnHide = makeBarButton("⊘", 11.5f, cDanger());
+        btnHide.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
+        btnHide.setOnClickListener(onHide);
+        row.addView(btnHide, new LinearLayout.LayoutParams(dp(28), dp(30)));
 
         parent.addView(row, marginBottom(dp(5)));
     }
@@ -8545,7 +8660,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 break;
             case "site_adblock":
                 if (hasHost) {
-                    addMinimalSwitchRow(list, "⊘", "AdBlock on this domain", isSiteAdblockEnabled(host), checked -> {
+                    addMinimalSwitchRow(list, "🛡", "AdBlock on this domain", isSiteAdblockEnabled(host), checked -> {
                         setSiteAdblockEnabled(host, checked);
                         updateBottomBarUi();
                         tab.webView.reload();
@@ -8579,9 +8694,25 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 if (hasHost) {
                     addMinimalSwitchRow(list, "Aあ", "Auto-translate domain", isSiteAutoTranslate(host), checked -> {
                         setSiteAutoTranslate(host, checked);
-                        if (checked && !tab.isTranslated) {
-                            dialog.dismiss();
-                            translateTabUrl(tab, tab.url);
+                        String rawH = extractHost(tab.url);
+                        if (!TextUtils.isEmpty(rawH) && !rawH.equals(host)) {
+                            setSiteAutoTranslate(rawH, checked);
+                        }
+                        if (checked) {
+                            if (!tab.isTranslated && !isTranslatedUrl(tab.url)) {
+                                dialog.dismiss();
+                                translateTabUrl(tab, tab.url);
+                            }
+                        } else {
+                            String orig = getOriginalUrlForTab(tab);
+                            tab.isTranslated = false;
+                            tab.originalUrlBeforeTranslate = null;
+                            if (!TextUtils.isEmpty(orig) && !orig.equals(tab.url)) {
+                                dialog.dismiss();
+                                tab.webView.loadUrl(orig);
+                            }
+                            updateBottomBarUi();
+                            Toast.makeText(this, "Auto-translate OFF for " + host, Toast.LENGTH_SHORT).show();
                         }
                     });
                 }
@@ -8649,14 +8780,14 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 });
                 break;
             case "ext_timer":
-                addMinimalSwitchRow(list, "⏱", "Color Voice Timer", extTimerEnabled, checked -> {
+                addMinimalSwitchRow(list, "◷", "Color Voice Timer", extTimerEnabled, checked -> {
                     extTimerEnabled = checked;
                     prefs.edit().putBoolean("ext_timer_enabled", checked).apply();
                     updateBottomBarUi();
                 });
                 break;
             case "ext_ip_whois":
-                addMinimalSwitchRow(list, "🌐", "Country Flags & IP Whois", extIpWhoisEnabled, checked -> {
+                addMinimalSwitchRow(list, "⊕", "Country Flags & IP Whois", extIpWhoisEnabled, checked -> {
                     extIpWhoisEnabled = checked;
                     prefs.edit().putBoolean("ext_ip_whois_enabled", checked).apply();
                     if (checked && hasHost) lookupServerGeoAsync(host);
@@ -8664,21 +8795,21 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 });
                 break;
             case "ext_clear_urls":
-                addMinimalSwitchRow(list, "✂", "ClearURLs", extClearUrlsEnabled, checked -> {
+                addMinimalSwitchRow(list, "✂\uFE0E", "ClearURLs", extClearUrlsEnabled, checked -> {
                     extClearUrlsEnabled = checked;
                     prefs.edit().putBoolean("ext_clear_urls_enabled", checked).apply();
                     updateBottomBarUi();
                 });
                 break;
             case "ext_site_notes":
-                addMinimalSwitchRow(list, "📝", "Domain & Page Notes", extSiteNotesEnabled, checked -> {
+                addMinimalSwitchRow(list, "✎", "Domain & Page Notes", extSiteNotesEnabled, checked -> {
                     extSiteNotesEnabled = checked;
                     prefs.edit().putBoolean("ext_site_notes_enabled", checked).apply();
                     updateBottomBarUi();
                 });
                 break;
             case "ext_consent_matic":
-                addMinimalSwitchRow(list, "🍪", "Consent-O-Matic", extConsentMaticEnabled, checked -> {
+                addMinimalSwitchRow(list, "⛨", "Consent-O-Matic", extConsentMaticEnabled, checked -> {
                     extConsentMaticEnabled = checked;
                     prefs.edit().putBoolean("ext_consent_matic_enabled", checked).apply();
                     updateBottomBarUi();
@@ -8743,15 +8874,17 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
         TextView tvIcon = new TextView(this);
         tvIcon.setText(icon);
-        tvIcon.setTextColor(active ? cPrimary() : cSecondary());
-        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, icon.length() > 1 ? 13.5f : 17f);
+        boolean isShield = "🛡".equals(icon);
+        tvIcon.setTextColor(isShield ? (active ? cMint() : cMuted()) : (active ? cPrimary() : cSecondary()));
+        if (isShield) tvIcon.setAlpha(active ? 1.0f : 0.45f);
+        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, icon.length() > 1 && !isShield ? 13.5f : 17f);
         tvIcon.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         tvIcon.setGravity(Gravity.CENTER);
         col.addView(tvIcon);
 
         TextView tvLabel = new TextView(this);
         tvLabel.setText(label);
-        tvLabel.setTextColor(active ? cPrimary() : cMuted());
+        tvLabel.setTextColor(isShield ? (active ? cMint() : cMuted()) : (active ? cPrimary() : cMuted()));
         tvLabel.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
         tvLabel.setGravity(Gravity.CENTER);
@@ -8873,10 +9006,13 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         row.addView(tvLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        Switch sw = new Switch(this);
+        final Switch sw = new Switch(this);
         styleGreenSwitch(sw);
         sw.setChecked(initial);
         sw.setOnCheckedChangeListener((btn, isChecked) -> cb.onChanged(isChecked));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setOnClickListener(v -> sw.setChecked(!sw.isChecked()));
         row.addView(sw);
 
         parent.addView(row, new LinearLayout.LayoutParams(
@@ -8884,7 +9020,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         ));
         addHairlineDivider(parent);
     }
-
 
     private void addFontSizeControlRow(LinearLayout parent) {
         LinearLayout row = new LinearLayout(this);
@@ -9870,137 +10005,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         dialog.show();
         styleBottomSheetDialog(dialog);
     }
-
-    private void toggleInBrowserToolsStrip() {
-        dismissUrlOverlayPanel();
-        closeFindBar();
-        setBottomBarAutoHidden(false);
-        inBrowserToolsStripVisible = !inBrowserToolsStripVisible;
-        renderInBrowserToolsStrip();
-        updateBottomBarUi();
-        if (rootLayout != null) {
-            rootLayout.requestLayout();
-            rootLayout.invalidate();
-        }
-        Toast.makeText(this, inBrowserToolsStripVisible ? "Tools bar opened" : "Tools bar closed", Toast.LENGTH_SHORT).show();
-    }
-
-    private void renderInBrowserToolsStrip() {
-        if (inBrowserToolsStrip == null) return;
-        inBrowserToolsStrip.removeAllViews();
-        if (!inBrowserToolsStripVisible || isFullScreenMode) {
-            inBrowserToolsStrip.setVisibility(View.GONE);
-            return;
-        }
-        BrowserTab tab = getCurrentTab();
-        if (tab == null) {
-            inBrowserToolsStrip.setVisibility(View.GONE);
-            return;
-        }
-        final String host = extractHost(tab.url);
-
-        inBrowserToolsStrip.setBackgroundColor(cSurface());
-        inBrowserToolsStrip.setPadding(dp(6), dp(5), dp(6), dp(5));
-
-        android.widget.HorizontalScrollView hScroll = new android.widget.HorizontalScrollView(this);
-        hScroll.setHorizontalScrollBarEnabled(false);
-        hScroll.setFillViewport(true);
-
-        LinearLayout innerRow = new LinearLayout(this);
-        innerRow.setOrientation(LinearLayout.HORIZONTAL);
-        innerRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        for (final String tid : menuToolsOrder) {
-            String icon = menuTopIconFor(tid, false);
-            String label = menuTopLabelFor(tid, false);
-            TextView pill = makeBarButton(icon + " " + label, 11f, cText());
-            pill.setPadding(dp(11), dp(6), dp(11), dp(6));
-            pill.setSingleLine(true);
-
-            boolean activeTint = false;
-            View.OnClickListener click = null;
-
-            switch (tid) {
-                case "timer":
-                    click = v -> {
-                        inBrowserToolsStripVisible = false;
-                        renderInBrowserToolsStrip();
-                        updateBottomBarUi();
-                        openVoiceTimerTab();
-                    };
-                    break;
-                case "ip_whois":
-                    click = v -> {
-                        inBrowserToolsStripVisible = false;
-                        renderInBrowserToolsStrip();
-                        updateBottomBarUi();
-                        showServerIpWhoisDialog(host);
-                    };
-                    break;
-                case "clear_urls":
-                    activeTint = extClearUrlsEnabled;
-                    click = v -> {
-                        extClearUrlsEnabled = !extClearUrlsEnabled;
-                        prefs.edit().putBoolean("ext_clear_urls_enabled", extClearUrlsEnabled).apply();
-                        renderInBrowserToolsStrip();
-                        updateBottomBarUi();
-                        Toast.makeText(this, extClearUrlsEnabled ? "ClearURLs ON" : "ClearURLs OFF", Toast.LENGTH_SHORT).show();
-                    };
-                    break;
-                case "site_notes":
-                    activeTint = hasNoteForUrlOrHost(tab.url, host);
-                    click = v -> {
-                        inBrowserToolsStripVisible = false;
-                        renderInBrowserToolsStrip();
-                        updateBottomBarUi();
-                        showWebsiteNotesDialog(tab.url);
-                    };
-                    break;
-                case "consent_matic":
-                    activeTint = extConsentMaticEnabled;
-                    click = v -> {
-                        inBrowserToolsStripVisible = false;
-                        renderInBrowserToolsStrip();
-                        updateBottomBarUi();
-                        showConsentMaticSettingsDialog();
-                    };
-                    break;
-                case "single_file":
-                    click = v -> {
-                        inBrowserToolsStripVisible = false;
-                        renderInBrowserToolsStrip();
-                        updateBottomBarUi();
-                        saveCurrentPageAsSingleFileHtml();
-                    };
-                    break;
-                default:
-                    continue;
-            }
-
-            pill.setTextColor(activeTint ? cOnPrimary() : cText());
-            pill.setBackground(pillBg(activeTint ? cPrimary() : cSurfaceAlt(), cBorder(), 1, 14));
-            pill.setOnClickListener(click);
-
-            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)
-            );
-            pLp.setMargins(dp(3), 0, dp(3), 0);
-            innerRow.addView(pill, pLp);
-        }
-
-        hScroll.addView(innerRow, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-        inBrowserToolsStrip.addView(hScroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-
-        inBrowserToolsStrip.setVisibility(View.VISIBLE);
-        inBrowserToolsStrip.bringToFront();
-        inBrowserToolsStrip.requestLayout();
-        inBrowserToolsStrip.invalidate();
-    }
-
 
     private void saveCurrentPageAsSingleFileHtml() {
         BrowserTab tab = getCurrentTab();
