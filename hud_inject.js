@@ -38,7 +38,8 @@
       clearUrlsEnabled: true,
       consentMaticEnabled: true,
       consentMaticMode: 'reject',
-      youtubeAdSkipEnabled: true
+      youtubeAdSkipEnabled: true,
+      hideGoogleAi: true
     };
   }
 
@@ -394,6 +395,7 @@
       '.ytp-ad-module, ytm-ad-slot-renderer { display: none !important; }';
     (document.head || document.documentElement).appendChild(ytHideCss);
 
+    let ytAdMutedByUs = false;
     setInterval(function() {
       try {
         const skipBtns = document.querySelectorAll(
@@ -411,13 +413,24 @@
         );
         if (video) {
           if (adShowing) {
-            video.muted = true;
+            if (!video.muted) {
+              video.muted = true;
+              ytAdMutedByUs = true;
+            }
             if (isFinite(video.duration) && video.duration > video.currentTime + 0.5) {
               try { video.currentTime = Math.max(video.currentTime, video.duration - 0.15); } catch (e) {}
             }
             try { video.playbackRate = 16.0; } catch (e) {}
-          } else if (video.playbackRate === 16.0) {
-            try { video.playbackRate = 1.0; } catch (e) {}
+          } else {
+            if (ytAdMutedByUs) {
+              video.muted = false;
+              video.removeAttribute('muted');
+              if (video.volume < 0.25) video.volume = 1.0;
+              ytAdMutedByUs = false;
+            }
+            if (video.playbackRate > 1.5) {
+              try { video.playbackRate = 1.0; } catch (e) {}
+            }
           }
         }
       } catch (e) {}
@@ -425,9 +438,33 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 3d. HTML5 VIDEO PLAYER & NATIVE CONTROLS ENABLER (INDEX.HR & NEWS PORTALS)
+  // 3d. HTML5 VIDEO PLAYER, AUDIO UNMUTE & NATIVE CONTROLS ENABLER
   // ---------------------------------------------------------------------------
   if (!isInternal) {
+    function notifyNativeVideoPlaying() {
+      try {
+        if (window.HudBridge && typeof window.HudBridge.onVideoPlaying === 'function') {
+          window.HudBridge.onVideoPlaying();
+        }
+      } catch (e) {}
+    }
+
+    function unmuteVideoIfNotUserMuted(video) {
+      if (!video || video.tagName !== 'VIDEO') return;
+      if (video.dataset && video.dataset.hudUserMuted === '1') return;
+      try {
+        const isAd = Boolean(document.querySelector('.ad-showing, .ytp-ad-player-overlay, [class*="ad-interrupting"]'));
+        if (isAd) return;
+        if (video.muted || video.hasAttribute('muted')) {
+          video.muted = false;
+          video.removeAttribute('muted');
+        }
+        if (video.volume < 0.25) {
+          video.volume = 1.0;
+        }
+      } catch (e) {}
+    }
+
     function hasVisibleCustomControls(video) {
       try {
         const wrap = video.closest('.video-js, .jwplayer, .plyr, .brid, [class*="brid"], [class*="player"], [id*="brid"], [id*="player"]') || video.parentElement;
@@ -456,7 +493,24 @@
           video.controls = true;
           video.setAttribute('controls', 'controls');
         }
-        // Unblock silent invisible overlay shields sitting on top of the video
+        if (!video.dataset.hudAudioHooked) {
+          video.dataset.hudAudioHooked = '1';
+          video.addEventListener('play', function() {
+            unmuteVideoIfNotUserMuted(video);
+            notifyNativeVideoPlaying();
+          }, true);
+          video.addEventListener('playing', function() {
+            unmuteVideoIfNotUserMuted(video);
+            notifyNativeVideoPlaying();
+          }, true);
+          video.addEventListener('webkitbeginfullscreen', function() {
+            unmuteVideoIfNotUserMuted(video);
+            notifyNativeVideoPlaying();
+          }, true);
+        }
+        if (!video.paused) {
+          unmuteVideoIfNotUserMuted(video);
+        }
         const p = video.parentElement;
         if (p) {
           const siblings = p.children;
@@ -485,10 +539,129 @@
       } catch (e) {}
     }
 
+    document.addEventListener('click', function(e) {
+      try {
+        const t = e.target;
+        if (!t) return;
+        const muteCtrl = t.closest && t.closest('[aria-label*="mute" i], [aria-label*="unmute" i], [aria-label*="zvuk" i], [class*="mute" i], .vjs-mute-control, .jw-icon-volume, .ytp-mute-button');
+        const wrap = t.closest && t.closest('video, .video-js, .jwplayer, .plyr, .brid, [class*="player"], [id*="player"]');
+        if (muteCtrl && wrap) {
+          const v = wrap.tagName === 'VIDEO' ? wrap : wrap.querySelector('video');
+          if (v) {
+            setTimeout(function() {
+              v.dataset.hudUserMuted = v.muted ? '1' : '0';
+              if (!v.muted) notifyNativeVideoPlaying();
+            }, 60);
+          }
+          return;
+        }
+        if (wrap) {
+          const v = wrap.tagName === 'VIDEO' ? wrap : wrap.querySelector('video');
+          if (v) {
+            v.dataset.hudUserMuted = '0';
+            unmuteVideoIfNotUserMuted(v);
+            notifyNativeVideoPlaying();
+          }
+        }
+      } catch (err) {}
+    }, true);
+
+    document.addEventListener('fullscreenchange', function() {
+      try {
+        const vids = document.querySelectorAll('video');
+        for (let i = 0; i < vids.length; i++) {
+          unmuteVideoIfNotUserMuted(vids[i]);
+        }
+        notifyNativeVideoPlaying();
+      } catch (e) {}
+    }, true);
+
     document.addEventListener('DOMContentLoaded', sweepPageVideos, { once: true });
     window.addEventListener('load', sweepPageVideos, { once: true });
     setTimeout(sweepPageVideos, 900);
     setTimeout(sweepPageVideos, 2500);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3e. HIDE GOOGLE AI IN SEARCH RESULTS (AI OVERVIEW + AI MODE TAB)
+  // ---------------------------------------------------------------------------
+  const isGoogleSearchHost = /(^|\.)google\.[a-z.]+$/i.test(host);
+  let hudHideGoogleAi = Boolean(cfg.hideGoogleAi) && isGoogleSearchHost && !isSubFrame;
+  let googleAiObserver = null;
+
+  function applyGoogleAiCss(enabled) {
+    let st = document.getElementById('__hud_hide_google_ai_css');
+    if (!enabled) {
+      if (st) st.remove();
+      document.querySelectorAll('[data-hud-gai-hidden="1"]').forEach(el => {
+        el.style.removeProperty('display');
+        el.removeAttribute('data-hud-gai-hidden');
+      });
+      return;
+    }
+    if (!st) {
+      st = document.createElement('style');
+      st.id = '__hud_hide_google_ai_css';
+      st.textContent = [
+        '#Odp5De',
+        '[data-attrid="wa:/description"]',
+        'div[jsname="N760b"]',
+        'div.hdzaWe',
+        '[data-udm="50"]',
+        'a[href*="udm=50"]',
+        'div[role="listitem"]:has(a[href*="udm=50"])',
+        '[data-hud-gai-hidden="1"]'
+      ].join(', ') + ' { display: none !important; }';
+      (document.head || document.documentElement).appendChild(st);
+    }
+  }
+
+  function sweepGoogleAiBlocks() {
+    if (!hudHideGoogleAi || !document.body) return;
+    try {
+      const aiTitleRe = /^(ai overview|pregled uz ai|ai pregled|ai mode|ai način|generative ai|sažetak umjetne inteligencije)$/i;
+      const headings = document.querySelectorAll('#rso h1, #rso h2, #rso [role="heading"], #center_col [role="heading"], .M8OgIe [role="heading"], [role="navigation"] a, [role="navigation"] [role="tab"]');
+      for (let i = 0; i < headings.length; i++) {
+        const h = headings[i];
+        if (!h || h.getAttribute('data-hud-gai-checked') === '1') continue;
+        h.setAttribute('data-hud-gai-checked', '1');
+        const txt = (h.innerText || h.textContent || '').trim();
+        if (txt && aiTitleRe.test(txt)) {
+          const card = h.closest('#Odp5De, .M8OgIe, [data-hveid], [role="listitem"], div.g') || h.parentElement;
+          if (card && card !== document.body && card.id !== 'rso' && card.id !== 'center_col') {
+            card.setAttribute('data-hud-gai-hidden', '1');
+            card.style.setProperty('display', 'none', 'important');
+          }
+        }
+      }
+    } catch (e) {}
+  }
+
+  window.__hudSetHideGoogleAi = function(enabled) {
+    hudHideGoogleAi = Boolean(enabled) && isGoogleSearchHost && !isSubFrame;
+    applyGoogleAiCss(hudHideGoogleAi);
+    if (hudHideGoogleAi) {
+      sweepGoogleAiBlocks();
+      if (!googleAiObserver && document.body) {
+        googleAiObserver = new MutationObserver(sweepGoogleAiBlocks);
+        googleAiObserver.observe(document.body, { childList: true, subtree: true });
+      }
+    } else if (googleAiObserver) {
+      googleAiObserver.disconnect();
+      googleAiObserver = null;
+    }
+  };
+
+  if (hudHideGoogleAi) {
+    applyGoogleAiCss(true);
+    document.addEventListener('DOMContentLoaded', function() {
+      sweepGoogleAiBlocks();
+      if (!googleAiObserver && document.body) {
+        googleAiObserver = new MutationObserver(sweepGoogleAiBlocks);
+        googleAiObserver.observe(document.body, { childList: true, subtree: true });
+      }
+    }, { once: true });
+    window.addEventListener('load', sweepGoogleAiBlocks, { once: true });
   }
 
   // ---------------------------------------------------------------------------
@@ -1582,6 +1755,38 @@
         linkSelector = buildCssSelector(linkEl);
       }
 
+      let videoEl = el.tagName === 'VIDEO' ? el : (el.closest ? el.closest('video') : null);
+      if (!videoEl && el.querySelector) {
+        const innerVid = el.querySelector('video');
+        if (innerVid) {
+          const vr = innerVid.getBoundingClientRect();
+          if (cssX >= vr.left - 12 && cssX <= vr.right + 12 && cssY >= vr.top - 12 && cssY <= vr.bottom + 12) {
+            videoEl = innerVid;
+          }
+        }
+      }
+      if (!videoEl) {
+        const vids = document.querySelectorAll('video');
+        for (let vi = 0; vi < vids.length; vi++) {
+          const vr = vids[vi].getBoundingClientRect();
+          if (vr.width >= 40 && vr.height >= 40 && cssX >= vr.left && cssX <= vr.right && cssY >= vr.top && cssY <= vr.bottom) {
+            videoEl = vids[vi];
+            break;
+          }
+        }
+      }
+
+      let videoUrl = '';
+      let videoSelector = '';
+      if (videoEl) {
+        videoUrl = (videoEl.currentSrc || videoEl.src || '').trim();
+        if (!videoUrl) {
+          const srcNode = videoEl.querySelector('source[src]');
+          if (srcNode) videoUrl = (srcNode.src || srcNode.getAttribute('src') || '').trim();
+        }
+        videoSelector = buildCssSelector(videoEl);
+      }
+
       let imageUrl = '';
       let imageAlt = '';
       let imageSelector = '';
@@ -1602,7 +1807,7 @@
         }
       }
 
-      const anchorForArea = linkEl || imgEl || el;
+      const anchorForArea = videoEl || linkEl || imgEl || el;
       const areaEl = findEnclosingArea(anchorForArea);
       const areaSelector = areaEl ? buildCssSelector(areaEl) : buildCssSelector(el);
 
@@ -1613,10 +1818,44 @@
         imageUrl: imageUrl,
         imageAlt: imageAlt,
         imageSelector: imageSelector,
+        videoUrl: videoUrl,
+        videoSelector: videoSelector,
         areaSelector: areaSelector
       });
     } catch (e) {
       return JSON.stringify({});
+    }
+  };
+
+  window.__hudGetAllVideos = function() {
+    try {
+      const seen = new Set();
+      const out = [];
+      function pushVid(u) {
+        if (!u || typeof u !== 'string') return;
+        u = u.trim();
+        if (!u || seen.has(u)) return;
+        if (/^(https?:\/\/|blob:)/i.test(u)) {
+          seen.add(u);
+          out.push(u);
+        }
+      }
+      const vids = document.querySelectorAll('video');
+      for (let i = 0; i < vids.length && out.length < 20; i++) {
+        const v = vids[i];
+        pushVid(v.currentSrc || v.src);
+        const sources = v.querySelectorAll('source[src]');
+        for (let j = 0; j < sources.length; j++) {
+          pushVid(sources[j].src || sources[j].getAttribute('src'));
+        }
+      }
+      const metas = document.querySelectorAll('meta[property="og:video"], meta[property="og:video:url"], meta[property="og:video:secure_url"], meta[name="twitter:player:stream"]');
+      for (let m = 0; m < metas.length; m++) {
+        pushVid(metas[m].getAttribute('content'));
+      }
+      return JSON.stringify(out);
+    } catch (e) {
+      return '[]';
     }
   };
 
@@ -1780,7 +2019,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 8. INTERACTIVE SELECTIVE ELEMENT BLOCKER (SUPPORTS APPLETS / IFRAMES / SHADOW DOM)
+  // 8. INTERACTIVE SELECTIVE ELEMENT BLOCKER (RED FRAME + EXPLICIT BLOCK BUTTON)
   // ---------------------------------------------------------------------------
   let pickerActive = false;
   let pickedEl = null;
@@ -1792,7 +2031,6 @@
   let pickerTouchY = 0;
   let pickerTouchMoved = false;
   let pickerHandledTouchAt = 0;
-  let pickerArmedAt = 0;
 
   function updatePickerHighlight() {
     if (!pickerBox) return;
@@ -1803,7 +2041,7 @@
     if (!pickedEl || !pickedEl.isConnected) {
       pickerBox.style.display = 'none';
       const infoEmpty = document.getElementById('__hud_picker_info');
-      if (infoEmpty) infoEmpty.textContent = 'Tap an element to select';
+      if (infoEmpty) infoEmpty.textContent = 'Tap element to highlight red';
       return;
     }
     const r = pickedEl.getBoundingClientRect();
@@ -1846,7 +2084,6 @@
 
   function pickElementAt(clientX, clientY) {
     if (!pickerActive) return;
-    pickerArmedAt = Date.now() + 280;
     pickerHistoryStack = [];
     const appletHit = findAppletAtPoint(clientX, clientY);
     if (appletHit) {
@@ -1940,14 +2177,13 @@
     pickerActive = true;
     pickedEl = null;
     pickerHistoryStack = [];
-    pickerArmedAt = Date.now() + 300;
 
     pickerCss = document.createElement('style');
     pickerCss.id = '__hud_picker_css';
     pickerCss.textContent =
       'iframe, embed, object, applet, video, canvas {' +
       ' pointer-events: none !important;' +
-      ' outline: 1px dashed rgba(52, 211, 153, 0.55) !important;' +
+      ' outline: 1px dashed rgba(239, 68, 68, 0.55) !important;' +
       '}';
     (document.head || document.documentElement).appendChild(pickerCss);
 
@@ -1955,32 +2191,32 @@
     pickerBox.id = '__hud_picker_box';
     pickerBox.style.cssText =
       'position:fixed;z-index:2147483646;pointer-events:none;display:none;' +
-      'border:2px solid #34d399;background:rgba(52,211,153,0.22);border-radius:4px;box-sizing:border-box;';
+      'border:2px solid #ef4444;background:rgba(239,68,68,0.22);border-radius:4px;box-sizing:border-box;';
     document.documentElement.appendChild(pickerBox);
 
     pickerBar = document.createElement('div');
     pickerBar.id = '__hud_picker_bar';
     pickerBar.style.cssText =
-      'position:fixed;bottom:12px;left:10px;right:10px;z-index:2147483647;' +
-      'background:#0a0a0a;border:1px solid #4a4e56;border-radius:14px;padding:10px;' +
+      'position:fixed;top:8px;left:8px;right:8px;z-index:2147483647;' +
+      'background:#0a0a0a;border:1px solid #ef4444;border-radius:14px;padding:10px;' +
       'font-family:-apple-system,Roboto,sans-serif;color:#c8ccd0;box-shadow:0 10px 30px rgba(0,0,0,0.92);';
 
     pickerBar.innerHTML =
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">' +
-        '<span style="font-size:11.5px;font-weight:900;color:#34d399;letter-spacing:0.08em;">ELEMENT BLOCKER</span>' +
-        '<span id="__hud_picker_info" style="font-size:10px;color:#a3a8b0;font-family:monospace;">Tap an element to select</span>' +
+        '<span style="font-size:11.5px;font-weight:900;color:#ef4444;letter-spacing:0.08em;">ELEMENT BLOCKER</span>' +
+        '<span id="__hud_picker_info" style="font-size:10px;color:#a3a8b0;font-family:monospace;">Tap element to highlight red</span>' +
       '</div>' +
       '<div style="display:grid;grid-template-columns:1fr 1fr 1.2fr 0.9fr 0.9fr;gap:5px;">' +
         '<button id="__hp_parent" type="button" style="height:33px;border-radius:999px;border:1px solid #4a4e56;background:#161618;color:#c8ccd0;font-size:10.5px;font-weight:800;">Broader ↑</button>' +
         '<button id="__hp_child" type="button" style="height:33px;border-radius:999px;border:1px solid #4a4e56;background:#161618;color:#c8ccd0;font-size:10.5px;font-weight:800;">Narrower ↓</button>' +
-        '<button id="__hp_block" type="button" style="height:33px;border-radius:999px;border:none;background:#e05252;color:#ffffff;font-size:11px;font-weight:900;opacity:0.45;">Block</button>' +
+        '<button id="__hp_block" type="button" style="height:33px;border-radius:999px;border:none;background:#ef4444;color:#ffffff;font-size:11px;font-weight:900;opacity:0.45;">Block</button>' +
         '<button id="__hp_undo" type="button" style="height:33px;border-radius:999px;border:1px solid #4a4e56;background:#161618;color:#a3a8b0;font-size:10.5px;font-weight:800;">Undo</button>' +
         '<button id="__hp_done" type="button" style="height:33px;border-radius:999px;border:none;background:#c8ccd0;color:#000000;font-size:10.5px;font-weight:900;">Done</button>' +
       '</div>';
 
     document.documentElement.appendChild(pickerBar);
 
-    document.getElementById('__hp_parent').onclick = function(ev) {
+    document.getElementById('__hp_parent').addEventListener('click', function(ev) {
       ev.preventDefault();
       ev.stopPropagation();
       if (pickedEl && pickedEl.parentElement && pickedEl.parentElement !== document.body && pickedEl.parentElement !== document.documentElement) {
@@ -1988,21 +2224,20 @@
         pickedEl = pickedEl.parentElement;
         updatePickerHighlight();
       }
-    };
+    }, true);
 
-    document.getElementById('__hp_child').onclick = function(ev) {
+    document.getElementById('__hp_child').addEventListener('click', function(ev) {
       ev.preventDefault();
       ev.stopPropagation();
       if (pickerHistoryStack.length > 0) {
         pickedEl = pickerHistoryStack.pop();
         updatePickerHighlight();
       }
-    };
+    }, true);
 
-    document.getElementById('__hp_block').onclick = function(ev) {
+    document.getElementById('__hp_block').addEventListener('click', function(ev) {
       ev.preventDefault();
       ev.stopPropagation();
-      if (Date.now() < pickerArmedAt) return;
       if (!pickedEl) return;
       const targetEl = pickedEl;
       const sel = buildCssSelector(targetEl);
@@ -2022,9 +2257,9 @@
       pickedEl = null;
       pickerHistoryStack = [];
       updatePickerHighlight();
-    };
+    }, true);
 
-    document.getElementById('__hp_undo').onclick = function(ev) {
+    document.getElementById('__hp_undo').addEventListener('click', function(ev) {
       ev.preventDefault();
       ev.stopPropagation();
       if (window.HudBridge && typeof window.HudBridge.undoBlockedSelector === 'function') {
@@ -2033,13 +2268,13 @@
           applyBlockedSelectors(updated);
         } catch (err) {}
       }
-    };
+    }, true);
 
-    document.getElementById('__hp_done').onclick = function(ev) {
+    document.getElementById('__hp_done').addEventListener('click', function(ev) {
       ev.preventDefault();
       ev.stopPropagation();
       window.__hudStopPicker();
-    };
+    }, true);
 
     window.addEventListener('touchstart', onPickerTouchStart, { capture: true, passive: true });
     window.addEventListener('touchmove', onPickerTouchMove, { capture: true, passive: true });

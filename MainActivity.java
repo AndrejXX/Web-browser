@@ -177,8 +177,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private static final List<String> DEFAULT_MENU_LIST_ORDER = Arrays.asList(
             "bookmarks", "downloads", "offline_pages", "passwords", "reopen_tab",
-            "force_dark", "auto_hide_bar", "edge_gestures", "pull_down_settings", "pull_down_refresh", "font_size", "grid_icon_size", "block_embeds", "js_enabled",
-            "save_offline", "reader_mode", "export_pdf", "blocked_elements", "add_speed_dial",
+            "force_dark", "auto_hide_bar", "edge_gestures", "pull_down_settings", "pull_down_refresh", "hide_google_ai", "font_size", "grid_icon_size", "block_embeds", "js_enabled",
+            "save_offline", "download_video", "reader_mode", "export_pdf", "blocked_elements", "add_speed_dial",
             "site_dark", "site_adblock", "site_embeds", "site_js", "site_autotrans",
             "ad_filters", "ad_whitelist", "bottom_bar_icons", "home_page",
             "restore_session", "dark_ui_theme", "cookie_killer", "popup_blocker",
@@ -351,6 +351,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private boolean edgeGesturesEnabled = true;
     private boolean pullDownOpensSettings = true;
     private boolean pullDownOpensRefresh = false;
+    private boolean globalHideGoogleAi = true;
+    private AudioManager audioManager;
 
     // Fast in-memory caches for instant page loads & O(1) ad/styler checks
     private final Map<String, Boolean> adHostDecisionCache = new ConcurrentHashMap<>();
@@ -622,6 +624,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         pullDownOpensSettings = prefs.getBoolean("pull_down_opens_settings", true);
         pullDownOpensRefresh = prefs.getBoolean("pull_down_opens_refresh", false);
         if (pullDownOpensRefresh) pullDownOpensSettings = false;
+        globalHideGoogleAi = prefs.getBoolean("global_hide_google_ai", true);
+        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        cleanupStaleTempFilesAsync();
         textZoomPercent = Math.max(70, Math.min(160, prefs.getInt("text_zoom_percent", 100)));
         gridIconScalePercent = Math.max(70, Math.min(150, prefs.getInt("grid_icon_scale_percent", 100)));
         loadActiveBrowserPalette();
@@ -782,6 +788,68 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     protected void onStop() {
         TimerForegroundService.sAppInForeground = false;
         super.onStop();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_MODERATE) {
+            adHostDecisionCache.clear();
+            siteAdblockCache.clear();
+            siteEmbedsCache.clear();
+            if (serverGeoCache.size() > 60) {
+                serverGeoCache.clear();
+            }
+            for (int i = 0; i < tabs.size(); i++) {
+                if (i != currentTabIndex && tabs.get(i).webView != null) {
+                    try { tabs.get(i).webView.clearCache(false); } catch (Exception ignored) {}
+                }
+            }
+        }
+    }
+
+    private void cleanupStaleTempFilesAsync() {
+        bgExecutor.execute(() -> {
+            long cutoff = System.currentTimeMillis() - 6L * 3600L * 1000L;
+            String[] subDirs = new String[]{"blob_streams", "shared_images"};
+            for (String sub : subDirs) {
+                try {
+                    File d = new File(getCacheDir(), sub);
+                    File[] files = d.listFiles();
+                    if (files != null) {
+                        for (File f : files) {
+                            if (f.isFile() && f.lastModified() < cutoff) {
+                                f.delete();
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+        });
+    }
+
+    private void requestMediaPlaybackAudioFocus() {
+        try {
+            if (audioManager == null) {
+                audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            }
+            if (audioManager == null) return;
+            setVolumeControlStream(AudioManager.STREAM_MUSIC);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                android.media.AudioAttributes attrs = new android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build();
+                android.media.AudioFocusRequest req = new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(attrs)
+                        .setAcceptsDelayedFocusGain(true)
+                        .setOnAudioFocusChangeListener(focusChange -> {})
+                        .build();
+                audioManager.requestAudioFocus(req);
+            } else {
+                audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+            }
+        } catch (Exception ignored) {}
     }
 
     @Override
@@ -3365,6 +3433,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         if (incognito) {
             s.setCacheMode(WebSettings.LOAD_NO_CACHE);
             s.setSaveFormData(false);
+        s.setGeolocationEnabled(false);
+        s.setNeedInitialFocus(false);
             CookieManager.getInstance().setAcceptThirdPartyCookies(wv, false);
         } else {
             s.setCacheMode(WebSettings.LOAD_DEFAULT);
@@ -3614,6 +3684,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
             @Override
             public void onShowCustomView(View view, CustomViewCallback callback) {
+                requestMediaPlaybackAudioFocus();
                 if (customVideoView != null) {
                     exitVideoFullscreen();
                 }
@@ -3944,12 +4015,13 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         int hitType = hit != null ? hit.getType() : WebView.HitTestResult.UNKNOWN_TYPE;
         String hitExtra = hit != null ? hit.getExtra() : "";
 
-        boolean hitLooksLikeLinkOrImg =
+        boolean hitLooksLikeMediaOrLink =
                 hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE
                 || hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
-                || hitType == WebView.HitTestResult.IMAGE_TYPE;
+                || hitType == WebView.HitTestResult.IMAGE_TYPE
+                || hitType == WebView.HitTestResult.UNKNOWN_TYPE;
 
-        if (!hitLooksLikeLinkOrImg) {
+        if (!hitLooksLikeMediaOrLink) {
             return false; // Let standard Android text selection work on regular text!
         }
 
@@ -3959,6 +4031,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
         final String fallbackLink = (hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE) ? hitExtra : "";
         final String fallbackImg = (hitType == WebView.HitTestResult.IMAGE_TYPE || hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) ? hitExtra : "";
+        final boolean wasUnknownHit = (hitType == WebView.HitTestResult.UNKNOWN_TYPE);
 
         tab.webView.evaluateJavascript(
                 "(typeof window.__hudInspectPoint==='function')?window.__hudInspectPoint(" + cssX + "," + cssY + "):'{}'",
@@ -3969,6 +4042,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     String imageUrl = fallbackImg;
                     String imageAlt = "";
                     String imageSelector = "";
+                    String videoUrl = "";
+                    String videoSelector = "";
                     String areaSelector = "";
 
                     try {
@@ -3981,16 +4056,21 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                             if (!TextUtils.isEmpty(o.optString("imageUrl"))) imageUrl = o.optString("imageUrl");
                             imageAlt = o.optString("imageAlt", "");
                             imageSelector = o.optString("imageSelector", "");
+                            videoUrl = o.optString("videoUrl", "");
+                            videoSelector = o.optString("videoSelector", "");
                             areaSelector = o.optString("areaSelector", "");
                         }
                     } catch (Exception ignored) {}
 
-                    if (!TextUtils.isEmpty(linkUrl) || !TextUtils.isEmpty(imageUrl)) {
-                        showLongPressContextMenu(tab, linkUrl, linkText, linkSelector, imageUrl, imageAlt, imageSelector, areaSelector);
+                    if (wasUnknownHit && TextUtils.isEmpty(videoUrl) && TextUtils.isEmpty(linkUrl) && TextUtils.isEmpty(imageUrl)) {
+                        return;
+                    }
+                    if (!TextUtils.isEmpty(videoUrl) || !TextUtils.isEmpty(linkUrl) || !TextUtils.isEmpty(imageUrl)) {
+                        showLongPressContextMenu(tab, linkUrl, linkText, linkSelector, imageUrl, imageAlt, imageSelector, videoUrl, videoSelector, areaSelector);
                     }
                 }
         );
-        return true;
+        return !wasUnknownHit;
     }
 
     private void showLongPressContextMenu(
@@ -4001,11 +4081,14 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             String imageUrl,
             String imageAlt,
             String imageSelector,
+            String videoUrl,
+            String videoSelector,
             String areaSelector
     ) {
         boolean hasLink = !TextUtils.isEmpty(linkUrl);
         boolean hasImage = !TextUtils.isEmpty(imageUrl);
-        if (!hasLink && !hasImage) return;
+        boolean hasVideo = !TextUtils.isEmpty(videoUrl);
+        if (!hasLink && !hasImage && !hasVideo) return;
 
         String pageHost = extractHost(tab.url);
 
@@ -4015,8 +4098,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         sheet.setPadding(dp(14), dp(14), dp(14), dp(14));
 
         // Header: Title / URL preview
-        String headerLabel = !TextUtils.isEmpty(linkText) ? linkText
-                : (!TextUtils.isEmpty(imageAlt) ? imageAlt : (hasLink ? linkUrl : imageUrl));
+        String headerLabel = hasVideo ? videoUrl
+                : (!TextUtils.isEmpty(linkText) ? linkText
+                : (!TextUtils.isEmpty(imageAlt) ? imageAlt : (hasLink ? linkUrl : imageUrl)));
         TextView hdr = new TextView(this);
         hdr.setText(headerLabel);
         hdr.setTextColor(cText());
@@ -4027,14 +4111,16 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         hdr.setPadding(dp(4), 0, dp(4), dp(10));
         sheet.addView(hdr);
 
-        // Tabs Row: Link | Image
+        // Tabs Row: Video | Link | Image
         LinearLayout tabBar = new LinearLayout(this);
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
         tabBar.setPadding(0, 0, 0, dp(8));
 
+        TextView tabVideoBtn = makeBarButton("Video", 13f, cMuted());
         TextView tabLinkBtn = makeBarButton("Link", 13f, cText());
         TextView tabImageBtn = makeBarButton("Image", 13f, cMuted());
 
+        if (hasVideo) tabBar.addView(tabVideoBtn, new LinearLayout.LayoutParams(0, dp(36), 1f));
         if (hasLink) tabBar.addView(tabLinkBtn, new LinearLayout.LayoutParams(0, dp(36), 1f));
         if (hasImage) tabBar.addView(tabImageBtn, new LinearLayout.LayoutParams(0, dp(36), 1f));
         sheet.addView(tabBar);
@@ -4046,12 +4132,52 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         listContainer.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(listContainer);
 
+        Runnable renderVideoTab = () -> {
+            listContainer.removeAllViews();
+            tabVideoBtn.setTextColor(cMint());
+            tabVideoBtn.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+            tabLinkBtn.setTextColor(cMuted());
+            tabLinkBtn.setBackground(null);
+            tabImageBtn.setTextColor(cMuted());
+            tabImageBtn.setBackground(null);
+
+            addContextRow(listContainer, "⬇   Download video", v -> {
+                dialog.dismiss();
+                startNativeDownload(videoUrl, resolveUaString(getEffectiveUaMode(pageHost)), "", "video/mp4", tab.url);
+            });
+            addContextRow(listContainer, "☁   Download all videos on page", v -> {
+                dialog.dismiss();
+                downloadAllVideosOnPage(tab);
+            });
+            addContextRow(listContainer, "⊞   Open video in new tab", v -> {
+                dialog.dismiss();
+                createNewTab(videoUrl, tab.incognito, true);
+            });
+            addContextRow(listContainer, "🔗   Copy video URL", v -> {
+                dialog.dismiss();
+                copyToClipboard("Video URL", videoUrl);
+                Toast.makeText(this, "Video URL copied", Toast.LENGTH_SHORT).show();
+            });
+            addContextRow(listContainer, "⤴   Share video URL", v -> {
+                dialog.dismiss();
+                sharePlainText(videoUrl, tab.title);
+            });
+            if (!TextUtils.isEmpty(pageHost) && !TextUtils.isEmpty(videoSelector)) {
+                addContextRow(listContainer, "⊘   Block video", v -> {
+                    dialog.dismiss();
+                    blockSelectorImmediately(tab, pageHost, videoSelector, "Video blocked");
+                });
+            }
+        };
+
         Runnable renderLinkTab = () -> {
             listContainer.removeAllViews();
             tabLinkBtn.setTextColor(cPrimary());
             tabLinkBtn.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
             tabImageBtn.setTextColor(cMuted());
             tabImageBtn.setBackground(null);
+            tabVideoBtn.setTextColor(cMuted());
+            tabVideoBtn.setBackground(null);
 
             addContextRow(listContainer, "👁   Preview", v -> {
                 dialog.dismiss();
@@ -4123,6 +4249,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             tabImageBtn.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
             tabLinkBtn.setTextColor(cMuted());
             tabLinkBtn.setBackground(null);
+            tabVideoBtn.setTextColor(cMuted());
+            tabVideoBtn.setBackground(null);
 
             addContextRow(listContainer, "👁   Preview image", v -> {
                 dialog.dismiss();
@@ -4178,10 +4306,12 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             }
         };
 
+        tabVideoBtn.setOnClickListener(v -> renderVideoTab.run());
         tabLinkBtn.setOnClickListener(v -> renderLinkTab.run());
         tabImageBtn.setOnClickListener(v -> renderImageTab.run());
 
-        if (hasLink) renderLinkTab.run();
+        if (hasVideo) renderVideoTab.run();
+        else if (hasLink) renderLinkTab.run();
         else renderImageTab.run();
 
         int maxScrollH = (int) (getResources().getDisplayMetrics().heightPixels * 0.56f);
@@ -4418,6 +4548,50 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                         .show();
             } catch (Exception e) {
                 Toast.makeText(this, "Failed to read images", Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private void downloadAllVideosOnPage(BrowserTab tab) {
+        if (tab == null || tab.webView == null) {
+            Toast.makeText(this, "Open a web page first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String pageHost = extractHost(tab.url);
+        String ua = resolveUaString(getEffectiveUaMode(pageHost));
+        tab.webView.evaluateJavascript("(typeof window.__hudGetAllVideos==='function')?window.__hudGetAllVideos():'[]'", val -> {
+            try {
+                if (val == null || "null".equals(val)) {
+                    Toast.makeText(this, "No downloadable video detected on this page", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                String decoded = new JSONArray("[" + val + "]").getString(0);
+                JSONArray vids = new JSONArray(decoded);
+                if (vids.length() == 0) {
+                    Toast.makeText(this, "No downloadable video detected on this page", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (vids.length() == 1) {
+                    startNativeDownload(vids.optString(0), ua, "", "video/mp4", tab.url);
+                    return;
+                }
+                String[] labels = new String[vids.length()];
+                for (int i = 0; i < vids.length(); i++) {
+                    String u = vids.optString(i);
+                    labels[i] = "Video #" + (i + 1) + "\n" + (u.length() > 64 ? u.substring(0, 64) + "…" : u);
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle("Download video (" + vids.length() + " found)")
+                        .setItems(labels, (d, which) -> {
+                            String chosen = vids.optString(which);
+                            if (!TextUtils.isEmpty(chosen)) {
+                                startNativeDownload(chosen, ua, "", "video/mp4", tab.url);
+                            }
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            } catch (Exception e) {
+                Toast.makeText(this, "Failed to detect videos", Toast.LENGTH_SHORT).show();
             }
         });
     }
@@ -6543,6 +6717,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             settings.put("edgeGesturesEnabled", edgeGesturesEnabled);
             settings.put("pullDownOpensSettings", pullDownOpensSettings);
             settings.put("pullDownOpensRefresh", pullDownOpensRefresh);
+            settings.put("hideGoogleAi", globalHideGoogleAi);
             settings.put("darkBgStyle", darkBgStyle);
             settings.put("textZoomPercent", textZoomPercent);
             settings.put("gridIconScalePercent", gridIconScalePercent);
@@ -6742,6 +6917,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 edgeGesturesEnabled = st.optBoolean("edgeGesturesEnabled", edgeGesturesEnabled);
                 pullDownOpensSettings = st.optBoolean("pullDownOpensSettings", pullDownOpensSettings);
                 pullDownOpensRefresh = st.optBoolean("pullDownOpensRefresh", pullDownOpensRefresh);
+                globalHideGoogleAi = st.optBoolean("hideGoogleAi", globalHideGoogleAi);
                 if (pullDownOpensRefresh) pullDownOpensSettings = false;
                 darkBgStyle = st.optString("darkBgStyle", darkBgStyle);
                 textZoomPercent = Math.max(70, Math.min(160, st.optInt("textZoomPercent", textZoomPercent)));
@@ -6765,6 +6941,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                         .putBoolean("edge_gestures_enabled", edgeGesturesEnabled)
                         .putBoolean("pull_down_opens_settings", pullDownOpensSettings)
                         .putBoolean("pull_down_opens_refresh", pullDownOpensRefresh)
+                        .putBoolean("global_hide_google_ai", globalHideGoogleAi)
                         .putString("dark_bg_style", darkBgStyle)
                         .putInt("text_zoom_percent", textZoomPercent)
                         .putInt("grid_icon_scale_percent", gridIconScalePercent)
@@ -7656,6 +7833,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "edge_gestures": return "Gestures";
             case "pull_down_settings": return "Pull Menu";
             case "pull_down_refresh": return "Pull Refresh";
+            case "hide_google_ai": return "Hide AI";
+            case "download_video": return "Get Video";
             case "font_size": return "Font " + textZoomPercent + "%";
             case "grid_icon_size": return "Grid " + gridIconScalePercent + "%";
             case "block_embeds": return "Embeds";
@@ -7712,6 +7891,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "edge_gestures": return "⇄";
             case "pull_down_settings": return "↓";
             case "pull_down_refresh": return "↻\uFE0E";
+            case "hide_google_ai": return "✦";
+            case "download_video": return "⬇";
             case "font_size": return "Aa";
             case "grid_icon_size": return "⊞";
             case "block_embeds": return "⊞";
@@ -7762,6 +7943,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "edge_gestures": return "Edge swipe gestures (Back/Forward)";
             case "pull_down_settings": return "Pull-down gesture opens Settings";
             case "pull_down_refresh": return "Pull-down gesture opens refresh";
+            case "hide_google_ai": return "Hide Google AI in search results";
+            case "download_video": return "Download video";
             case "font_size": return "Font size";
             case "grid_icon_size": return "Grid icon size";
             case "block_embeds": return "Block applets/embeds";
@@ -8535,6 +8718,21 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     Toast.makeText(this, pullDownOpensRefresh ? "Pull-down opens refresh ON" : "Pull-down opens refresh OFF", Toast.LENGTH_SHORT).show();
                 });
                 break;
+            case "hide_google_ai":
+                addMinimalTopToggle(parent, icon, label, globalHideGoogleAi, v -> {
+                    globalHideGoogleAi = !globalHideGoogleAi;
+                    prefs.edit().putBoolean("global_hide_google_ai", globalHideGoogleAi).apply();
+                    applyHideGoogleAiToAllTabs();
+                    dialog.dismiss();
+                    Toast.makeText(this, globalHideGoogleAi ? "Hide Google AI ON" : "Hide Google AI OFF", Toast.LENGTH_SHORT).show();
+                });
+                break;
+            case "download_video":
+                addMinimalTopAction(parent, icon, label, v -> {
+                    dialog.dismiss();
+                    downloadAllVideosOnPage(tab);
+                });
+                break;
             case "font_size":
                 addMinimalTopAction(parent, icon, label, v -> {
                     textZoomPercent = textZoomPercent >= 130 ? 100 : (textZoomPercent + 10);
@@ -9057,13 +9255,15 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     if (onRefreshMenu != null) onRefreshMenu.run();
                 });
                 break;
-            case "font_size":
-                addMinimalListRow(list, "Aa", lbl, textZoomPercent + "%", v -> {
-                    textZoomPercent = textZoomPercent >= 130 ? 100 : (textZoomPercent + 10);
-                    applyTextZoomToAllTabs();
-                    Toast.makeText(this, "Font size: " + textZoomPercent + "%", Toast.LENGTH_SHORT).show();
-                    if (onRefreshMenu != null) onRefreshMenu.run();
+            case "hide_google_ai":
+                addMinimalSwitchRow(list, "✦", lbl, globalHideGoogleAi, checked -> {
+                    globalHideGoogleAi = checked;
+                    prefs.edit().putBoolean("global_hide_google_ai", checked).apply();
+                    applyHideGoogleAiToAllTabs();
                 });
+                break;
+            case "font_size":
+                addFontSizeSliderRow(list, lbl, onRefreshMenu);
                 break;
             case "grid_icon_size":
                 addGridIconSizeControlRow(list, onRefreshMenu);
@@ -9097,6 +9297,12 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 addMinimalListRow(list, "⇩", lbl, null, v -> {
                     dialog.dismiss();
                     saveCurrentPageOffline();
+                });
+                break;
+            case "download_video":
+                addMinimalListRow(list, "⬇", lbl, null, v -> {
+                    dialog.dismiss();
+                    downloadAllVideosOnPage(tab);
                 });
                 break;
             case "reader_mode":
@@ -9533,6 +9739,80 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         addHairlineDivider(parent);
     }
 
+    private void applyHideGoogleAiToAllTabs() {
+        for (BrowserTab t : tabs) {
+            if (t.webView != null && !BUILTIN_HOME_URL.equals(t.url)) {
+                t.webView.evaluateJavascript("if(window.__hudSetHideGoogleAi){window.__hudSetHideGoogleAi(" + globalHideGoogleAi + ");}", null);
+            }
+        }
+    }
+
+    private void addFontSizeSliderRow(LinearLayout parent, String label, final Runnable onRefresh) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(2), dp(8), dp(2), dp(8));
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView tvIcon = new TextView(this);
+        tvIcon.setText("Aa");
+        tvIcon.setTextColor(cSecondary());
+        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        tvIcon.setTypeface(Typeface.DEFAULT_BOLD);
+        tvIcon.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT);
+        iLp.setMargins(0, 0, dp(8), 0);
+        topRow.addView(tvIcon, iLp);
+
+        TextView tvLabel = new TextView(this);
+        tvLabel.setText(label);
+        tvLabel.setTextColor(cText());
+        tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        topRow.addView(tvLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView tvVal = new TextView(this);
+        tvVal.setText(textZoomPercent + "%");
+        tvVal.setTextColor(textZoomPercent == 100 ? cMuted() : cMint());
+        tvVal.setTypeface(Typeface.DEFAULT_BOLD);
+        tvVal.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tvVal.setPadding(dp(10), dp(3), dp(10), dp(3));
+        tvVal.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 9));
+        tvVal.setClickable(true);
+        topRow.addView(tvVal);
+        card.addView(topRow);
+
+        final SeekBar seek = new SeekBar(this);
+        seek.setMax(18); // 70% to 160% in 5% steps
+        seek.setProgress(Math.max(0, Math.min(18, (textZoomPercent - 70) / 5)));
+        seek.getProgressDrawable().setColorFilter(cMint(), android.graphics.PorterDuff.Mode.SRC_IN);
+        seek.getThumb().setColorFilter(cMint(), android.graphics.PorterDuff.Mode.SRC_IN);
+        seek.setPadding(dp(34), dp(8), dp(8), dp(2));
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                textZoomPercent = 70 + progress * 5;
+                tvVal.setText(textZoomPercent + "%");
+                tvVal.setTextColor(textZoomPercent == 100 ? cMuted() : cMint());
+                applyTextZoomToAllTabs();
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        tvVal.setOnClickListener(v -> {
+            textZoomPercent = 100;
+            seek.setProgress(6);
+            tvVal.setText("100%");
+            tvVal.setTextColor(cMuted());
+            applyTextZoomToAllTabs();
+            if (onRefresh != null) onRefresh.run();
+        });
+        card.addView(seek, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        parent.addView(card);
+    }
+
     private void addGridIconSizeControlRow(LinearLayout parent, final Runnable onRefreshGrid) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -9843,6 +10123,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 o.put("consentMaticEnabled", extConsentMaticEnabled);
                 o.put("consentMaticMode", consentMaticMode);
                 o.put("youtubeAdSkipEnabled", globalAdblockEnabled);
+                o.put("hideGoogleAi", globalHideGoogleAi);
                 return o.toString();
             } catch (Exception e) {
                 return "{}";
@@ -9856,6 +10137,11 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     hidePageDarkCover(0L);
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void onVideoPlaying() {
+            runOnUiThread(MainActivity.this::requestMediaPlaybackAudioFocus);
         }
 
         @JavascriptInterface
@@ -11024,12 +11310,19 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         modeRow.setPadding(0, 0, 0, dp(8));
 
         final TextView tabSiteBtn = makeBarButton("Site CSS" + (hasInitialHost ? (" (" + initialHost + ")") : ""), 12f, cText());
-        final TextView tabBrowserBtn = makeBarButton("Browser UI", 12f, cMuted());
+        tabSiteBtn.setSingleLine(true);
+        tabSiteBtn.setEllipsize(TextUtils.TruncateAt.END);
+        tabSiteBtn.setFocusable(false);
 
-        LinearLayout.LayoutParams m1Lp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+        final TextView tabBrowserBtn = makeBarButton("Browser UI", 12f, cMuted());
+        tabBrowserBtn.setSingleLine(true);
+        tabBrowserBtn.setEllipsize(TextUtils.TruncateAt.END);
+        tabBrowserBtn.setFocusable(false);
+
+        LinearLayout.LayoutParams m1Lp = new LinearLayout.LayoutParams(0, dp(38), 1f);
         m1Lp.setMargins(0, 0, dp(6), 0);
         modeRow.addView(tabSiteBtn, m1Lp);
-        modeRow.addView(tabBrowserBtn, new LinearLayout.LayoutParams(0, dp(36), 1f));
+        modeRow.addView(tabBrowserBtn, new LinearLayout.LayoutParams(0, dp(38), 1f));
         sheet.addView(modeRow);
 
         // Mutable editor state
@@ -11449,7 +11742,12 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             actionBtns.addView(btnApplyNow, new LinearLayout.LayoutParams(0, dp(38), 1f));
             content.addView(actionBtns);
 
-            // Section 3 (BOTTOM): List of Sites with Modified CSS
+            if (isBrowserMode[0]) {
+                scroll.post(() -> scroll.scrollTo(0, savedScrollY));
+                return;
+            }
+
+            // Section 3 (BOTTOM): List of Sites with Modified CSS (Site CSS mode only)
             final JSONArray modifiedSites = getStylusStylesArray();
             addMinimalSectionLabel(content, "MODIFIED SITES (" + modifiedSites.length() + ")");
             if (modifiedSites.length() == 0) {
@@ -11566,9 +11864,17 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         });
 
         tabBrowserBtn.setOnClickListener(v -> {
-            if (isBrowserMode[0]) return;
             isBrowserMode[0] = true;
             editingSchemeId[0] = browserSchemeId;
+            editingSchemeName[0] = "Browser Theme";
+            JSONArray bSchemes = getStylerSchemes(true);
+            for (int bi = 0; bi < bSchemes.length(); bi++) {
+                JSONObject bo = bSchemes.optJSONObject(bi);
+                if (bo != null && browserSchemeId.equals(bo.optString("id"))) {
+                    editingSchemeName[0] = bo.optString("name", "Browser Theme");
+                    break;
+                }
+            }
             curBg[0] = toHexColor(browserBgColor);
             curCard[0] = toHexColor(browserCardColor);
             curText[0] = toHexColor(browserTextColor);
