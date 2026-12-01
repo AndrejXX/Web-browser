@@ -176,7 +176,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private static final List<String> DEFAULT_MENU_LIST_ORDER = Arrays.asList(
             "bookmarks", "downloads", "offline_pages", "passwords", "reopen_tab",
-            "force_dark", "auto_hide_bar", "edge_gestures", "font_size", "block_embeds", "js_enabled",
+            "force_dark", "auto_hide_bar", "edge_gestures", "font_size", "grid_icon_size", "block_embeds", "js_enabled",
             "save_offline", "reader_mode", "export_pdf", "blocked_elements", "add_speed_dial",
             "site_dark", "site_adblock", "site_embeds", "site_js", "site_autotrans",
             "ad_filters", "ad_whitelist", "bottom_bar_icons", "home_page",
@@ -344,6 +344,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private TextToSpeech timerTts;
     private boolean timerTtsReady = false;
     private int textZoomPercent = 100;
+    private int gridIconScalePercent = 100;
     private boolean bottomBarAutoHidden = false;
     private int scrollAccumY = 0;
     private long lastAutoHideToggleMs = 0L;
@@ -548,6 +549,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         autoHideBottomBar = prefs.getBoolean("auto_hide_bottom_bar", false);
         edgeGesturesEnabled = prefs.getBoolean("edge_gestures_enabled", true);
         textZoomPercent = Math.max(70, Math.min(160, prefs.getInt("text_zoom_percent", 100)));
+        gridIconScalePercent = Math.max(70, Math.min(150, prefs.getInt("grid_icon_scale_percent", 100)));
         darkBgStyle = "gray";
         reloadAdblockWhitelistCache();
         loadToolbarOrder();
@@ -6352,6 +6354,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             settings.put("edgeGesturesEnabled", edgeGesturesEnabled);
             settings.put("darkBgStyle", darkBgStyle);
             settings.put("textZoomPercent", textZoomPercent);
+            settings.put("gridIconScalePercent", gridIconScalePercent);
             settings.put("globalBlockEmbeds", globalBlockEmbeds);
             settings.put("globalJsEnabled", globalJsEnabled);
             backup.put("adblockWhitelist", getAdblockWhitelistArray());
@@ -6545,6 +6548,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 edgeGesturesEnabled = st.optBoolean("edgeGesturesEnabled", edgeGesturesEnabled);
                 darkBgStyle = st.optString("darkBgStyle", darkBgStyle);
                 textZoomPercent = Math.max(70, Math.min(160, st.optInt("textZoomPercent", textZoomPercent)));
+                gridIconScalePercent = Math.max(70, Math.min(150, st.optInt("gridIconScalePercent", gridIconScalePercent)));
                 globalBlockEmbeds = st.optBoolean("globalBlockEmbeds", globalBlockEmbeds);
                 globalJsEnabled = st.optBoolean("globalJsEnabled", globalJsEnabled);
 
@@ -6564,6 +6568,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                         .putBoolean("edge_gestures_enabled", edgeGesturesEnabled)
                         .putString("dark_bg_style", darkBgStyle)
                         .putInt("text_zoom_percent", textZoomPercent)
+                        .putInt("grid_icon_scale_percent", gridIconScalePercent)
                         .putBoolean("global_block_embeds", globalBlockEmbeds)
                         .putBoolean("global_js_enabled", globalJsEnabled)
                         .apply();
@@ -7429,6 +7434,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "auto_hide_bar": return "Auto-Hide";
             case "edge_gestures": return "Gestures";
             case "font_size": return "Font " + textZoomPercent + "%";
+            case "grid_icon_size": return "Grid " + gridIconScalePercent + "%";
             case "block_embeds": return "Embeds";
             case "js_enabled": return "JavaScript";
             case "save_offline": return "Save MHT";
@@ -7474,6 +7480,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "auto_hide_bar": return "↕\uFE0E";
             case "edge_gestures": return "⇄";
             case "font_size": return "Aa";
+            case "grid_icon_size": return "⊞";
             case "block_embeds": return "⊞";
             case "js_enabled": return "JS";
             case "save_offline": return "⇩";
@@ -7519,6 +7526,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "auto_hide_bar": return "Auto-hide bottom bar";
             case "edge_gestures": return "Edge swipe gestures (Back/Forward)";
             case "font_size": return "Font size";
+            case "grid_icon_size": return "Grid icon size";
             case "block_embeds": return "Block applets/embeds";
             case "js_enabled": return "JavaScript enabled";
             case "save_offline": return "Save for offline reading";
@@ -7606,9 +7614,41 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         reorderHint.setTextColor(cMuted());
         reorderHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         reorderHint.setGravity(Gravity.CENTER);
-        reorderHint.setPadding(dp(12), 0, dp(12), dp(6));
+        reorderHint.setPadding(dp(12), 0, dp(12), dp(4));
         reorderHint.setVisibility(View.GONE);
         wrapper.addView(reorderHint);
+
+        final LinearLayout gridSizeBar = new LinearLayout(this);
+        gridSizeBar.setOrientation(LinearLayout.HORIZONTAL);
+        gridSizeBar.setGravity(Gravity.CENTER);
+        gridSizeBar.setPadding(dp(12), dp(2), dp(12), dp(6));
+        gridSizeBar.setVisibility(View.GONE);
+
+        TextView gsLbl = new TextView(this);
+        gsLbl.setText("Grid icon size:");
+        gsLbl.setTextColor(cSecondary());
+        gsLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        gsLbl.setPadding(0, 0, dp(8), 0);
+        gridSizeBar.addView(gsLbl);
+
+        TextView gsMinus = makeBarButton("−", 15f, cText());
+        gsMinus.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
+        gridSizeBar.addView(gsMinus, new LinearLayout.LayoutParams(dp(32), dp(26)));
+
+        final TextView gsVal = new TextView(this);
+        gsVal.setText(gridIconScalePercent + "%");
+        gsVal.setTextColor(gridIconScalePercent == 100 ? cMuted() : cMint());
+        gsVal.setTypeface(Typeface.DEFAULT_BOLD);
+        gsVal.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        gsVal.setGravity(Gravity.CENTER);
+        gsVal.setPadding(dp(8), 0, dp(8), 0);
+        gridSizeBar.addView(gsVal);
+
+        TextView gsPlus = makeBarButton("+", 15f, cText());
+        gsPlus.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
+        gridSizeBar.addView(gsPlus, new LinearLayout.LayoutParams(dp(32), dp(26)));
+
+        wrapper.addView(gridSizeBar);
 
         // Scrollable container holding BOTH the unified unlimited top icon grid AND the vertical settings list
         final ScrollView scroll = new ScrollView(this);
@@ -7656,6 +7696,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 btnToggleReorder.setTextColor(cOnPrimary());
                 btnToggleReorder.setBackground(pillBg(cMint(), cMint(), 0, 10));
                 reorderHint.setVisibility(View.VISIBLE);
+                gridSizeBar.setVisibility(View.VISIBLE);
+                gsVal.setText(gridIconScalePercent + "%");
+                gsVal.setTextColor(gridIconScalePercent == 100 ? cMuted() : cMint());
             } else {
                 if (hasHost) {
                     String uaTag = googlebotActive ? "  •  Googlebot" : (desktopActive ? "  •  Desktop" : "");
@@ -7669,6 +7712,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 btnToggleReorder.setTextColor(cSecondary());
                 btnToggleReorder.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
                 reorderHint.setVisibility(View.GONE);
+                gridSizeBar.setVisibility(View.GONE);
             }
 
             // 1. Render Unified Top Quick-Action Grid (NO icon count limit, 5 cols per row)
@@ -7888,6 +7932,22 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
             scroll.post(() -> scroll.scrollTo(0, savedScrollY));
         };
+
+        gsMinus.setOnClickListener(v -> {
+            gridIconScalePercent = Math.max(70, gridIconScalePercent - 10);
+            prefs.edit().putInt("grid_icon_scale_percent", gridIconScalePercent).apply();
+            renderMenu[0].run();
+        });
+        gsPlus.setOnClickListener(v -> {
+            gridIconScalePercent = Math.min(150, gridIconScalePercent + 10);
+            prefs.edit().putInt("grid_icon_scale_percent", gridIconScalePercent).apply();
+            renderMenu[0].run();
+        });
+        gsVal.setOnClickListener(v -> {
+            gridIconScalePercent = 100;
+            prefs.edit().putInt("grid_icon_scale_percent", 100).apply();
+            renderMenu[0].run();
+        });
 
         btnToggleReorder.setOnClickListener(v -> {
             reorderMode[0] = !reorderMode[0];
@@ -8126,6 +8186,14 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     applyTextZoomToAllTabs();
                     dialog.dismiss();
                     Toast.makeText(this, "Font size: " + textZoomPercent + "%", Toast.LENGTH_SHORT).show();
+                });
+                break;
+            case "grid_icon_size":
+                addMinimalTopAction(parent, icon, label, v -> {
+                    gridIconScalePercent = gridIconScalePercent >= 140 ? 80 : (gridIconScalePercent + 10);
+                    prefs.edit().putInt("grid_icon_scale_percent", gridIconScalePercent).apply();
+                    dialog.dismiss();
+                    showMainMenuDialog();
                 });
                 break;
             case "block_embeds":
@@ -8587,6 +8655,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "font_size":
                 addFontSizeControlRow(list);
                 break;
+            case "grid_icon_size":
+                addGridIconSizeControlRow(list, renderMenu[0]);
+                break;
             case "block_embeds":
                 addMinimalSwitchRow(list, "⊞", "Block applets/embeds", globalBlockEmbeds, checked -> {
                     globalBlockEmbeds = checked;
@@ -8864,10 +8935,17 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     }
 
     private void addMinimalTopToggle(LinearLayout parent, String icon, String label, boolean active, View.OnClickListener click) {
+        float scale = gridIconScalePercent / 100f;
+        int padV = Math.max(dp(2), Math.round(dp(5) * scale));
+        int padH = dp(2);
+
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER);
-        col.setPadding(dp(2), dp(4), dp(2), dp(4));
+        col.setPadding(padH, padV, padH, padV);
+        if (active) {
+            col.setBackground(pillBg(cMintBg(), cMint(), 1, 11));
+        }
         col.setClickable(true);
         col.setFocusable(true);
         col.setOnClickListener(click);
@@ -8875,53 +8953,64 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         TextView tvIcon = new TextView(this);
         tvIcon.setText(icon);
         boolean isShield = "🛡".equals(icon);
-        tvIcon.setTextColor(isShield ? (active ? cMint() : cMuted()) : (active ? cPrimary() : cSecondary()));
-        if (isShield) tvIcon.setAlpha(active ? 1.0f : 0.45f);
-        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, icon.length() > 1 && !isShield ? 13.5f : 17f);
+        tvIcon.setTextColor(active ? cMint() : cMuted());
+        tvIcon.setAlpha(active ? 1.0f : 0.62f);
+        float baseIconSp = (icon.length() > 1 && !isShield) ? 13.5f : 17.5f;
+        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, baseIconSp * scale);
         tvIcon.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         tvIcon.setGravity(Gravity.CENTER);
         col.addView(tvIcon);
 
         TextView tvLabel = new TextView(this);
         tvLabel.setText(label);
-        tvLabel.setTextColor(isShield ? (active ? cMint() : cMuted()) : (active ? cPrimary() : cMuted()));
+        tvLabel.setTextColor(active ? cMint() : cMuted());
         tvLabel.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(8f, 10f * scale));
         tvLabel.setGravity(Gravity.CENTER);
         tvLabel.setSingleLine(true);
         tvLabel.setEllipsize(TextUtils.TruncateAt.END);
-        tvLabel.setPadding(0, dp(3), 0, 0);
+        tvLabel.setPadding(0, Math.max(dp(2), Math.round(dp(3) * scale)), 0, 0);
         col.addView(tvLabel);
 
-        parent.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        colLp.setMargins(dp(2), 0, dp(2), 0);
+        parent.addView(col, colLp);
     }
 
     private void addMinimalTopAction(LinearLayout parent, String icon, String label, View.OnClickListener click) {
+        float scale = gridIconScalePercent / 100f;
+        int padV = Math.max(dp(2), Math.round(dp(5) * scale));
+        int padH = dp(2);
+
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER);
-        col.setPadding(dp(2), dp(4), dp(2), dp(4));
+        col.setPadding(padH, padV, padH, padV);
         col.setClickable(true);
         col.setFocusable(true);
         col.setOnClickListener(click);
 
         TextView tvIcon = new TextView(this);
         tvIcon.setText(icon);
-        tvIcon.setTextColor(cPrimary());
-        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        tvIcon.setTextColor(cSecondary());
+        float baseIconSp = icon.length() > 1 ? 13.5f : 17.5f;
+        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, baseIconSp * scale);
         tvIcon.setGravity(Gravity.CENTER);
         col.addView(tvIcon);
 
         TextView tvLabel = new TextView(this);
         tvLabel.setText(label);
         tvLabel.setTextColor(cMuted());
-        tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(8f, 10f * scale));
         tvLabel.setGravity(Gravity.CENTER);
         tvLabel.setSingleLine(true);
-        tvLabel.setPadding(0, dp(3), 0, 0);
+        tvLabel.setEllipsize(TextUtils.TruncateAt.END);
+        tvLabel.setPadding(0, Math.max(dp(2), Math.round(dp(3) * scale)), 0, 0);
         col.addView(tvLabel);
 
-        parent.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        colLp.setMargins(dp(2), 0, dp(2), 0);
+        parent.addView(col, colLp);
     }
 
     private void addHairlineDivider(LinearLayout parent) {
@@ -9075,6 +9164,72 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             applyTextZoomToAllTabs();
             tvVal.setText(textZoomPercent + "%");
             tvVal.setTextColor(textZoomPercent == 100 ? cMuted() : cMint());
+        });
+
+        row.addView(btnMinus, new LinearLayout.LayoutParams(dp(34), dp(30)));
+        LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(dp(54), ViewGroup.LayoutParams.WRAP_CONTENT);
+        vLp.setMargins(dp(4), 0, dp(4), 0);
+        row.addView(tvVal, vLp);
+        row.addView(btnPlus, new LinearLayout.LayoutParams(dp(34), dp(30)));
+
+        parent.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        addHairlineDivider(parent);
+    }
+
+
+    private void addGridIconSizeControlRow(LinearLayout parent, final Runnable onRefreshGrid) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(2), dp(9), dp(0), dp(9));
+
+        TextView tvIcon = new TextView(this);
+        tvIcon.setText("⊞");
+        tvIcon.setTextColor(cSecondary());
+        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        tvIcon.setTypeface(Typeface.DEFAULT_BOLD);
+        tvIcon.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT);
+        iLp.setMargins(0, 0, dp(8), 0);
+        row.addView(tvIcon, iLp);
+
+        TextView tvLabel = new TextView(this);
+        tvLabel.setText("Grid icon size");
+        tvLabel.setTextColor(cText());
+        tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        row.addView(tvLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView tvVal = new TextView(this);
+        tvVal.setText(gridIconScalePercent + "%");
+        tvVal.setTextColor(gridIconScalePercent == 100 ? cMuted() : cMint());
+        tvVal.setTypeface(Typeface.DEFAULT_BOLD);
+        tvVal.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tvVal.setGravity(Gravity.CENTER);
+        tvVal.setPadding(dp(8), dp(4), dp(8), dp(4));
+        tvVal.setClickable(true);
+        tvVal.setFocusable(true);
+        tvVal.setOnClickListener(v -> {
+            gridIconScalePercent = 100;
+            prefs.edit().putInt("grid_icon_scale_percent", 100).apply();
+            if (onRefreshGrid != null) onRefreshGrid.run();
+        });
+
+        TextView btnMinus = makeBarButton("−", 16f, cText());
+        btnMinus.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 9));
+        btnMinus.setOnClickListener(v -> {
+            gridIconScalePercent = Math.max(70, gridIconScalePercent - 10);
+            prefs.edit().putInt("grid_icon_scale_percent", gridIconScalePercent).apply();
+            if (onRefreshGrid != null) onRefreshGrid.run();
+        });
+
+        TextView btnPlus = makeBarButton("+", 16f, cText());
+        btnPlus.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 9));
+        btnPlus.setOnClickListener(v -> {
+            gridIconScalePercent = Math.min(150, gridIconScalePercent + 10);
+            prefs.edit().putInt("grid_icon_scale_percent", gridIconScalePercent).apply();
+            if (onRefreshGrid != null) onRefreshGrid.run();
         });
 
         row.addView(btnMinus, new LinearLayout.LayoutParams(dp(34), dp(30)));
