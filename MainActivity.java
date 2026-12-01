@@ -163,7 +163,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             "back", "home", "url", "embeds", "js", "bookmarks", "history", "downloads",
             "offline", "find", "translate", "adblock", "darken", "googlebot",
             "fullscreen", "onehand", "timer", "ip_whois", "clear_urls", "site_notes",
-            "consent_matic", "single_file", "tabs", "menu"
+            "consent_matic", "single_file", "stylus", "stylus", "tabs", "menu"
     );
 
     private static final List<String> DEFAULT_MENU_TOP_ORDER = Arrays.asList(
@@ -182,7 +182,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             "ad_filters", "ad_whitelist", "bottom_bar_icons", "home_page",
             "restore_session", "dark_ui_theme", "cookie_killer", "popup_blocker",
             "bg_play", "ext_timer", "ext_ip_whois", "ext_clear_urls",
-            "ext_site_notes", "ext_consent_matic", "ext_single_file",
+            "ext_site_notes", "ext_consent_matic", "ext_single_file", "ext_stylus",
             "backup_buttons", "incognito_tab", "clear_cache"
     );
 
@@ -361,6 +361,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private TextView btnSiteNotes;
     private TextView btnConsentMatic;
     private TextView btnSingleFile;
+    private TextView btnStylus;
 
     // v16 extension toggles & preferences
     private boolean extTimerEnabled = true;
@@ -370,6 +371,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private boolean extConsentMaticEnabled = true;
     private String consentMaticMode = "reject";
     private boolean extSingleFileEnabled = true;
+    private boolean extStylusEnabled = true;
 
     // Chunked blob/data stream buffer (prevents Binder freeze/crash on large generated PDFs)
     private static class BlobStreamSession {
@@ -562,6 +564,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         extConsentMaticEnabled = prefs.getBoolean("ext_consent_matic_enabled", true);
         consentMaticMode = prefs.getString("consent_matic_mode", "reject");
         extSingleFileEnabled = prefs.getBoolean("ext_single_file_enabled", true);
+        extStylusEnabled = prefs.getBoolean("ext_stylus_enabled", true);
 
         registerBackupLaunchers();
         loadBuiltinAdblockList();
@@ -1401,6 +1404,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         btnSingleFile = makeBarButton("▤", 14.5f, cText());
         btnSingleFile.setOnClickListener(v -> saveCurrentPageAsSingleFileHtml());
 
+        btnStylus = makeBarButton("🎨", 14f, cText());
+        btnStylus.setOnClickListener(v -> showStylishManagerDialog());
+
         btnMenu = makeBarButton("⋮", 20, cText());
         btnMenu.setOnClickListener(v -> showMainMenuDialog());
     }
@@ -1498,6 +1504,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
                 lp.setMargins(dp(2), 0, dp(2), 0);
                 bottomBar.addView(btnSingleFile, lp);
+            } else if ("stylus".equals(id)) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+                lp.setMargins(dp(2), 0, dp(2), 0);
+                bottomBar.addView(btnStylus, lp);
             } else if ("tabs".equals(id)) {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(32));
                 lp.setMargins(dp(2), 0, dp(2), 0);
@@ -3408,6 +3418,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                         tab.hudInjectedForLoad = true;
                         injectHudScript(tab);
                     }
+                    String activeCss = getActiveStylusCssForHost(finHost);
+                    if (!TextUtils.isEmpty(activeCss)) {
+                        applyStylusCssToTab(tab, activeCss);
+                    }
                     if (tab == getCurrentTab()) hidePageDarkCover(120L);
                     if (!tab.incognito && !loadedUrl.contains("translate.google.com/translate")) {
                         recordHistory(tab.title, loadedUrl);
@@ -3713,7 +3727,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         boolean embedsBlocked = TextUtils.isEmpty(host) ? globalBlockEmbeds : isSiteBlockEmbeds(host);
         if (btnEmbeds != null) {
             btnEmbeds.setTextColor(embedsBlocked ? cMint() : cMuted());
-            btnEmbeds.setBackground(pillBg(embedsBlocked ? cMintBg() : cSurfaceAlt(), embedsBlocked ? cMint() : cBorder(), 1, 11));
+            btnEmbeds.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
         }
 
         boolean jsOn = TextUtils.isEmpty(host) ? globalJsEnabled : isSiteJsEnabled(host);
@@ -3727,25 +3741,26 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         btnAdblock.setText("🛡");
         btnAdblock.setTextColor(adOn ? cMint() : cMuted());
         btnAdblock.setAlpha(adOn ? 1.0f : 0.42f);
-        btnAdblock.setBackground(pillBg(adOn ? cMintBg() : cSurfaceAlt(), adOn ? cMint() : cBorder(), 1, 11));
+        btnAdblock.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
 
         boolean darkOn = TextUtils.isEmpty(host) ? globalForceDark : isSiteForceDark(host);
-        btnDarken.setTextColor(darkOn ? cOnPrimary() : cMuted());
-        btnDarken.setBackground(pillBg(darkOn ? cPrimary() : cSurfaceAlt(), darkOn ? cPrimary() : cBorder(), 1, 11));
+        btnDarken.setTextColor(darkOn ? cMint() : cMuted());
+        btnDarken.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
 
         boolean gbotOn = UA_MODE_GOOGLEBOT.equals(getEffectiveUaMode(host));
+        btnGooglebot.setTextColor(gbotOn ? cMint() : cText());
         btnGooglebot.setAlpha(gbotOn ? 1.0f : 0.55f);
-        btnGooglebot.setBackground(pillBg(gbotOn ? cPrimary() : cSurfaceAlt(), gbotOn ? cPrimary() : cBorder(), 1, 11));
+        btnGooglebot.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
 
-        btnOneHand.setTextColor(isOneHandMode ? cOnPrimary() : cText());
-        btnOneHand.setBackground(pillBg(isOneHandMode ? cPrimary() : cSurfaceAlt(), cBorder(), 1, 11));
+        btnOneHand.setTextColor(isOneHandMode ? cMint() : cText());
+        btnOneHand.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
 
         btnFullScreen.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
 
         if (btnTimer != null) {
             boolean isTimerTab = !TextUtils.isEmpty(tab.url) && tab.url.contains("timer.html");
-            btnTimer.setTextColor(isTimerTab ? cOnPrimary() : cMint());
-            btnTimer.setBackground(pillBg(isTimerTab ? cMint() : cSurfaceAlt(), cMint(), 1, 11));
+            btnTimer.setTextColor(isTimerTab ? cMint() : cText());
+            btnTimer.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
         }
         if (btnIpWhois != null) {
             ServerGeoInfo geo = !TextUtils.isEmpty(host) ? serverGeoCache.get(host) : null;
@@ -3754,19 +3769,25 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         }
         if (btnClearUrls != null) {
             btnClearUrls.setTextColor(extClearUrlsEnabled ? cMint() : cMuted());
-            btnClearUrls.setBackground(pillBg(cSurfaceAlt(), extClearUrlsEnabled ? cMint() : cBorder(), 1, 11));
+            btnClearUrls.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
         }
         if (btnSiteNotes != null) {
             boolean hasNote = hasNoteForUrlOrHost(tab.url, host);
-            btnSiteNotes.setTextColor(hasNote ? cOnPrimary() : cText());
-            btnSiteNotes.setBackground(pillBg(hasNote ? cMint() : cSurfaceAlt(), hasNote ? cMint() : cBorder(), 1, 11));
+            btnSiteNotes.setTextColor(hasNote ? cMint() : cText());
+            btnSiteNotes.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
         }
         if (btnConsentMatic != null) {
             btnConsentMatic.setTextColor(extConsentMaticEnabled ? cMint() : cMuted());
-            btnConsentMatic.setBackground(pillBg(cSurfaceAlt(), extConsentMaticEnabled ? cMint() : cBorder(), 1, 11));
+            btnConsentMatic.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
         }
         if (btnSingleFile != null) {
             btnSingleFile.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
+        }
+        if (btnStylus != null) {
+            boolean hasStyles = hasActiveStylusForHost(host);
+            btnStylus.setTextColor(hasStyles ? cMint() : cText());
+            btnStylus.setAlpha(hasStyles ? 1.0f : 0.75f);
+            btnStylus.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
         }
     }
 
@@ -5498,6 +5519,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "site_notes": return "📝 Domain & Page Notes";
             case "consent_matic": return "⛨ Consent-O-Matic";
             case "single_file": return "▤ SingleFile HTML";
+            case "stylus": return "🎨 Stylish CSS Themes";
             case "tabs": return "❏ Tab count";
             case "menu": return "⋮ Menu";
             default: return id;
@@ -6321,6 +6343,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             backup.put("history", history);
             backup.put("speedDial", speedDial);
             backup.put("userFilterRules", getUserFilterRules());
+            backup.put("stylusStyles", getStylusStylesArray());
 
             JSONArray tbArr = new JSONArray();
             for (String s : toolbarOrder) tbArr.put(s);
@@ -6479,6 +6502,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
             if (data.has("userFilterRules")) {
                 saveUserFilterRules(data.getJSONArray("userFilterRules"));
+            }
+            if (data.has("stylusStyles")) {
+                saveStylusStylesArray(data.getJSONArray("stylusStyles"));
             }
             if (data.has("adblockWhitelist")) {
                 saveAdblockWhitelistArray(data.getJSONArray("adblockWhitelist"));
@@ -7400,6 +7426,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "site_notes": return "✎";
             case "consent_matic": return "⛨";
             case "single_file": return "▤";
+            case "stylus": return "🎨";
             default: return menuListIconFor(id);
         }
     }
@@ -7425,6 +7452,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "site_notes": return "Notes";
             case "consent_matic": return "Consent";
             case "single_file": return "SingleFile";
+            case "stylus": return "Stylish CSS";
             case "bookmarks": return "Bookmarks";
             case "downloads": return "Downloads";
             case "offline_pages": return "Offline";
@@ -7462,6 +7490,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "ext_site_notes": return "Notes Ext";
             case "ext_consent_matic": return "Consent";
             case "ext_single_file": return "SingleFile";
+            case "ext_stylus": return "Stylish CSS";
             case "backup_buttons": return "Backup";
             case "incognito_tab": return "Incognito";
             case "clear_cache": return "Clear Data";
@@ -7508,6 +7537,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "ext_site_notes": return "✎";
             case "ext_consent_matic": return "⛨";
             case "ext_single_file": return "▤";
+            case "ext_stylus": return "🎨";
             case "backup_buttons": return "⇅";
             case "incognito_tab": return "◎";
             case "clear_cache": return "⌫";
@@ -7554,6 +7584,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "ext_site_notes": return "Domain & Page Notes";
             case "ext_consent_matic": return "Consent-O-Matic";
             case "ext_single_file": return "SingleFile HTML Saver";
+            case "ext_stylus": return "Stylish — Custom CSS & Themes";
             case "backup_buttons": return "Export JSON / Import File";
             case "incognito_tab": return "New Incognito tab";
             case "clear_cache": return "Clear cache & cookies";
@@ -7574,25 +7605,28 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
         LinearLayout wrapper = new LinearLayout(this);
         wrapper.setOrientation(LinearLayout.VERTICAL);
-        wrapper.setBackground(bottomSheetBg());
+        wrapper.setBackgroundColor(cSurface());
+        wrapper.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
 
-        final AlertDialog dialog = new AlertDialog.Builder(this).setView(wrapper).create();
+        final AlertDialog dialog = new AlertDialog.Builder(this, android.R.style.Theme_NoTitleBar).setView(wrapper).create();
 
-        // Compact header strip: domain/title on left, ⇅ Edit/Reorder (or ↺ Reset + Done) on right
+        // Compact header strip: domain/title on left, ⇅ Edit/Reorder (or ↺ Reset + Done) + ✕ Close on right
         final LinearLayout headerStrip = new LinearLayout(this);
         headerStrip.setOrientation(LinearLayout.HORIZONTAL);
         headerStrip.setGravity(Gravity.CENTER_VERTICAL);
-        headerStrip.setPadding(dp(14), dp(11), dp(12), dp(6));
+        headerStrip.setPadding(dp(14), dp(12), dp(12), dp(8));
 
         final TextView hdrTitle = new TextView(this);
-        hdrTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        hdrTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         hdrTitle.setTypeface(Typeface.DEFAULT_BOLD);
         hdrTitle.setSingleLine(true);
         hdrTitle.setEllipsize(TextUtils.TruncateAt.END);
         headerStrip.addView(hdrTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final TextView btnResetOrder = makeBarButton("↺ Reset", 11f, cSecondary());
-        btnResetOrder.setPadding(dp(9), dp(4), dp(9), dp(4));
+        btnResetOrder.setPadding(dp(9), dp(5), dp(9), dp(5));
         btnResetOrder.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
         btnResetOrder.setVisibility(View.GONE);
         LinearLayout.LayoutParams rstLp = new LinearLayout.LayoutParams(
@@ -7602,11 +7636,19 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         headerStrip.addView(btnResetOrder, rstLp);
 
         final TextView btnToggleReorder = makeBarButton("⇅ Reorder / Hide", 11f, cSecondary());
-        btnToggleReorder.setPadding(dp(10), dp(4), dp(10), dp(4));
+        btnToggleReorder.setPadding(dp(10), dp(5), dp(10), dp(5));
         btnToggleReorder.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
         headerStrip.addView(btnToggleReorder, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
+
+        final TextView btnCloseFullMenu = makeBarButton("✕", 14f, cText());
+        btnCloseFullMenu.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+        btnCloseFullMenu.setOnClickListener(v -> dialog.dismiss());
+        LinearLayout.LayoutParams clsLp = new LinearLayout.LayoutParams(dp(32), dp(30));
+        clsLp.setMargins(dp(6), 0, 0, 0);
+        headerStrip.addView(btnCloseFullMenu, clsLp);
+
         wrapper.addView(headerStrip);
 
         final TextView reorderHint = new TextView(this);
@@ -7669,8 +7711,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         scrollContent.addView(list);
 
         scroll.addView(scrollContent);
-        int maxMenuH = (int) (getResources().getDisplayMetrics().heightPixels * 0.72f);
-        wrapper.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxMenuH));
+        wrapper.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         final boolean[] reorderMode = { false };
         final Runnable[] renderMenu = new Runnable[1];
@@ -7965,7 +8006,19 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
         renderMenu[0].run();
         dialog.show();
-        styleBottomSheetDialog(dialog);
+        Window mw = dialog.getWindow();
+        if (mw != null) {
+            mw.setBackgroundDrawable(new ColorDrawable(cSurface()));
+            mw.setGravity(Gravity.FILL);
+            mw.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            mw.setStatusBarColor(cSurface());
+            mw.setNavigationBarColor(cSurface());
+            WindowInsetsControllerCompat mwic = WindowCompat.getInsetsController(mw, mw.getDecorView());
+            if (mwic != null) {
+                mwic.setAppearanceLightStatusBars(!isDarkTheme);
+                mwic.setAppearanceLightNavigationBars(!isDarkTheme);
+            }
+        }
     }
 
     private void bindMinimalTopItem(
@@ -8121,6 +8174,13 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 addMinimalTopAction(parent, "▤", "SingleFile", v -> {
                     dialog.dismiss();
                     saveCurrentPageAsSingleFileHtml();
+                });
+                break;
+            case "stylus":
+                addMinimalTopToggle(parent, "🎨", "Stylish CSS", hasHost && hasActiveStylusForHost(host), v -> {
+                    dialog.dismiss();
+                    returnToMenuOnClose = true;
+                    showStylishManagerDialog();
                 });
                 break;
             default:
@@ -8404,6 +8464,13 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     prefs.edit().putBoolean("ext_single_file_enabled", extSingleFileEnabled).apply();
                     updateBottomBarUi();
                     dialog.dismiss();
+                });
+                break;
+            case "ext_stylus":
+                addMinimalTopAction(parent, icon, label, v -> {
+                    dialog.dismiss();
+                    returnToMenuOnClose = true;
+                    showStylishManagerDialog();
                 });
                 break;
             case "backup_buttons":
@@ -8894,6 +8961,16 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     updateBottomBarUi();
                 });
                 break;
+            case "ext_stylus":
+                int activeStyleCnt = hasHost ? countActiveStylusForHost(host) : 0;
+                addMinimalListRow(list, "🎨", "Stylish — Custom CSS & Themes",
+                        activeStyleCnt > 0 ? (activeStyleCnt + " active") : (hasHost ? host : "Global"),
+                        v -> {
+                            dialog.dismiss();
+                            returnToMenuOnClose = true;
+                            showStylishManagerDialog();
+                        });
+                break;
             case "backup_buttons":
                 LinearLayout backupRow = new LinearLayout(this);
                 backupRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -8944,9 +9021,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER);
         col.setPadding(padH, padV, padH, padV);
-        if (active) {
-            col.setBackground(pillBg(cMintBg(), cMint(), 1, 11));
-        }
         col.setClickable(true);
         col.setFocusable(true);
         col.setOnClickListener(click);
@@ -9475,7 +9549,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 o.put("targetLang", translateTargetLang);
                 o.put("blockedSelectors", getSiteBlockedSelectors(eff));
                 o.put("adFilterCss", getCosmeticCssForHost(eff));
-                o.put("stylusCss", "");
+                o.put("stylusCss", getActiveStylusCssForHost(eff));
                 o.put("clearUrlsEnabled", extClearUrlsEnabled);
                 o.put("consentMaticEnabled", extConsentMaticEnabled);
                 o.put("consentMaticMode", consentMaticMode);
@@ -10188,6 +10262,763 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     }
                 }
         );
+    }
+
+
+    // =========================================================================
+    // STYLISH — PER-DOMAIN & GLOBAL CUSTOM CSS THEMES, PRESETS & CSS EDITOR
+    // =========================================================================
+    private JSONArray getStylusStylesArray() {
+        try {
+            return new JSONArray(prefs.getString("stylus_styles_v1", "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private void saveStylusStylesArray(JSONArray arr) {
+        prefs.edit().putString("stylus_styles_v1", arr.toString()).apply();
+    }
+
+    private boolean styleMatchesHost(JSONObject styleObj, String host) {
+        if (styleObj == null || !styleObj.optBoolean("enabled", true)) return false;
+        String scope = styleObj.optString("scope", "domain");
+        if ("global".equals(scope)) return true;
+        if (TextUtils.isEmpty(host)) return false;
+        String targetHost = styleObj.optString("host", "").trim().toLowerCase(Locale.ROOT).replaceFirst("^www\\.", "");
+        if (TextUtils.isEmpty(targetHost)) return false;
+        return host.equals(targetHost) || host.endsWith("." + targetHost);
+    }
+
+    private boolean hasActiveStylusForHost(String host) {
+        if (!extStylusEnabled) return false;
+        JSONArray arr = getStylusStylesArray();
+        for (int i = 0; i < arr.length(); i++) {
+            if (styleMatchesHost(arr.optJSONObject(i), host)) return true;
+        }
+        return false;
+    }
+
+    private int countActiveStylusForHost(String host) {
+        if (!extStylusEnabled) return 0;
+        int cnt = 0;
+        JSONArray arr = getStylusStylesArray();
+        for (int i = 0; i < arr.length(); i++) {
+            if (styleMatchesHost(arr.optJSONObject(i), host)) cnt++;
+        }
+        return cnt;
+    }
+
+    private String getActiveStylusCssForHost(String host) {
+        if (!extStylusEnabled) return "";
+        JSONArray arr = getStylusStylesArray();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (styleMatchesHost(o, host)) {
+                String css = o.optString("css", "").trim();
+                if (!css.isEmpty()) {
+                    sb.append("/* ").append(o.optString("name", "Style")).append(" */\n")
+                      .append(css).append("\n\n");
+                }
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    private void applyStylusCssToTab(BrowserTab tab, String css) {
+        if (tab == null || tab.webView == null || BUILTIN_HOME_URL.equals(tab.url)) return;
+        String safeCss = css == null ? "" : css;
+        String js = "(function(){" +
+                "var c=" + JSONObject.quote(safeCss) + ";" +
+                "if(typeof window.__hudApplyStylusCss==='function'){window.__hudApplyStylusCss(c);}" +
+                "else{" +
+                "var st=document.getElementById('__hud_stylus_css');" +
+                "if(!c||!c.trim()){if(st)st.remove();return;}" +
+                "if(!st){st=document.createElement('style');st.id='__hud_stylus_css';(document.head||document.documentElement).appendChild(st);}" +
+                "st.textContent=c;" +
+                "}" +
+                "})();";
+        tab.webView.evaluateJavascript(js, null);
+    }
+
+    private void refreshStylusOnMatchingTabs(String targetHost) {
+        updateBottomBarUi();
+        for (BrowserTab t : tabs) {
+            if (t.webView == null || BUILTIN_HOME_URL.equals(t.url)) continue;
+            String h = getEffectiveHostForTab(t);
+            if (TextUtils.isEmpty(targetHost) || "*".equals(targetHost)
+                    || (!TextUtils.isEmpty(h) && (h.equals(targetHost) || h.endsWith("." + targetHost)))) {
+                applyStylusCssToTab(t, getActiveStylusCssForHost(h));
+            }
+        }
+    }
+
+    private void upsertStylusStyle(String existingId, String name, String scope, String host, String css, boolean enabled) {
+        JSONArray arr = getStylusStylesArray();
+        JSONArray next = new JSONArray();
+        boolean updated = false;
+        String cleanHost = (host == null ? "" : host.trim().toLowerCase(Locale.ROOT).replaceFirst("^www\\.", ""));
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            if (!TextUtils.isEmpty(existingId) && existingId.equals(o.optString("id"))) {
+                try {
+                    o.put("name", TextUtils.isEmpty(name) ? "Custom Style" : name);
+                    o.put("scope", "global".equals(scope) ? "global" : "domain");
+                    o.put("host", "global".equals(scope) ? "*" : cleanHost);
+                    o.put("css", css == null ? "" : css);
+                    o.put("enabled", enabled);
+                    o.put("updatedAt", System.currentTimeMillis());
+                    next.put(o);
+                    updated = true;
+                } catch (Exception ignored) {}
+            } else {
+                next.put(o);
+            }
+        }
+        if (!updated) {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("id", UUID.randomUUID().toString());
+                o.put("name", TextUtils.isEmpty(name) ? "Custom Style" : name);
+                o.put("scope", "global".equals(scope) ? "global" : "domain");
+                o.put("host", "global".equals(scope) ? "*" : cleanHost);
+                o.put("css", css == null ? "" : css);
+                o.put("enabled", enabled);
+                o.put("updatedAt", System.currentTimeMillis());
+                next.put(o);
+            } catch (Exception ignored) {}
+        }
+        saveStylusStylesArray(next);
+        refreshStylusOnMatchingTabs("global".equals(scope) ? "*" : cleanHost);
+    }
+
+    private static class StylishPreset {
+        final String name;
+        final String subtitle;
+        final String css;
+
+        StylishPreset(String name, String subtitle, String css) {
+            this.name = name;
+            this.subtitle = subtitle;
+            this.css = css;
+        }
+    }
+
+    private List<StylishPreset> getStylishPresets() {
+        List<StylishPreset> list = new ArrayList<>();
+        list.add(new StylishPreset(
+                "AMOLED Pure Black",
+                "Pure #000000 background, crisp text & turquoise links",
+                "html, body, main, article, section, header, footer, nav, aside, div { background-color: #000000 !important; color: #e5e7eb !important; }\n" +
+                "a, a * { color: #34d399 !important; }\n" +
+                "button, input, select, textarea, [role='button'] { background-color: #111317 !important; color: #f3f4f6 !important; border: 1px solid #2e3440 !important; border-radius: 10px !important; }"
+        ));
+        list.add(new StylishPreset(
+                "Nord Frost",
+                "Arctic slate palette (#2e3440) with ice-blue accents",
+                "html, body, main, article, section, header, footer, div { background-color: #2e3440 !important; color: #eceff4 !important; }\n" +
+                "a, a * { color: #88c0d0 !important; }\n" +
+                "button, input, select, [role='button'] { background-color: #3b4252 !important; color: #eceff4 !important; border: 1px solid #4c566a !important; border-radius: 10px !important; }"
+        ));
+        list.add(new StylishPreset(
+                "Sepia Reader & Serif Font",
+                "Warm paper tone (#f4ecd8) with Georgia editorial typography",
+                "html, body, main, article, section, div { background-color: #f4ecd8 !important; color: #3b2f2f !important; font-family: Georgia, 'Times New Roman', serif !important; line-height: 1.65 !important; }\n" +
+                "a, a * { color: #8b4513 !important; }\n" +
+                "button, input { background-color: #e9dec3 !important; color: #3b2f2f !important; border: 1px solid #c8b896 !important; border-radius: 8px !important; }"
+        ));
+        list.add(new StylishPreset(
+                "Cyberpunk Neon",
+                "Deep midnight canvas with glowing cyan & magenta neon",
+                "html, body, main, article, section, div { background-color: #090a14 !important; color: #e0f2fe !important; }\n" +
+                "a, a * { color: #00f5d4 !important; text-shadow: 0 0 6px rgba(0,245,212,0.45) !important; }\n" +
+                "button, [role='button'], input { background-color: #131629 !important; color: #ff2a85 !important; border: 1px solid #ff2a85 !important; border-radius: 12px !important; box-shadow: 0 0 8px rgba(255,42,133,0.35) !important; transition: all 0.25s ease !important; }"
+        ));
+        list.add(new StylishPreset(
+                "Rainbow Aurora Animated",
+                "Live animated rainbow gradient buttons, borders & links",
+                "@keyframes hudRainbow { 0%{filter:hue-rotate(0deg);} 100%{filter:hue-rotate(360deg);} }\n" +
+                "a, button, [role='button'] { background: linear-gradient(90deg, #ff595e, #ffca3a, #8ac926, #1982c4, #6a4c93) !important; color: #ffffff !important; border: none !important; border-radius: 12px !important; animation: hudRainbow 6s linear infinite !important; padding: 4px 10px !important; }"
+        ));
+        list.add(new StylishPreset(
+                "Anime Sakura Pastel",
+                "Soft cherry-blossom pastel dark theme with smooth hover",
+                "html, body, main, article, section, div { background-color: #1e1522 !important; color: #fce7f3 !important; font-family: 'Trebuchet MS', sans-serif !important; }\n" +
+                "a, a * { color: #f472b6 !important; }\n" +
+                "button, [role='button'], input { background-color: #2e1d35 !important; color: #fbcfe8 !important; border: 1px solid #ec4899 !important; border-radius: 16px !important; transition: transform 0.2s ease, box-shadow 0.2s ease !important; }\n" +
+                "button:hover, a:hover { transform: translateY(-1px) !important; box-shadow: 0 4px 12px rgba(236,72,153,0.35) !important; }"
+        ));
+        list.add(new StylishPreset(
+                "Modern Pill Buttons & Clean Sans",
+                "Upgrades buttons, inputs & typography without changing colors",
+                "body, p, li, span, div { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important; }\n" +
+                "button, input[type='submit'], input[type='button'], [role='button'] { border-radius: 999px !important; padding: 6px 14px !important; font-weight: 600 !important; transition: all 0.2s ease !important; }\n" +
+                "input, textarea, select { border-radius: 12px !important; padding: 6px 10px !important; }"
+        ));
+        list.add(new StylishPreset(
+                "High Contrast Accessibility",
+                "Maximum black/white contrast, bold outlines & larger text",
+                "html, body, main, article, section, div { background-color: #000000 !important; color: #ffffff !important; font-size: 105% !important; }\n" +
+                "a, a * { color: #fde047 !important; text-decoration: underline !important; }\n" +
+                "button, input, select, textarea, [role='button'] { background-color: #000000 !important; color: #ffffff !important; border: 2px solid #ffffff !important; border-radius: 6px !important; }"
+        ));
+        return list;
+    }
+
+    private void showStylishManagerDialog() {
+        final BrowserTab tab = getCurrentTab();
+        final String host = tab != null ? getEffectiveHostForTab(tab) : "";
+        final boolean hasHost = !TextUtils.isEmpty(host);
+
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setBackgroundColor(cSurface());
+        sheet.setPadding(dp(14), dp(14), dp(14), dp(14));
+        sheet.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        final AlertDialog dialog = new AlertDialog.Builder(this, android.R.style.Theme_NoTitleBar).setView(sheet).create();
+
+        // Top Bar
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(0, 0, 0, dp(8));
+
+        TextView title = new TextView(this);
+        title.setText("🎨 Stylish — Custom CSS & Themes");
+        title.setTextColor(cMint());
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        topBar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnCloseX = makeBarButton("✕", 14f, cText());
+        btnCloseX.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+        btnCloseX.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
+        topBar.addView(btnCloseX, new LinearLayout.LayoutParams(dp(32), dp(30)));
+        sheet.addView(topBar);
+
+        TextView domainSub = new TextView(this);
+        domainSub.setText(hasHost
+                ? ("Active domain: " + host + "  •  Styles auto-save & apply on every visit")
+                : "Global mode (open any website to customize per-domain CSS)");
+        domainSub.setTextColor(cMuted());
+        domainSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        domainSub.setPadding(0, 0, 0, dp(8));
+        sheet.addView(domainSub);
+
+        addSwitchRow(sheet, "Enable Stylish CSS Engine", extStylusEnabled, checked -> {
+            extStylusEnabled = checked;
+            prefs.edit().putBoolean("ext_stylus_enabled", checked).apply();
+            refreshStylusOnMatchingTabs("*");
+        });
+
+        // Action Buttons Row: + Visual Customizer | + CSS Editor
+        LinearLayout createRow = new LinearLayout(this);
+        createRow.setOrientation(LinearLayout.HORIZONTAL);
+        createRow.setPadding(0, dp(4), 0, dp(10));
+
+        Button btnVisual = makePillActionButton("🎛 Visual Customizer", cMint(), Color.BLACK);
+        btnVisual.setOnClickListener(v -> {
+            dialog.dismiss();
+            showStylishVisualBuilderDialog(hasHost ? host : "*");
+        });
+        LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        vLp.setMargins(0, 0, dp(6), 0);
+        createRow.addView(btnVisual, vLp);
+
+        Button btnEditor = makePillActionButton("</> CSS Editor", cPrimary(), cOnPrimary());
+        btnEditor.setOnClickListener(v -> {
+            dialog.dismiss();
+            showStylishCssEditorDialog(null, "", hasHost ? "domain" : "global", hasHost ? host : "*", "");
+        });
+        createRow.addView(btnEditor, new LinearLayout.LayoutParams(0, dp(38), 1f));
+        sheet.addView(createRow);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+
+        // Section 1: Saved Styles (Domain + Global)
+        final JSONArray savedArr = getStylusStylesArray();
+        addSectionDivider(content, "SAVED STYLES (" + savedArr.length() + ")");
+
+        if (savedArr.length() == 0) {
+            TextView empty = new TextView(this);
+            empty.setText("No custom styles saved yet. Pick an aesthetic theme below or create your own in Visual Customizer / CSS Editor.");
+            empty.setTextColor(cMuted());
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            empty.setPadding(dp(4), dp(8), dp(4), dp(12));
+            content.addView(empty);
+        } else {
+            for (int i = savedArr.length() - 1; i >= 0; i--) {
+                final int idx = i;
+                final JSONObject stObj = savedArr.optJSONObject(i);
+                if (stObj == null) continue;
+                final String stId = stObj.optString("id", "");
+                final String stName = stObj.optString("name", "Custom Style");
+                final String stScope = stObj.optString("scope", "domain");
+                final String stHost = stObj.optString("host", "*");
+                final String stCss = stObj.optString("css", "");
+                final boolean stEnabled = stObj.optBoolean("enabled", true);
+
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setPadding(dp(10), dp(9), dp(10), dp(9));
+                card.setBackground(pillBg(cBg(), cBorder(), 1, 12));
+
+                LinearLayout topR = new LinearLayout(this);
+                topR.setOrientation(LinearLayout.HORIZONTAL);
+                topR.setGravity(Gravity.CENTER_VERTICAL);
+
+                LinearLayout infoCol = new LinearLayout(this);
+                infoCol.setOrientation(LinearLayout.VERTICAL);
+
+                TextView tvName = new TextView(this);
+                tvName.setText(stName);
+                tvName.setTextColor(stEnabled ? cMint() : cText());
+                tvName.setTypeface(Typeface.DEFAULT_BOLD);
+                tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                tvName.setSingleLine(true);
+                tvName.setEllipsize(TextUtils.TruncateAt.END);
+
+                TextView tvScope = new TextView(this);
+                tvScope.setText("global".equals(stScope) ? "Scope: All websites (*)" : ("Domain: " + stHost));
+                tvScope.setTextColor(cMuted());
+                tvScope.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+
+                infoCol.addView(tvName);
+                infoCol.addView(tvScope);
+                topR.addView(infoCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                Switch sw = new Switch(this);
+                styleGreenSwitch(sw);
+                sw.setChecked(stEnabled);
+                sw.setOnCheckedChangeListener((b, isChecked) -> {
+                    upsertStylusStyle(stId, stName, stScope, stHost, stCss, isChecked);
+                    tvName.setTextColor(isChecked ? cMint() : cText());
+                });
+                topR.addView(sw);
+                card.addView(topR);
+
+                LinearLayout btnR = new LinearLayout(this);
+                btnR.setOrientation(LinearLayout.HORIZONTAL);
+                btnR.setPadding(0, dp(6), 0, 0);
+
+                addQuickBtn(btnR, "Edit CSS", v -> {
+                    dialog.dismiss();
+                    showStylishCssEditorDialog(stId, stName, stScope, stHost, stCss);
+                });
+
+                if (hasHost && !"global".equals(stScope) && !host.equals(stHost)) {
+                    addQuickBtn(btnR, "Apply to " + host, v -> {
+                        upsertStylusStyle(null, stName + " (" + host + ")", "domain", host, stCss, true);
+                        Toast.makeText(this, "Applied to " + host, Toast.LENGTH_SHORT).show();
+                        dialog.dismiss();
+                        showStylishManagerDialog();
+                    });
+                }
+
+                addQuickBtn(btnR, "Delete", v -> {
+                    JSONArray next = new JSONArray();
+                    for (int k = 0; k < savedArr.length(); k++) {
+                        if (k != idx) next.put(savedArr.opt(k));
+                    }
+                    saveStylusStylesArray(next);
+                    refreshStylusOnMatchingTabs("global".equals(stScope) ? "*" : stHost);
+                    dialog.dismiss();
+                    showStylishManagerDialog();
+                });
+
+                card.addView(btnR);
+                content.addView(card, marginBottom(dp(7)));
+            }
+        }
+
+        // Section 2: Trending Aesthetic Presets (one-tap apply to current domain or globally)
+        addSectionDivider(content, "TRENDING AESTHETIC THEMES — TAP TO APPLY");
+        List<StylishPreset> presets = getStylishPresets();
+        for (final StylishPreset p : presets) {
+            LinearLayout pRow = new LinearLayout(this);
+            pRow.setOrientation(LinearLayout.HORIZONTAL);
+            pRow.setGravity(Gravity.CENTER_VERTICAL);
+            pRow.setPadding(dp(10), dp(9), dp(8), dp(9));
+            pRow.setBackground(pillBg(cBg(), cBorder(), 1, 11));
+
+            LinearLayout pInfo = new LinearLayout(this);
+            pInfo.setOrientation(LinearLayout.VERTICAL);
+
+            TextView pTitle = new TextView(this);
+            pTitle.setText(p.name);
+            pTitle.setTextColor(cText());
+            pTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            pTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+
+            TextView pSub = new TextView(this);
+            pSub.setText(p.subtitle);
+            pSub.setTextColor(cMuted());
+            pSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+
+            pInfo.addView(pTitle);
+            pInfo.addView(pSub);
+            pRow.addView(pInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView btnApplyPreset = makeBarButton(hasHost ? "+ Domain" : "+ Global", 10.5f, cMint());
+            btnApplyPreset.setPadding(dp(9), dp(5), dp(9), dp(5));
+            btnApplyPreset.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 9));
+            btnApplyPreset.setOnClickListener(v -> {
+                String sc = hasHost ? "domain" : "global";
+                String tg = hasHost ? host : "*";
+                upsertStylusStyle(null, p.name, sc, tg, p.css, true);
+                Toast.makeText(this, "✓ Applied \"" + p.name + "\" to " + tg, Toast.LENGTH_SHORT).show();
+                dialog.dismiss();
+                showStylishManagerDialog();
+            });
+            pRow.addView(btnApplyPreset);
+
+            pRow.setOnClickListener(v -> {
+                dialog.dismiss();
+                showStylishCssEditorDialog(null, p.name, hasHost ? "domain" : "global", hasHost ? host : "*", p.css);
+            });
+
+            content.addView(pRow, marginBottom(dp(6)));
+        }
+
+        scroll.addView(content);
+        sheet.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        attachReturnToMenuOnCancel(dialog);
+        dialog.show();
+        Window sw = dialog.getWindow();
+        if (sw != null) {
+            sw.setBackgroundDrawable(new ColorDrawable(cSurface()));
+            sw.setGravity(Gravity.FILL);
+            sw.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        }
+    }
+
+    private void showStylishVisualBuilderDialog(final String targetHost) {
+        final boolean isGlobal = TextUtils.isEmpty(targetHost) || "*".equals(targetHost);
+        final String displayTarget = isGlobal ? "All websites (*)" : targetHost;
+
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setBackgroundColor(cSurface());
+        sheet.setPadding(dp(14), dp(14), dp(14), dp(14));
+        sheet.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        final AlertDialog dialog = new AlertDialog.Builder(this, android.R.style.Theme_NoTitleBar).setView(sheet).create();
+
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(0, 0, 0, dp(8));
+
+        TextView title = new TextView(this);
+        title.setText("🎛 Visual Theme Builder — " + displayTarget);
+        title.setTextColor(cMint());
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        topBar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnClose = makeBarButton("✕", 14f, cText());
+        btnClose.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+        btnClose.setOnClickListener(v -> {
+            dialog.dismiss();
+            showStylishManagerDialog();
+        });
+        topBar.addView(btnClose, new LinearLayout.LayoutParams(dp(32), dp(30)));
+        sheet.addView(topBar);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+
+        final EditText etName = styledDialogInput("Theme name", "Custom Theme (" + displayTarget + ")", false);
+        form.addView(etName, marginBottom(dp(8)));
+
+        final EditText etBgHex = styledDialogInput("Background hex (e.g. #0d1117 or blank)", "#0d1117", false);
+        final EditText etTextHex = styledDialogInput("Text hex (e.g. #e6edf3 or blank)", "#e6edf3", false);
+        final EditText etAccentHex = styledDialogInput("Links & Accent hex (e.g. #34d399 or blank)", "#34d399", false);
+        final EditText etBtnBgHex = styledDialogInput("Buttons background hex (e.g. #1f2937 or blank)", "#1f2937", false);
+
+        addMinimalSectionLabel(form, "COLORS & BACKGROUNDS");
+        form.addView(etBgHex, marginBottom(dp(6)));
+        form.addView(etTextHex, marginBottom(dp(6)));
+        form.addView(etAccentHex, marginBottom(dp(6)));
+        form.addView(etBtnBgHex, marginBottom(dp(8)));
+
+        // Quick color palette chips
+        LinearLayout palRow = new LinearLayout(this);
+        palRow.setOrientation(LinearLayout.HORIZONTAL);
+        palRow.setPadding(0, 0, 0, dp(8));
+        addQuickBtn(palRow, "AMOLED", v -> {
+            etBgHex.setText("#000000"); etTextHex.setText("#e5e7eb"); etAccentHex.setText("#34d399"); etBtnBgHex.setText("#14171c");
+        });
+        addQuickBtn(palRow, "Nord", v -> {
+            etBgHex.setText("#2e3440"); etTextHex.setText("#eceff4"); etAccentHex.setText("#88c0d0"); etBtnBgHex.setText("#3b4252");
+        });
+        addQuickBtn(palRow, "Sepia", v -> {
+            etBgHex.setText("#f4ecd8"); etTextHex.setText("#3b2f2f"); etAccentHex.setText("#9a3412"); etBtnBgHex.setText("#e6d8b8");
+        });
+        addQuickBtn(palRow, "Cyber", v -> {
+            etBgHex.setText("#090a14"); etTextHex.setText("#e0f2fe"); etAccentHex.setText("#00f5d4"); etBtnBgHex.setText("#181b34");
+        });
+        form.addView(palRow);
+
+        addMinimalSectionLabel(form, "TYPOGRAPHY, BUTTONS & ANIMATIONS");
+        final String[] fontChoices = new String[]{
+                "Default",
+                "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+                "Georgia, 'Times New Roman', serif",
+                "'Courier New', Consolas, monospace"
+        };
+        final String[] fontLabels = new String[]{ "Default", "Clean Sans", "Editorial Serif", "Monospace" };
+        final int[] fontIdx = { 0 };
+
+        final TextView btnFontPick = makeBarButton("Font family: " + fontLabels[0] + "  (Tap to cycle)", 12f, cText());
+        btnFontPick.setPadding(dp(12), dp(10), dp(12), dp(10));
+        btnFontPick.setBackground(pillBg(cBg(), cBorder(), 1, 10));
+        btnFontPick.setOnClickListener(v -> {
+            fontIdx[0] = (fontIdx[0] + 1) % fontChoices.length;
+            btnFontPick.setText("Font family: " + fontLabels[fontIdx[0]] + "  (Tap to cycle)");
+        });
+        form.addView(btnFontPick, marginBottom(dp(8)));
+
+        final boolean[] pillButtons = { true };
+        final boolean[] rainbowAnim = { false };
+        final boolean[] smoothHover = { true };
+
+        addSwitchRow(form, "Rounded Pill Buttons & Inputs", true, c -> pillButtons[0] = c);
+        addSwitchRow(form, "Smooth Hover & Fade Animations", true, c -> smoothHover[0] = c);
+        addSwitchRow(form, "Rainbow Hue-Rotate Accent Animation", false, c -> rainbowAnim[0] = c);
+
+        scroll.addView(form);
+        sheet.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setPadding(0, dp(10), 0, 0);
+
+        Button btnOpenRaw = makePillActionButton("Open in CSS Editor", cSurfaceAlt(), cText());
+        Button btnSaveApply = makePillActionButton("✓ Save & Apply", cMint(), Color.BLACK);
+
+        java.util.concurrent.Callable<String> buildCssFn = () -> {
+            String bg = etBgHex.getText().toString().trim();
+            String tx = etTextHex.getText().toString().trim();
+            String ac = etAccentHex.getText().toString().trim();
+            String bt = etBtnBgHex.getText().toString().trim();
+            StringBuilder css = new StringBuilder();
+            if (rainbowAnim[0]) {
+                css.append("@keyframes hudStylusRainbow { 0%{filter:hue-rotate(0deg);} 100%{filter:hue-rotate(360deg);} }\n");
+            }
+            if (!bg.isEmpty() || !tx.isEmpty() || fontIdx[0] > 0) {
+                css.append("html, body, main, article, section, header, footer, nav, aside, div {\n");
+                if (!bg.isEmpty()) css.append("  background-color: ").append(bg).append(" !important;\n");
+                if (!tx.isEmpty()) css.append("  color: ").append(tx).append(" !important;\n");
+                if (fontIdx[0] > 0) css.append("  font-family: ").append(fontChoices[fontIdx[0]]).append(" !important;\n");
+                css.append("}\n");
+            }
+            if (!ac.isEmpty() || rainbowAnim[0]) {
+                css.append("a, a * {\n");
+                if (!ac.isEmpty()) css.append("  color: ").append(ac).append(" !important;\n");
+                if (rainbowAnim[0]) css.append("  animation: hudStylusRainbow 6s linear infinite !important;\n");
+                css.append("}\n");
+            }
+            if (!bt.isEmpty() || pillButtons[0] || smoothHover[0] || rainbowAnim[0]) {
+                css.append("button, input[type='submit'], input[type='button'], [role='button'] {\n");
+                if (!bt.isEmpty()) css.append("  background-color: ").append(bt).append(" !important;\n");
+                if (!tx.isEmpty()) css.append("  color: ").append(tx).append(" !important;\n");
+                if (!ac.isEmpty()) css.append("  border: 1px solid ").append(ac).append(" !important;\n");
+                if (pillButtons[0]) css.append("  border-radius: 999px !important;\n  padding: 6px 14px !important;\n");
+                if (smoothHover[0]) css.append("  transition: all 0.22s ease !important;\n");
+                if (rainbowAnim[0]) css.append("  animation: hudStylusRainbow 6s linear infinite !important;\n");
+                css.append("}\n");
+            }
+            if (pillButtons[0]) {
+                css.append("input, textarea, select { border-radius: 12px !important; }\n");
+            }
+            return css.toString().trim();
+        };
+
+        btnOpenRaw.setOnClickListener(v -> {
+            try {
+                String genCss = buildCssFn.call();
+                String nm = etName.getText().toString().trim();
+                dialog.dismiss();
+                showStylishCssEditorDialog(null, nm, isGlobal ? "global" : "domain", isGlobal ? "*" : targetHost, genCss);
+            } catch (Exception ignored) {}
+        });
+        LinearLayout.LayoutParams oLp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        oLp.setMargins(0, 0, dp(6), 0);
+        footer.addView(btnOpenRaw, oLp);
+
+        btnSaveApply.setOnClickListener(v -> {
+            try {
+                String genCss = buildCssFn.call();
+                String nm = etName.getText().toString().trim();
+                upsertStylusStyle(null, nm, isGlobal ? "global" : "domain", isGlobal ? "*" : targetHost, genCss, true);
+                Toast.makeText(this, "✓ Theme saved & applied!", Toast.LENGTH_SHORT).show();
+                dialog.dismiss();
+                showStylishManagerDialog();
+            } catch (Exception ignored) {}
+        });
+        footer.addView(btnSaveApply, new LinearLayout.LayoutParams(0, dp(40), 1f));
+
+        sheet.addView(footer);
+        dialog.show();
+        Window sw = dialog.getWindow();
+        if (sw != null) {
+            sw.setBackgroundDrawable(new ColorDrawable(cSurface()));
+            sw.setGravity(Gravity.FILL);
+            sw.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        }
+    }
+
+    private void showStylishCssEditorDialog(
+            final String existingId,
+            String initialName,
+            String initialScope,
+            String initialHost,
+            String initialCss
+    ) {
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setBackgroundColor(cSurface());
+        sheet.setPadding(dp(14), dp(14), dp(14), dp(14));
+        sheet.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        final AlertDialog dialog = new AlertDialog.Builder(this, android.R.style.Theme_NoTitleBar).setView(sheet).create();
+
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(0, 0, 0, dp(8));
+
+        TextView title = new TextView(this);
+        title.setText(TextUtils.isEmpty(existingId) ? "</> New Custom CSS Style" : "</> Edit CSS Style");
+        title.setTextColor(cMint());
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        topBar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnClose = makeBarButton("✕", 14f, cText());
+        btnClose.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+        btnClose.setOnClickListener(v -> {
+            dialog.dismiss();
+            showStylishManagerDialog();
+        });
+        topBar.addView(btnClose, new LinearLayout.LayoutParams(dp(32), dp(30)));
+        sheet.addView(topBar);
+
+        final EditText etName = styledDialogInput("Style name", TextUtils.isEmpty(initialName) ? "My Custom Style" : initialName, false);
+        sheet.addView(etName, marginBottom(dp(8)));
+
+        final String[] scopeState = { "global".equals(initialScope) ? "global" : "domain" };
+        final EditText etHost = styledDialogInput("Target domain (e.g. example.com)", "*".equals(initialHost) ? "" : initialHost, false);
+
+        LinearLayout scopeRow = new LinearLayout(this);
+        scopeRow.setOrientation(LinearLayout.HORIZONTAL);
+        scopeRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        final TextView btnScopeToggle = makeBarButton(
+                "global".equals(scopeState[0]) ? "Scope: Global (*)" : "Scope: Domain",
+                11.5f, cMint()
+        );
+        btnScopeToggle.setPadding(dp(10), dp(8), dp(10), dp(8));
+        btnScopeToggle.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+        btnScopeToggle.setOnClickListener(v -> {
+            if ("domain".equals(scopeState[0])) {
+                scopeState[0] = "global";
+                btnScopeToggle.setText("Scope: Global (*)");
+                etHost.setEnabled(false);
+                etHost.setAlpha(0.5f);
+            } else {
+                scopeState[0] = "domain";
+                btnScopeToggle.setText("Scope: Domain");
+                etHost.setEnabled(true);
+                etHost.setAlpha(1.0f);
+            }
+        });
+        if ("global".equals(scopeState[0])) {
+            etHost.setEnabled(false);
+            etHost.setAlpha(0.5f);
+        }
+
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+        scLp.setMargins(0, 0, dp(6), 0);
+        scopeRow.addView(btnScopeToggle, scLp);
+        scopeRow.addView(etHost, new LinearLayout.LayoutParams(0, dp(38), 1f));
+        sheet.addView(scopeRow, marginBottom(dp(8)));
+
+        final EditText etCss = new EditText(this);
+        etCss.setText(TextUtils.isEmpty(initialCss)
+                ? "/* Enter custom CSS rules */\nbody {\n  background-color: #111317 !important;\n  color: #e5e7eb !important;\n}"
+                : initialCss);
+        etCss.setHint("Write CSS rules here...");
+        etCss.setTextColor(cText());
+        etCss.setHintTextColor(cMuted());
+        etCss.setTypeface(Typeface.MONOSPACE);
+        etCss.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        etCss.setGravity(Gravity.TOP | Gravity.START);
+        etCss.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        etCss.setPadding(dp(10), dp(10), dp(10), dp(10));
+        etCss.setBackground(pillBg(cBg(), cBorder(), 1, 12));
+        sheet.addView(etCss, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Quick CSS snippet bar
+        LinearLayout snipRow = new LinearLayout(this);
+        snipRow.setOrientation(LinearLayout.HORIZONTAL);
+        snipRow.setPadding(0, dp(6), 0, dp(6));
+        addQuickBtn(snipRow, "!important;", v -> etCss.getText().insert(Math.max(0, etCss.getSelectionStart()), " !important;"));
+        addQuickBtn(snipRow, "bg #000", v -> etCss.getText().insert(Math.max(0, etCss.getSelectionStart()), "\nbody { background: #000 !important; color: #eee !important; }\n"));
+        addQuickBtn(snipRow, "pill btn", v -> etCss.getText().insert(Math.max(0, etCss.getSelectionStart()), "\nbutton { border-radius: 999px !important; }\n"));
+        addQuickBtn(snipRow, "hide elem", v -> etCss.getText().insert(Math.max(0, etCss.getSelectionStart()), " { display: none !important; }\n"));
+        sheet.addView(snipRow);
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button btnCancel = makePillActionButton("Cancel", cSurfaceAlt(), cText());
+        btnCancel.setOnClickListener(v -> {
+            dialog.dismiss();
+            showStylishManagerDialog();
+        });
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        cLp.setMargins(0, 0, dp(6), 0);
+        footer.addView(btnCancel, cLp);
+
+        Button btnSave = makePillActionButton("✓ Save & Apply", cMint(), Color.BLACK);
+        btnSave.setOnClickListener(v -> {
+            String nm = etName.getText().toString().trim();
+            String hVal = etHost.getText().toString().trim();
+            String cssCode = etCss.getText().toString();
+            if ("domain".equals(scopeState[0]) && TextUtils.isEmpty(hVal)) {
+                Toast.makeText(this, "Enter target domain or switch to Global", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            upsertStylusStyle(existingId, nm, scopeState[0], hVal, cssCode, true);
+            Toast.makeText(this, "✓ CSS saved & applied!", Toast.LENGTH_SHORT).show();
+            dialog.dismiss();
+            showStylishManagerDialog();
+        });
+        footer.addView(btnSave, new LinearLayout.LayoutParams(0, dp(40), 1f));
+
+        sheet.addView(footer);
+        dialog.show();
+        Window sw = dialog.getWindow();
+        if (sw != null) {
+            sw.setBackgroundDrawable(new ColorDrawable(cSurface()));
+            sw.setGravity(Gravity.FILL);
+            sw.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        }
     }
 
     // =========================================================================
