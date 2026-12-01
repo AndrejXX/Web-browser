@@ -142,6 +142,13 @@
       (document.head || document.documentElement).appendChild(st);
     }
     st.textContent = cssText;
+    const pre = document.getElementById('__hud_pre_dark');
+    if (pre) pre.remove();
+    try {
+      if (window.HudBridge && typeof window.HudBridge.onDarkReady === 'function') {
+        window.HudBridge.onDarkReady();
+      }
+    } catch (e) {}
   }
   if (!isInternal && !isSubFrame && cfg.stylusCss) {
     applyStylusCss(cfg.stylusCss);
@@ -227,13 +234,27 @@
     if (embedObserver || !hudBlockEmbeds) return;
     const target = document.body || document.documentElement;
     if (!target) return;
+    let embedPending = [];
+    let embedScheduled = false;
     embedObserver = new MutationObserver(function(mutations) {
       if (!hudBlockEmbeds) return;
       for (let i = 0; i < mutations.length; i++) {
         const added = mutations[i].addedNodes;
         for (let j = 0; j < added.length; j++) {
-          if (added[j].nodeType === 1) sweepBlockedEmbeds(added[j]);
+          if (added[j].nodeType === 1) embedPending.push(added[j]);
         }
+      }
+      if (!embedScheduled && embedPending.length > 0) {
+        embedScheduled = true;
+        requestAnimationFrame(function() {
+          embedScheduled = false;
+          if (!hudBlockEmbeds) { embedPending = []; return; }
+          const batch = embedPending;
+          embedPending = [];
+          for (let k = 0; k < batch.length; k++) {
+            sweepBlockedEmbeds(batch[k]);
+          }
+        });
       }
     });
     embedObserver.observe(target, { childList: true, subtree: true });

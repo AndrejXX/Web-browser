@@ -521,6 +521,25 @@
       });
     }
 
+    window.__hudSetCustomPalette = function(p) {
+      if (!p || typeof p !== 'object') return;
+      const r = document.documentElement.style;
+      if (p.bg) r.setProperty('--bg', p.bg);
+      if (p.surface) r.setProperty('--surface', p.surface);
+      if (p.surfaceAlt) r.setProperty('--surface-alt', p.surfaceAlt);
+      if (p.border) r.setProperty('--border', p.border);
+      if (p.borderStrong) r.setProperty('--border-strong', p.borderStrong);
+      if (p.primary) r.setProperty('--primary', p.primary);
+      if (p.onPrimary) r.setProperty('--on-primary', p.onPrimary);
+      if (p.accent) r.setProperty('--accent-mint', p.accent);
+      if (p.secondary) r.setProperty('--secondary', p.secondary);
+      if (p.text) {
+        r.setProperty('--text', p.text);
+        r.setProperty('--text-soft', p.text);
+      }
+      if (p.muted) r.setProperty('--muted', p.muted);
+    };
+
     window.__hudSetUiTheme = function(isDark) {
       document.documentElement.setAttribute('data-ui-theme', isDark ? 'dark' : 'light');
     };
@@ -532,7 +551,7 @@
     window.__hudSetAdblockBadge = function(enabled) {
       const b = document.getElementById('shieldBadge');
       if (!b) return;
-      b.textContent = enabled ? '⊘ AdBlock ON' : '⊘ AdBlock OFF';
+      b.textContent = enabled ? '🛡 AdBlock ON' : '🛡 AdBlock OFF';
       b.classList.toggle('off', !enabled);
     };
 
@@ -542,6 +561,7 @@
           const st = JSON.parse(window.HudBridge.getUiState());
           window.__hudSetUiTheme(Boolean(st.darkTheme));
           window.__hudSetDarkStyle(st.darkBgStyle || 'gray');
+          if (st.palette) window.__hudSetCustomPalette(st.palette);
           window.__hudSetAdblockBadge(Boolean(st.globalAdblock));
         }
       } catch (e) {}
