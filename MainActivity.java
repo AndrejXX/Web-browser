@@ -8976,7 +8976,12 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 });
                 break;
             case "font_size":
-                addFontSizeControlRow(list);
+                addMinimalListRow(list, "Aa", lbl, textZoomPercent + "%", v -> {
+                    textZoomPercent = textZoomPercent >= 130 ? 100 : (textZoomPercent + 10);
+                    applyTextZoomToAllTabs();
+                    Toast.makeText(this, "Font size: " + textZoomPercent + "%", Toast.LENGTH_SHORT).show();
+                    if (onRefreshMenu != null) onRefreshMenu.run();
+                });
                 break;
             case "grid_icon_size":
                 addGridIconSizeControlRow(list, onRefreshMenu);
