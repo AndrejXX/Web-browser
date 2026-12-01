@@ -7879,7 +7879,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                             addMinimalSectionLabel(list, "SETTINGS & SYSTEM");
                         }
                     }
-                    bindMinimalListItem(list, id, tab, host, hasHost, customBlockedCount, dialog);
+                    bindMinimalListItem(list, id, tab, host, hasHost, customBlockedCount, dialog, renderMenu[0]);
                 }
             }
 
@@ -8592,7 +8592,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             String host,
             boolean hasHost,
             int customBlockedCount,
-            AlertDialog dialog
+            AlertDialog dialog,
+            Runnable onRefreshMenu
     ) {
         switch (id) {
             case "bookmarks":
@@ -8656,7 +8657,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 addFontSizeControlRow(list);
                 break;
             case "grid_icon_size":
-                addGridIconSizeControlRow(list, renderMenu[0]);
+                addGridIconSizeControlRow(list, onRefreshMenu);
                 break;
             case "block_embeds":
                 addMinimalSwitchRow(list, "⊞", "Block applets/embeds", globalBlockEmbeds, checked -> {
