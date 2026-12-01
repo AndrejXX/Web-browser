@@ -163,11 +163,11 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             "back", "home", "url", "embeds", "js", "bookmarks", "history", "downloads",
             "offline", "find", "translate", "adblock", "darken", "googlebot",
             "fullscreen", "onehand", "timer", "ip_whois", "clear_urls", "site_notes",
-            "consent_matic", "single_file", "stylus", "stylus", "tabs", "menu"
+            "consent_matic", "single_file", "stylus", "tabs", "menu"
     );
 
     private static final List<String> DEFAULT_MENU_TOP_ORDER = Arrays.asList(
-            "forward", "refresh", "home", "bookmark", "find",
+            "back", "forward", "refresh", "home", "bookmark", "find",
             "adblock", "translate", "desktop", "history",
             "fullscreen", "onehand", "picker", "googlebot",
             "timer", "ip_whois", "clear_urls", "site_notes",
@@ -7407,6 +7407,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private String menuTopIconFor(String id, boolean bookmarked) {
         switch (id) {
+            case "back": return "←\uFE0E";
             case "forward": return "→\uFE0E";
             case "refresh": return "↻\uFE0E";
             case "home": return "⌂";
@@ -7433,6 +7434,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private String menuTopLabelFor(String id, boolean bookmarked) {
         switch (id) {
+            case "back": return "Back";
             case "forward": return "Forward";
             case "refresh": return "Refresh";
             case "home": return "Home";
@@ -7500,6 +7502,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private String menuListIconFor(String id) {
         switch (id) {
+            case "back": return "←\uFE0E";
             case "bookmarks": return "★\uFE0E";
             case "downloads": return "↓";
             case "offline_pages": return "▤";
@@ -7547,6 +7550,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private String menuListLabelFor(String id) {
         switch (id) {
+            case "back": return "Back";
             case "bookmarks": return "Bookmarks";
             case "downloads": return "Downloads";
             case "offline_pages": return "Offline pages";
@@ -8034,8 +8038,14 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             boolean googlebotActive
     ) {
         switch (id) {
+            case "back":
+                addMinimalTopAction(parent, "←\uFE0E", "Back", v -> {
+                    dialog.dismiss();
+                    triggerBackAction();
+                });
+                break;
             case "forward":
-                addMinimalTopAction(parent, "→", "Forward", v -> {
+                addMinimalTopAction(parent, "→\uFE0E", "Forward", v -> {
                     dialog.dismiss();
                     triggerForwardAction();
                 });
@@ -8200,6 +8210,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         String icon = menuTopIconFor(id, false);
         String label = menuTopLabelFor(id, false);
         switch (id) {
+            case "back":
+                addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); triggerBackAction(); });
+                break;
             case "bookmarks":
                 addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); returnToMenuOnClose = true; showBookmarksDialog(); });
                 break;
@@ -9012,40 +9025,48 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         }
     }
 
+    private float uniformGridIconSp(String icon, float scale) {
+        String plain = icon == null ? "" : icon.replace("\uFE0E", "").replace("\uFE0F", "");
+        // Multi-letter text badges like "Aあ" or "JS" get slightly compact sp so width matches single glyphs
+        boolean isTextPair = "Aあ".equals(plain) || "JS".equals(plain) || "Aa".equals(plain);
+        float baseSp = isTextPair ? 13.5f : 16f;
+        return baseSp * scale;
+    }
+
     private void addMinimalTopToggle(LinearLayout parent, String icon, String label, boolean active, View.OnClickListener click) {
         float scale = gridIconScalePercent / 100f;
         int padV = Math.max(dp(2), Math.round(dp(5) * scale));
-        int padH = dp(2);
+        int iconBoxH = Math.max(dp(18), Math.round(dp(24) * scale));
 
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER);
-        col.setPadding(padH, padV, padH, padV);
+        col.setPadding(dp(2), padV, dp(2), padV);
         col.setClickable(true);
         col.setFocusable(true);
         col.setOnClickListener(click);
 
         TextView tvIcon = new TextView(this);
         tvIcon.setText(icon);
-        boolean isShield = "🛡".equals(icon);
         tvIcon.setTextColor(active ? cMint() : cMuted());
-        tvIcon.setAlpha(active ? 1.0f : 0.62f);
-        float baseIconSp = (icon.length() > 1 && !isShield) ? 13.5f : 17.5f;
-        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, baseIconSp * scale);
+        tvIcon.setAlpha(active ? 1.0f : 0.68f);
+        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, uniformGridIconSp(icon, scale));
         tvIcon.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        tvIcon.setIncludeFontPadding(false);
         tvIcon.setGravity(Gravity.CENTER);
-        col.addView(tvIcon);
+        col.addView(tvIcon, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, iconBoxH));
 
         TextView tvLabel = new TextView(this);
         tvLabel.setText(label);
         tvLabel.setTextColor(active ? cMint() : cMuted());
         tvLabel.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(8f, 10f * scale));
+        tvLabel.setIncludeFontPadding(false);
         tvLabel.setGravity(Gravity.CENTER);
         tvLabel.setSingleLine(true);
         tvLabel.setEllipsize(TextUtils.TruncateAt.END);
         tvLabel.setPadding(0, Math.max(dp(2), Math.round(dp(3) * scale)), 0, 0);
-        col.addView(tvLabel);
+        col.addView(tvLabel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         colLp.setMargins(dp(2), 0, dp(2), 0);
@@ -9055,12 +9076,12 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private void addMinimalTopAction(LinearLayout parent, String icon, String label, View.OnClickListener click) {
         float scale = gridIconScalePercent / 100f;
         int padV = Math.max(dp(2), Math.round(dp(5) * scale));
-        int padH = dp(2);
+        int iconBoxH = Math.max(dp(18), Math.round(dp(24) * scale));
 
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER);
-        col.setPadding(padH, padV, padH, padV);
+        col.setPadding(dp(2), padV, dp(2), padV);
         col.setClickable(true);
         col.setFocusable(true);
         col.setOnClickListener(click);
@@ -9068,20 +9089,21 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         TextView tvIcon = new TextView(this);
         tvIcon.setText(icon);
         tvIcon.setTextColor(cSecondary());
-        float baseIconSp = icon.length() > 1 ? 13.5f : 17.5f;
-        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, baseIconSp * scale);
+        tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, uniformGridIconSp(icon, scale));
+        tvIcon.setIncludeFontPadding(false);
         tvIcon.setGravity(Gravity.CENTER);
-        col.addView(tvIcon);
+        col.addView(tvIcon, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, iconBoxH));
 
         TextView tvLabel = new TextView(this);
         tvLabel.setText(label);
         tvLabel.setTextColor(cMuted());
         tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(8f, 10f * scale));
+        tvLabel.setIncludeFontPadding(false);
         tvLabel.setGravity(Gravity.CENTER);
         tvLabel.setSingleLine(true);
         tvLabel.setEllipsize(TextUtils.TruncateAt.END);
         tvLabel.setPadding(0, Math.max(dp(2), Math.round(dp(3) * scale)), 0, 0);
-        col.addView(tvLabel);
+        col.addView(tvLabel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         colLp.setMargins(dp(2), 0, dp(2), 0);
