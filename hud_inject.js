@@ -161,7 +161,7 @@
   // 2b. EMBEDDED APPLETS / WIDGETS BLOCKER (PRESERVES VIDEO PLAYERS)
   // ---------------------------------------------------------------------------
   let hudBlockEmbeds = Boolean(cfg.blockEmbeds) && !isInternal && !isSubFrame;
-  const VIDEO_EMBED_ALLOW_RE = /(youtube\.com|youtube-nocookie\.com|youtu\.be|vimeo\.com|player\.vimeo\.com|dailymotion\.com|twitch\.tv|player\.twitch\.tv|streamable\.com|rumble\.com|vidyard\.com|jwplatform\.com|brightcove|spotify\.com|soundcloud\.com|facebook\.com\/plugins\/video)/i;
+  const VIDEO_EMBED_ALLOW_RE = /(youtube\.com|youtube-nocookie\.com|youtu\.be|vimeo\.com|player\.vimeo\.com|dailymotion\.com|twitch\.tv|player\.twitch\.tv|streamable\.com|rumble\.com|vidyard\.com|jwplatform\.com|jwplayer\.com|jwpcdn\.com|brid\.tv|index\.hr|cloudflarestream\.com|videodelivery\.net|vjs\.zencdn\.net|b-cdn\.net|brightcove|spotify\.com|soundcloud\.com|facebook\.com\/plugins\/video)/i;
   let embedObserver = null;
 
   function ensureEmbedBlockerStyle(enabled) {
@@ -422,6 +422,73 @@
         }
       } catch (e) {}
     }, 550);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3d. HTML5 VIDEO PLAYER & NATIVE CONTROLS ENABLER (INDEX.HR & NEWS PORTALS)
+  // ---------------------------------------------------------------------------
+  if (!isInternal) {
+    function hasVisibleCustomControls(video) {
+      try {
+        const wrap = video.closest('.video-js, .jwplayer, .plyr, .brid, [class*="brid"], [class*="player"], [id*="brid"], [id*="player"]') || video.parentElement;
+        if (!wrap) return false;
+        const ctrl = wrap.querySelector('.vjs-control-bar, .jw-controls, .plyr__controls, .brid-controls, [class*="control-bar"], [class*="controls"]');
+        if (ctrl) {
+          const st = getComputedStyle(ctrl);
+          const r = ctrl.getBoundingClientRect();
+          if (st.display !== 'none' && st.visibility !== 'hidden' && r.height >= 18 && r.width >= 80) {
+            return true;
+          }
+        }
+      } catch (e) {}
+      return false;
+    }
+
+    function ensureVideoUsable(video) {
+      if (!video || video.tagName !== 'VIDEO') return;
+      try {
+        video.setAttribute('playsinline', '');
+        video.setAttribute('webkit-playsinline', '');
+        video.style.setProperty('pointer-events', 'auto', 'important');
+        video.style.setProperty('visibility', 'visible', 'important');
+        video.style.setProperty('opacity', '1', 'important');
+        if (!video.controls && !hasVisibleCustomControls(video)) {
+          video.controls = true;
+          video.setAttribute('controls', 'controls');
+        }
+        // Unblock silent invisible overlay shields sitting on top of the video
+        const p = video.parentElement;
+        if (p) {
+          const siblings = p.children;
+          for (let i = 0; i < siblings.length; i++) {
+            const sib = siblings[i];
+            if (sib === video || sib.tagName === 'BUTTON') continue;
+            const txt = (sib.innerText || '').trim();
+            const hasPlayIcon = sib.querySelector('svg, img, button, [class*="play"]');
+            if (!txt && !hasPlayIcon) {
+              const cs = getComputedStyle(sib);
+              if ((cs.position === 'absolute' || cs.position === 'fixed') && cs.pointerEvents !== 'none') {
+                sib.style.setProperty('pointer-events', 'none', 'important');
+              }
+            }
+          }
+        }
+      } catch (e) {}
+    }
+
+    function sweepPageVideos() {
+      try {
+        const vids = document.querySelectorAll('video');
+        for (let i = 0; i < vids.length; i++) {
+          ensureVideoUsable(vids[i]);
+        }
+      } catch (e) {}
+    }
+
+    document.addEventListener('DOMContentLoaded', sweepPageVideos, { once: true });
+    window.addEventListener('load', sweepPageVideos, { once: true });
+    setTimeout(sweepPageVideos, 900);
+    setTimeout(sweepPageVideos, 2500);
   }
 
   // ---------------------------------------------------------------------------
@@ -1431,7 +1498,7 @@
     const parts = [];
     let cur = el;
     let depth = 0;
-    while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement && depth < 4) {
+    while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement && depth < 6) {
       let part = cur.tagName.toLowerCase();
       if (cur.id && /^[a-zA-Z][\w-]{1,50}$/.test(cur.id)) {
         parts.unshift('#' + CSS.escape(cur.id));
@@ -1447,8 +1514,8 @@
       }
       if (cur.parentElement) {
         const sameTag = Array.from(cur.parentElement.children).filter(ch => ch.tagName === cur.tagName);
-        if (sameTag.length > 1) {
-          const idx = sameTag.indexOf(cur) + 1;
+        const idx = sameTag.indexOf(cur) + 1;
+        if (sameTag.length > 1 || depth === 0) {
           part += ':nth-of-type(' + idx + ')';
         }
       }
@@ -1717,6 +1784,7 @@
   // ---------------------------------------------------------------------------
   let pickerActive = false;
   let pickedEl = null;
+  let pickerHistoryStack = [];
   let pickerBox = null;
   let pickerBar = null;
   let pickerCss = null;
@@ -1724,11 +1792,18 @@
   let pickerTouchY = 0;
   let pickerTouchMoved = false;
   let pickerHandledTouchAt = 0;
+  let pickerArmedAt = 0;
 
   function updatePickerHighlight() {
     if (!pickerBox) return;
+    const blockBtn = document.getElementById('__hp_block');
+    if (blockBtn) {
+      blockBtn.style.opacity = pickedEl ? '1' : '0.45';
+    }
     if (!pickedEl || !pickedEl.isConnected) {
       pickerBox.style.display = 'none';
+      const infoEmpty = document.getElementById('__hud_picker_info');
+      if (infoEmpty) infoEmpty.textContent = 'Tap an element to select';
       return;
     }
     const r = pickedEl.getBoundingClientRect();
@@ -1741,8 +1816,9 @@
     const info = document.getElementById('__hud_picker_info');
     if (info) {
       const tagPrefix = pickedEl.tagName === 'IFRAME' ? '[APPLET] ' : '';
+      const dims = ' (' + Math.round(r.width) + '×' + Math.round(r.height) + ')';
       const sel = tagPrefix + buildCssSelector(pickedEl);
-      info.textContent = sel.length > 42 ? sel.slice(0, 42) + '...' : sel;
+      info.textContent = (sel.length > 34 ? sel.slice(0, 34) + '…' : sel) + dims;
     }
   }
 
@@ -1770,14 +1846,14 @@
 
   function pickElementAt(clientX, clientY) {
     if (!pickerActive) return;
-    // 1. Check embedded applets (iframe/embed/object) first because pointer-events:none bypasses elementFromPoint
+    pickerArmedAt = Date.now() + 280;
+    pickerHistoryStack = [];
     const appletHit = findAppletAtPoint(clientX, clientY);
     if (appletHit) {
       pickedEl = appletHit;
       updatePickerHighlight();
       return;
     }
-    // 2. Fallback to standard DOM element (keeps Shadow host intact if it's a Web Component)
     let hit = null;
     try {
       hit = document.elementFromPoint(clientX, clientY);
@@ -1810,7 +1886,7 @@
 
   function onPickerTouchEnd(e) {
     if (!pickerActive || isInsidePickerBar(e.target)) return;
-    if (pickerTouchMoved) return; // allow normal page scrolling
+    if (pickerTouchMoved) return;
     if (e.changedTouches && e.changedTouches.length > 0) {
       e.preventDefault();
       e.stopPropagation();
@@ -1820,12 +1896,19 @@
     }
   }
 
+  function onPickerBlockSyntheticEvent(e) {
+    if (!pickerActive || isInsidePickerBar(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+  }
+
   function onPickerClick(e) {
     if (!pickerActive || isInsidePickerBar(e.target)) return;
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();
-    if (Date.now() - pickerHandledTouchAt < 450) return;
+    if (Date.now() - pickerHandledTouchAt < 500) return;
     pickElementAt(e.clientX, e.clientY);
   }
 
@@ -1836,9 +1919,14 @@
   window.__hudStopPicker = function() {
     pickerActive = false;
     pickedEl = null;
+    pickerHistoryStack = [];
     window.removeEventListener('touchstart', onPickerTouchStart, true);
     window.removeEventListener('touchmove', onPickerTouchMove, true);
     window.removeEventListener('touchend', onPickerTouchEnd, true);
+    window.removeEventListener('pointerdown', onPickerBlockSyntheticEvent, true);
+    window.removeEventListener('pointerup', onPickerBlockSyntheticEvent, true);
+    window.removeEventListener('mousedown', onPickerBlockSyntheticEvent, true);
+    window.removeEventListener('mouseup', onPickerBlockSyntheticEvent, true);
     window.removeEventListener('click', onPickerClick, true);
     window.removeEventListener('scroll', onPickerScroll, true);
     if (pickerCss) { pickerCss.remove(); pickerCss = null; }
@@ -1851,8 +1939,9 @@
     if (pickerActive) { window.__hudStopPicker(); return; }
     pickerActive = true;
     pickedEl = null;
+    pickerHistoryStack = [];
+    pickerArmedAt = Date.now() + 300;
 
-    // Prevent iframes/applets from swallowing taps and outline them subtly so they are easy to spot
     pickerCss = document.createElement('style');
     pickerCss.id = '__hud_picker_css';
     pickerCss.textContent =
@@ -1866,40 +1955,54 @@
     pickerBox.id = '__hud_picker_box';
     pickerBox.style.cssText =
       'position:fixed;z-index:2147483646;pointer-events:none;display:none;' +
-      'border:2px solid #34d399;background:rgba(52,211,153,0.18);border-radius:4px;box-sizing:border-box;';
+      'border:2px solid #34d399;background:rgba(52,211,153,0.22);border-radius:4px;box-sizing:border-box;';
     document.documentElement.appendChild(pickerBox);
 
     pickerBar = document.createElement('div');
     pickerBar.id = '__hud_picker_bar';
     pickerBar.style.cssText =
-      'position:fixed;top:8px;left:8px;right:8px;z-index:2147483647;' +
+      'position:fixed;bottom:12px;left:10px;right:10px;z-index:2147483647;' +
       'background:#0a0a0a;border:1px solid #4a4e56;border-radius:14px;padding:10px;' +
-      'font-family:-apple-system,Roboto,sans-serif;color:#c8ccd0;box-shadow:0 10px 30px rgba(0,0,0,0.9);';
+      'font-family:-apple-system,Roboto,sans-serif;color:#c8ccd0;box-shadow:0 10px 30px rgba(0,0,0,0.92);';
 
     pickerBar.innerHTML =
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">' +
-        '<span style="font-size:12px;font-weight:900;color:#34d399;letter-spacing:0.08em;">ELEMENT BLOCKER</span>' +
-        '<span id="__hud_picker_info" style="font-size:10px;color:#8b929e;font-family:monospace;">Tap element or applet</span>' +
+        '<span style="font-size:11.5px;font-weight:900;color:#34d399;letter-spacing:0.08em;">ELEMENT BLOCKER</span>' +
+        '<span id="__hud_picker_info" style="font-size:10px;color:#a3a8b0;font-family:monospace;">Tap an element to select</span>' +
       '</div>' +
-      '<div style="display:grid;grid-template-columns:1fr 1.2fr 1fr 1fr;gap:6px;">' +
-        '<button id="__hp_parent" style="height:32px;border-radius:999px;border:1px solid #4a4e56;background:#161618;color:#c8ccd0;font-size:11px;font-weight:800;">Broader ↑</button>' +
-        '<button id="__hp_block" style="height:32px;border-radius:999px;border:none;background:#e05252;color:#ffffff;font-size:11px;font-weight:900;">Block</button>' +
-        '<button id="__hp_undo" style="height:32px;border-radius:999px;border:1px solid #4a4e56;background:#161618;color:#a3a8b0;font-size:11px;font-weight:800;">Undo</button>' +
-        '<button id="__hp_done" style="height:32px;border-radius:999px;border:none;background:#c8ccd0;color:#000000;font-size:11px;font-weight:900;">Done</button>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr 1.2fr 0.9fr 0.9fr;gap:5px;">' +
+        '<button id="__hp_parent" type="button" style="height:33px;border-radius:999px;border:1px solid #4a4e56;background:#161618;color:#c8ccd0;font-size:10.5px;font-weight:800;">Broader ↑</button>' +
+        '<button id="__hp_child" type="button" style="height:33px;border-radius:999px;border:1px solid #4a4e56;background:#161618;color:#c8ccd0;font-size:10.5px;font-weight:800;">Narrower ↓</button>' +
+        '<button id="__hp_block" type="button" style="height:33px;border-radius:999px;border:none;background:#e05252;color:#ffffff;font-size:11px;font-weight:900;opacity:0.45;">Block</button>' +
+        '<button id="__hp_undo" type="button" style="height:33px;border-radius:999px;border:1px solid #4a4e56;background:#161618;color:#a3a8b0;font-size:10.5px;font-weight:800;">Undo</button>' +
+        '<button id="__hp_done" type="button" style="height:33px;border-radius:999px;border:none;background:#c8ccd0;color:#000000;font-size:10.5px;font-weight:900;">Done</button>' +
       '</div>';
 
     document.documentElement.appendChild(pickerBar);
 
     document.getElementById('__hp_parent').onclick = function(ev) {
+      ev.preventDefault();
       ev.stopPropagation();
       if (pickedEl && pickedEl.parentElement && pickedEl.parentElement !== document.body && pickedEl.parentElement !== document.documentElement) {
+        pickerHistoryStack.push(pickedEl);
         pickedEl = pickedEl.parentElement;
         updatePickerHighlight();
       }
     };
 
-    document.getElementById('__hp_block').onclick = function(ev) {
+    document.getElementById('__hp_child').onclick = function(ev) {
+      ev.preventDefault();
       ev.stopPropagation();
+      if (pickerHistoryStack.length > 0) {
+        pickedEl = pickerHistoryStack.pop();
+        updatePickerHighlight();
+      }
+    };
+
+    document.getElementById('__hp_block').onclick = function(ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (Date.now() < pickerArmedAt) return;
       if (!pickedEl) return;
       const targetEl = pickedEl;
       const sel = buildCssSelector(targetEl);
@@ -1917,10 +2020,12 @@
         } catch (err) {}
       }
       pickedEl = null;
+      pickerHistoryStack = [];
       updatePickerHighlight();
     };
 
     document.getElementById('__hp_undo').onclick = function(ev) {
+      ev.preventDefault();
       ev.stopPropagation();
       if (window.HudBridge && typeof window.HudBridge.undoBlockedSelector === 'function') {
         try {
@@ -1931,6 +2036,7 @@
     };
 
     document.getElementById('__hp_done').onclick = function(ev) {
+      ev.preventDefault();
       ev.stopPropagation();
       window.__hudStopPicker();
     };
@@ -1938,6 +2044,10 @@
     window.addEventListener('touchstart', onPickerTouchStart, { capture: true, passive: true });
     window.addEventListener('touchmove', onPickerTouchMove, { capture: true, passive: true });
     window.addEventListener('touchend', onPickerTouchEnd, { capture: true, passive: false });
+    window.addEventListener('pointerdown', onPickerBlockSyntheticEvent, true);
+    window.addEventListener('pointerup', onPickerBlockSyntheticEvent, true);
+    window.addEventListener('mousedown', onPickerBlockSyntheticEvent, true);
+    window.addEventListener('mouseup', onPickerBlockSyntheticEvent, true);
     window.addEventListener('click', onPickerClick, true);
     window.addEventListener('scroll', onPickerScroll, { capture: true, passive: true });
   };
