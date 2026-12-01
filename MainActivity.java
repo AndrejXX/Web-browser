@@ -11588,6 +11588,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         }
     }
 
+    private interface StringCallback {
+        void onString(String value);
+    }
+
     private void showRenameStylerSchemeDialog(final boolean isBrowserMode, final String schemeId, String currentName, final StringCallback onRenamed) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
