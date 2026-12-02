@@ -1912,7 +1912,7 @@
       const el = document.elementFromPoint(cssX, cssY);
       if (!el || isHudOwnEl(el)) return JSON.stringify({});
 
-      const linkEl = el.closest ? el.closest('a[href]') : null;
+      let linkEl = el.closest ? el.closest('a[href]') : null;
       let imgEl = el.tagName === 'IMG' ? el : (el.closest ? el.closest('img') : null);
       if (!imgEl && el.querySelector) {
         const innerImg = el.querySelector('img');
@@ -1921,6 +1921,32 @@
           if (cssX >= ir.left - 8 && cssX <= ir.right + 8 && cssY >= ir.top - 8 && cssY <= ir.bottom + 8) {
             imgEl = innerImg;
           }
+        }
+      }
+      if (!linkEl && imgEl && imgEl.closest) {
+        linkEl = imgEl.closest('a[href]');
+      }
+      if (!linkEl && (imgEl || el.tagName === 'IMG' || el.tagName === 'PICTURE' || el.tagName === 'FIGURE')) {
+        let cur = (imgEl || el).parentElement;
+        for (let depth = 0; depth < 3 && cur && cur !== document.body && cur !== document.documentElement; depth++) {
+          const cr = cur.getBoundingClientRect();
+          if (cr.height > 260) break;
+          const cardLinks = cur.querySelectorAll('a[href]');
+          const uniqueHrefs = new Set();
+          let firstAnchor = null;
+          for (let li = 0; li < cardLinks.length; li++) {
+            const a = cardLinks[li];
+            const h = (a.href || '').trim();
+            if (h && /^https?:\/\//i.test(h)) {
+              uniqueHrefs.add(h);
+              if (!firstAnchor) firstAnchor = a;
+            }
+          }
+          if (uniqueHrefs.size === 1 && firstAnchor) {
+            linkEl = firstAnchor;
+            break;
+          }
+          cur = cur.parentElement;
         }
       }
 

@@ -3490,6 +3490,20 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         }
     }
 
+    private BrowserTab createWindowTab(boolean incognito, String parentHost) {
+        BrowserTab tab = new BrowserTab();
+        tab.incognito = incognito;
+        tab.url = "";
+        tab.title = incognito ? "Incognito" : "Loading...";
+        ensureTabWebView(tab);
+        if (!TextUtils.isEmpty(parentHost)) {
+            applyPerSiteSettingsBeforeLoad(tab, parentHost);
+        }
+        tabs.add(tab);
+        selectTab(tabs.size() - 1);
+        return tab;
+    }
+
     @SuppressLint({"SetJavaScriptEnabled", "ClickableViewAccessibility"})
     private void ensureTabWebView(final BrowserTab tab) {
         if (tab == null || tab.webView != null) return;
@@ -3621,6 +3635,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.ROOT) : "";
                 if ("magnet".equals(scheme)) {
                     openMagnetLink(uri);
+                    if (TextUtils.isEmpty(tab.url) && tabs.size() > 1) {
+                        int idx = tabs.indexOf(tab);
+                        if (idx >= 0) closeTab(idx);
+                    }
                     return true;
                 }
                 if ("http".equals(scheme) || "https".equals(scheme) || "file".equals(scheme)) {
@@ -3801,16 +3819,57 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     return false;
                 }
                 WebView.HitTestResult res = view.getHitTestResult();
+                int hitType = res != null ? res.getType() : WebView.HitTestResult.UNKNOWN_TYPE;
                 String extra = res != null ? res.getExtra() : null;
-                if (!TextUtils.isEmpty(extra) && extra.toLowerCase(Locale.ROOT).startsWith("magnet:")) {
+                if (hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE
+                        && !TextUtils.isEmpty(extra)
+                        && extra.toLowerCase(Locale.ROOT).startsWith("magnet:")) {
                     openMagnetLink(Uri.parse(extra));
                     return true;
                 }
-                if (!TextUtils.isEmpty(extra) && (extra.startsWith("http://") || extra.startsWith("https://"))) {
+                if (resultMsg != null && resultMsg.obj instanceof WebView.WebViewTransport) {
+                    BrowserTab newTab = createWindowTab(tab.incognito, extractHost(tab.url));
+                    if (newTab != null && newTab.webView != null) {
+                        WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                        transport.setWebView(newTab.webView);
+                        resultMsg.sendToTarget();
+                        return true;
+                    }
+                }
+                // Fallback when WebViewTransport is unavailable: NEVER use getExtra() for SRC_IMAGE_ANCHOR_TYPE (that's the thumbnail image URL!)
+                if (hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE
+                        && !TextUtils.isEmpty(extra)
+                        && (extra.startsWith("http://") || extra.startsWith("https://"))) {
                     createNewTab(extra, tab.incognito, true);
                     return true;
                 }
+                if (hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
+                    Handler hrefHandler = new Handler(Looper.getMainLooper()) {
+                        @Override
+                        public void handleMessage(Message msg) {
+                            Bundle b = msg.getData();
+                            String anchorUrl = b != null ? b.getString("url") : null;
+                            if (!TextUtils.isEmpty(anchorUrl)) {
+                                if (anchorUrl.toLowerCase(Locale.ROOT).startsWith("magnet:")) {
+                                    openMagnetLink(Uri.parse(anchorUrl));
+                                } else if (anchorUrl.startsWith("http://") || anchorUrl.startsWith("https://")) {
+                                    createNewTab(anchorUrl, tab.incognito, true);
+                                }
+                            }
+                        }
+                    };
+                    view.requestFocusNodeHref(hrefHandler.obtainMessage());
+                    return true;
+                }
                 return false;
+            }
+
+            @Override
+            public void onCloseWindow(WebView window) {
+                int idx = tabs.indexOf(tab);
+                if (idx >= 0 && tabs.size() > 1) {
+                    closeTab(idx);
+                }
             }
 
             @Override
@@ -4178,19 +4237,53 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             return false; // Let standard Android text selection work on regular text!
         }
 
-        float density = getResources().getDisplayMetrics().density;
-        float cssX = lastWebTouchX / Math.max(1f, density);
-        float cssY = lastWebTouchY / Math.max(1f, density);
+        @SuppressWarnings("deprecation")
+        float scale = tab.webView.getScale();
+        if (scale <= 0.1f) {
+            scale = getResources().getDisplayMetrics().density;
+        }
+        final float cssX = lastWebTouchX / Math.max(1f, scale);
+        final float cssY = lastWebTouchY / Math.max(1f, scale);
 
-        final String fallbackLink = (hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE) ? hitExtra : "";
-        final String fallbackImg = (hitType == WebView.HitTestResult.IMAGE_TYPE || hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) ? hitExtra : "";
+        final String initialFallbackLink = (hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE) ? hitExtra : "";
+        final String initialFallbackImg = (hitType == WebView.HitTestResult.IMAGE_TYPE || hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) ? hitExtra : "";
         final boolean wasUnknownHit = (hitType == WebView.HitTestResult.UNKNOWN_TYPE);
 
+        if (hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
+            Handler hrefHandler = new Handler(Looper.getMainLooper()) {
+                @Override
+                public void handleMessage(Message msg) {
+                    Bundle b = msg.getData();
+                    String anchorUrl = b != null ? b.getString("url", "") : "";
+                    String anchorTitle = b != null ? b.getString("title", "") : "";
+                    String imgSrc = b != null ? b.getString("src", "") : "";
+                    String resolvedImg = !TextUtils.isEmpty(imgSrc) ? imgSrc : initialFallbackImg;
+                    inspectAndShowLongPressMenu(tab, cssX, cssY, anchorUrl, anchorTitle, resolvedImg, false);
+                }
+            };
+            tab.webView.requestFocusNodeHref(hrefHandler.obtainMessage());
+            return true;
+        }
+
+        inspectAndShowLongPressMenu(tab, cssX, cssY, initialFallbackLink, "", initialFallbackImg, wasUnknownHit);
+        return !wasUnknownHit;
+    }
+
+    private void inspectAndShowLongPressMenu(
+            BrowserTab tab,
+            float cssX,
+            float cssY,
+            final String fallbackLink,
+            final String fallbackTitle,
+            final String fallbackImg,
+            final boolean wasUnknownHit
+    ) {
+        if (tab == null || tab.webView == null) return;
         tab.webView.evaluateJavascript(
                 "(typeof window.__hudInspectPoint==='function')?window.__hudInspectPoint(" + cssX + "," + cssY + "):'{}'",
                 val -> {
                     String linkUrl = fallbackLink;
-                    String linkText = "";
+                    String linkText = fallbackTitle;
                     String linkSelector = "";
                     String imageUrl = fallbackImg;
                     String imageAlt = "";
@@ -4204,7 +4297,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                             String decoded = new JSONArray("[" + val + "]").getString(0);
                             JSONObject o = new JSONObject(decoded);
                             if (!TextUtils.isEmpty(o.optString("linkUrl"))) linkUrl = o.optString("linkUrl");
-                            linkText = o.optString("linkText", "");
+                            if (!TextUtils.isEmpty(o.optString("linkText"))) linkText = o.optString("linkText", "");
                             linkSelector = o.optString("linkSelector", "");
                             if (!TextUtils.isEmpty(o.optString("imageUrl"))) imageUrl = o.optString("imageUrl");
                             imageAlt = o.optString("imageAlt", "");
@@ -4231,7 +4324,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     }
                 }
         );
-        return !wasUnknownHit;
     }
 
     private void showLongPressContextMenu(
