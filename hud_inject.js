@@ -113,6 +113,7 @@
       clearUrlsEnabled: true,
       consentMaticEnabled: true,
       consentMaticMode: 'reject',
+      adblockEnabled: true,
       youtubeAdSkipEnabled: true,
       hideGoogleAi: true
     };
@@ -205,6 +206,74 @@
   }
   if (!isInternal && !isSubFrame && cfg.adFilterCss && cfg.adFilterCss.length > 0) {
     applyAdFilterCss(cfg.adFilterCss);
+  }
+  if (!isInternal && !isSubFrame && cfg.adblockEnabled) {
+    const builtinAdCss = document.createElement('style');
+    builtinAdCss.id = '__hud_builtin_ad_css';
+    builtinAdCss.textContent = [
+      'ins.adsbygoogle',
+      '[id^="div-gpt-ad"]',
+      '[data-google-query-id]',
+      '[data-ad-slot]',
+      '[data-ad-unit]',
+      'iframe[src*="doubleclick.net"]',
+      'iframe[src*="googlesyndication.com"]',
+      'iframe[src*="safeframe"]',
+      'iframe[id^="google_ads_iframe"]',
+      '.adsbygoogle',
+      '.ad-banner',
+      '.banner-ad',
+      '.adsbox',
+      '.ad-container:not(:has(video))',
+      '.ad-wrapper:not(:has(video))',
+      'div[id^="ad-slot-"]',
+      'div[id^="ad_slot_"]'
+    ].join(', ') + ' { display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; max-height: 0 !important; overflow: hidden !important; pointer-events: none !important; }';
+    (document.head || document.documentElement).appendChild(builtinAdCss);
+
+    function collapseLateAdSlots(root) {
+      const scope = root && root.querySelectorAll ? root : document;
+      try {
+        const adNodes = scope.querySelectorAll(
+          'ins.adsbygoogle, [id^="div-gpt-ad"], [data-google-query-id], [data-ad-slot], iframe[src*="doubleclick.net"], iframe[src*="googlesyndication.com"], iframe[src*="safeframe"], iframe[id^="google_ads_iframe"]'
+        );
+        for (let i = 0; i < adNodes.length; i++) {
+          const n = adNodes[i];
+          if (!n || n.getAttribute('data-hud-ad-collapsed') === '1') continue;
+          n.setAttribute('data-hud-ad-collapsed', '1');
+          n.style.setProperty('display', 'none', 'important');
+          const p = n.parentElement;
+          if (p && p !== document.body && p !== document.documentElement) {
+            const pCls = ((typeof p.className === 'string' ? p.className : '') + ' ' + (p.id || '')).toLowerCase();
+            if (/(^|[-_\s])(ad|ads|advert|banner|promo|sponsor|gpt|dfp)([-_\s]|$)/.test(pCls) && !p.querySelector('article, p, video, h1, h2, h3')) {
+              p.style.setProperty('display', 'none', 'important');
+            }
+          }
+        }
+      } catch (e) {}
+    }
+
+    let adSweepQueued = false;
+    const adDomObserver = new MutationObserver(function() {
+      if (adSweepQueued) return;
+      adSweepQueued = true;
+      requestAnimationFrame(function() {
+        adSweepQueued = false;
+        collapseLateAdSlots(document.body || document.documentElement);
+      });
+    });
+
+    document.addEventListener('DOMContentLoaded', function() {
+      collapseLateAdSlots(document.body);
+      if (document.body) {
+        adDomObserver.observe(document.body, { childList: true, subtree: true });
+      }
+    }, { once: true });
+    window.addEventListener('load', function() {
+      collapseLateAdSlots(document.body);
+      setTimeout(function() { collapseLateAdSlots(document.body); }, 900);
+      setTimeout(function() { collapseLateAdSlots(document.body); }, 2400);
+    }, { once: true });
   }
   function applyStylusCss(cssText) {
     let st = document.getElementById('__hud_stylus_css');

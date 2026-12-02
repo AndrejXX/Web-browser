@@ -245,6 +245,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private volatile Set<String> activeUserBlockedHosts = Collections.emptySet();
     private volatile Set<String> activeExceptionHosts = Collections.emptySet();
     private volatile Map<String, List<String>> activeDomainCss = Collections.emptyMap();
+    private volatile List<String> activeGenericCss = Collections.emptyList();
     private volatile boolean isUpdatingFilters = false;
 
     private final List<BrowserTab> tabs = new ArrayList<>();
@@ -683,8 +684,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         applyUiTheme();
         setupBackNavigation();
 
-        // Defer heavy filter index parsing & auto-updates until after initial UI + first page load
-        uiHandler.postDelayed(() -> rebuildAdFilterIndexAsync(null), 1500L);
+        // Load precompiled ad-filter cache immediately (<15ms) so first page load has full rules
+        loadCompiledAdFilterCacheSync();
+        rebuildAdFilterIndexAsync(this::pushCosmeticCssToOpenTabs);
         uiHandler.postDelayed(this::maybeAutoUpdateAdFilters, 9000L);
 
         TimerForegroundService.sAppInForeground = true;
@@ -3619,7 +3621,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                                     "text/plain", "utf-8", new ByteArrayInputStream(new byte[0])
                             );
                         }
-                        if (globalAdblockEnabled && isSiteAdblockEnabled(pageHost) && !isHostWhitelisted(pageHost) && isAdHostBlockedFast(reqHost, pageHost)) {
+                        if (globalAdblockEnabled && isSiteAdblockEnabled(pageHost) && !isHostWhitelisted(pageHost)
+                                && (isAdHostBlockedFast(reqHost, pageHost) || isAdUrlPathBlocked(reqHost, fullReqUrl))) {
                             tab.blockedAds++;
                             return new WebResourceResponse(
                                     "text/plain", "utf-8", new ByteArrayInputStream(new byte[0])
@@ -5142,11 +5145,129 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         }
     }
 
+    private void pushCosmeticCssToOpenTabs() {
+        for (BrowserTab t : tabs) {
+            if (t == null || t.webView == null || BUILTIN_HOME_URL.equals(t.url)) continue;
+            String h = extractHost(t.url);
+            if (TextUtils.isEmpty(h)) continue;
+            JSONArray cssArr = getCosmeticCssForHost(h);
+            if (cssArr.length() > 0) {
+                t.webView.evaluateJavascript("if(window.__hudApplyAdFilterCss){window.__hudApplyAdFilterCss(" + cssArr.toString() + ");}", null);
+            }
+        }
+    }
+
+    private File getCompiledAdCacheFile() {
+        return new File(getAdFilterDir(), "compiled_index_v1.txt");
+    }
+
+    private void saveCompiledAdFilterCache(
+            Set<String> blocked,
+            Set<String> thirdParty,
+            Set<String> userBlocked,
+            Set<String> exceptions,
+            Map<String, List<String>> cssMap,
+            List<String> genericCss
+    ) {
+        File tmp = new File(getAdFilterDir(), "compiled_index_v1.tmp");
+        File out = getCompiledAdCacheFile();
+        try (java.io.BufferedWriter bw = new java.io.BufferedWriter(
+                new java.io.OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8))) {
+            for (String h : blocked) {
+                if (!builtinAdblockHosts.contains(h)) {
+                    bw.write("B\t");
+                    bw.write(h);
+                    bw.newLine();
+                }
+            }
+            for (String h : thirdParty) {
+                bw.write("T\t");
+                bw.write(h);
+                bw.newLine();
+            }
+            for (String h : userBlocked) {
+                bw.write("U\t");
+                bw.write(h);
+                bw.newLine();
+            }
+            for (String h : exceptions) {
+                bw.write("E\t");
+                bw.write(h);
+                bw.newLine();
+            }
+            for (Map.Entry<String, List<String>> entry : cssMap.entrySet()) {
+                String dom = entry.getKey();
+                for (String sel : entry.getValue()) {
+                    bw.write("C\t");
+                    bw.write(dom);
+                    bw.write('\t');
+                    bw.write(sel);
+                    bw.newLine();
+                }
+            }
+            for (String sel : genericCss) {
+                bw.write("G\t");
+                bw.write(sel);
+                bw.newLine();
+            }
+        } catch (Exception e) {
+            try { tmp.delete(); } catch (Exception ignored) {}
+            return;
+        }
+        if (out.exists()) out.delete();
+        tmp.renameTo(out);
+    }
+
+    private void loadCompiledAdFilterCacheSync() {
+        File cache = getCompiledAdCacheFile();
+        if (!cache.exists() || cache.length() == 0L) return;
+        Set<String> blocked = new HashSet<>(builtinAdblockHosts);
+        Set<String> thirdParty = new HashSet<>();
+        Set<String> userBlocked = new HashSet<>();
+        Set<String> exceptions = new HashSet<>();
+        Map<String, List<String>> cssMap = new HashMap<>();
+        List<String> genericCss = new ArrayList<>();
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(cache), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.length() < 3 || line.charAt(1) != '\t') continue;
+                char kind = line.charAt(0);
+                String rest = line.substring(2);
+                if (kind == 'B') blocked.add(rest);
+                else if (kind == 'T') thirdParty.add(rest);
+                else if (kind == 'U') userBlocked.add(rest);
+                else if (kind == 'E') exceptions.add(rest);
+                else if (kind == 'G') {
+                    if (genericCss.size() < 260) genericCss.add(rest);
+                } else if (kind == 'C') {
+                    int tab = rest.indexOf('\t');
+                    if (tab > 0) {
+                        String dom = rest.substring(0, tab);
+                        String sel = rest.substring(tab + 1);
+                        List<String> list = cssMap.get(dom);
+                        if (list == null) {
+                            list = new ArrayList<>();
+                            cssMap.put(dom, list);
+                        }
+                        if (list.size() < 120) list.add(sel);
+                    }
+                }
+            }
+            activeBlockedHosts = blocked;
+            activeThirdPartyBlockedHosts = thirdParty;
+            activeUserBlockedHosts = userBlocked;
+            activeExceptionHosts = exceptions;
+            activeDomainCss = cssMap;
+            activeGenericCss = genericCss;
+            adHostDecisionCache.clear();
+        } catch (Exception ignored) {}
+    }
+
     private void rebuildAdFilterIndexAsync(Runnable onDone) {
         bgExecutor.execute(() -> {
             int prevPrio = Thread.currentThread().getPriority();
             try {
-                Thread.currentThread().setPriority(Thread.MIN_PRIORITY);
+                Thread.currentThread().setPriority(Thread.NORM_PRIORITY - 1);
                 rebuildAdFilterIndexSync();
             } finally {
                 try { Thread.currentThread().setPriority(prevPrio); } catch (Exception ignored) {}
@@ -5162,13 +5283,15 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         Set<String> userBlocked = new HashSet<>();
         Set<String> exceptions = new HashSet<>();
         Map<String, List<String>> cssMap = new HashMap<>();
+        List<String> genericCss = new ArrayList<>();
+        Set<String> genericCssSeen = new HashSet<>();
 
         // 1. Parse User filter rules (highest priority)
         if (isAdFilterEnabled("user")) {
             JSONArray userRules = getUserFilterRules();
             for (int i = 0; i < userRules.length(); i++) {
                 String line = userRules.optString(i, "").trim();
-                parseAdblockLine(line, userBlocked, thirdPartyBlocked, scopedBlocked, exceptions, cssMap, true);
+                parseAdblockLine(line, userBlocked, thirdPartyBlocked, scopedBlocked, exceptions, cssMap, genericCss, genericCssSeen, true);
             }
         }
 
@@ -5181,7 +5304,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = br.readLine()) != null) {
-                    parseAdblockLine(line, blocked, thirdPartyBlocked, scopedBlocked, exceptions, cssMap, false);
+                    parseAdblockLine(line, blocked, thirdPartyBlocked, scopedBlocked, exceptions, cssMap, genericCss, genericCssSeen, false);
                 }
             } catch (Exception ignored) {}
         }
@@ -5192,7 +5315,18 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         activeUserBlockedHosts = userBlocked;
         activeExceptionHosts = exceptions;
         activeDomainCss = cssMap;
+        activeGenericCss = genericCss;
         adHostDecisionCache.clear();
+        saveCompiledAdFilterCache(blocked, thirdPartyBlocked, userBlocked, exceptions, cssMap, genericCss);
+    }
+
+    private static boolean isSafeCosmeticSelector(String selector) {
+        if (TextUtils.isEmpty(selector) || selector.length() > 140) return false;
+        if (selector.contains(":has(") || selector.contains(":-abp-") || selector.contains("+js(")
+                || selector.contains(":xpath(") || selector.contains(":matches-css(") || selector.indexOf(123) >= 0) {
+            return false;
+        }
+        return true;
     }
 
     private void parseAdblockLine(
@@ -5202,31 +5336,38 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             Map<String, Set<String>> scopedBlocked,
             Set<String> exceptions,
             Map<String, List<String>> cssMap,
+            List<String> genericCss,
+            Set<String> genericCssSeen,
             boolean isUserFilter
     ) {
         if (raw == null) return;
         String line = raw.trim();
-        if (line.isEmpty() || line.startsWith("!") || line.startsWith("[") || line.startsWith("#")) return;
+        if (line.isEmpty() || line.startsWith("!") || line.startsWith("[")) return;
+        if (line.startsWith("#") && !line.startsWith("##")) return;
 
-        // Domain-specific cosmetic rule: domain1.com,domain2.com##.selector
+        // Cosmetic rule: ##.generic-ad  OR  domain1.com,domain2.com##.selector
         int cssIdx = line.indexOf("##");
-        if (cssIdx > 0 && line.indexOf("#@#") < 0 && line.indexOf("#?#") < 0 && line.indexOf("#%#") < 0) {
+        if (cssIdx >= 0 && line.indexOf("#@#") < 0 && line.indexOf("#?#") < 0 && line.indexOf("#%#") < 0) {
             String domainsPart = line.substring(0, cssIdx).trim();
             String selector = line.substring(cssIdx + 2).trim();
-            if (!selector.isEmpty() && selector.length() <= 140
-                    && !selector.contains(":has(") && !selector.contains(":-abp-") && !selector.contains("+js(")) {
-                String[] doms = domainsPart.split(",");
-                for (String d : doms) {
-                    d = d.trim().toLowerCase(Locale.ROOT);
-                    if (d.isEmpty() || d.startsWith("~") || !d.contains(".")) continue;
-                    if (d.startsWith("www.")) d = d.substring(4);
-                    List<String> list = cssMap.get(d);
-                    if (list == null) {
-                        list = new ArrayList<>();
-                        cssMap.put(d, list);
-                    }
-                    if (list.size() < 80) list.add(selector);
+            if (!isSafeCosmeticSelector(selector)) return;
+            if (domainsPart.isEmpty()) {
+                if (genericCss.size() < 260 && genericCssSeen.add(selector)) {
+                    genericCss.add(selector);
                 }
+                return;
+            }
+            String[] doms = domainsPart.split(",");
+            for (String d : doms) {
+                d = d.trim().toLowerCase(Locale.ROOT);
+                if (d.isEmpty() || d.startsWith("~") || !d.contains(".")) continue;
+                if (d.startsWith("www.")) d = d.substring(4);
+                List<String> list = cssMap.get(d);
+                if (list == null) {
+                    list = new ArrayList<>();
+                    cssMap.put(d, list);
+                }
+                if (list.size() < 120 && !list.contains(selector)) list.add(selector);
             }
             return;
         }
@@ -5383,6 +5524,15 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         return false;
     }
 
+    private boolean isAdUrlPathBlocked(String reqHost, String fullUrl) {
+        if (TextUtils.isEmpty(fullUrl) || hostSetContains(ANTI_ADBLOCK_SAFELIST, reqHost)) return false;
+        String low = fullUrl.toLowerCase(Locale.ROOT);
+        return low.contains("/pagead/") || low.contains("/gampad/")
+                || low.contains("/pcs/activeview") || low.contains("/safeframe/")
+                || low.contains("/adserver/") || low.contains("/doubleclick/")
+                || low.contains("/adsystem/") || low.contains("/prebid");
+    }
+
     private JSONArray getCosmeticCssForHost(String host) {
         JSONArray out = new JSONArray();
         if (TextUtils.isEmpty(host) || !globalAdblockEnabled || !isSiteAdblockEnabled(host) || isHostWhitelisted(host)) return out;
@@ -5393,12 +5543,16 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             if (rules != null) {
                 for (String s : rules) {
                     out.put(s);
-                    if (out.length() >= 160) return out;
+                    if (out.length() >= 220) return out;
                 }
             }
             int dot = cur.indexOf('.');
             if (dot < 0 || dot == cur.length() - 1) break;
             cur = cur.substring(dot + 1);
+        }
+        List<String> gen = activeGenericCss;
+        for (int i = 0; i < gen.size() && out.length() < 320; i++) {
+            out.put(gen.get(i));
         }
         return out;
     }
@@ -10700,6 +10854,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 o.put("clearUrlsEnabled", extClearUrlsEnabled);
                 o.put("consentMaticEnabled", extConsentMaticEnabled);
                 o.put("consentMaticMode", consentMaticMode);
+                o.put("adblockEnabled", globalAdblockEnabled && isSiteAdblockEnabled(eff) && !isHostWhitelisted(eff));
                 o.put("youtubeAdSkipEnabled", globalAdblockEnabled);
                 o.put("hideGoogleAi", globalHideGoogleAi);
                 return o.toString();
