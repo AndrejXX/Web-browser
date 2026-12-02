@@ -113,7 +113,6 @@
       clearUrlsEnabled: true,
       consentMaticEnabled: true,
       consentMaticMode: 'reject',
-      darkenSocialEmbeds: true,
       adblockEnabled: true,
       youtubeAdSkipEnabled: true,
       hideGoogleAi: true
@@ -660,16 +659,16 @@
       try {
         const isAd = Boolean(document.querySelector('.html5-video-player.ad-showing, .html5-video-player.ad-interrupting, #movie_player.ad-showing'));
         if (isAd) return;
-        video.dataset.hudSettingAudio = '1';
-        video.muted = false;
-        video.removeAttribute('muted');
-        if (typeof video.volume === 'number' && video.volume < 0.5) {
-          video.volume = 1.0;
+        if (video.muted || video.hasAttribute('muted') || video.volume < 0.25) {
+          video.dataset.hudSettingAudio = '1';
+          video.muted = false;
+          video.removeAttribute('muted');
+          if (video.volume < 0.25) video.volume = 1.0;
+          setTimeout(function() {
+            if (video.dataset) video.dataset.hudSettingAudio = '0';
+          }, 30);
+          clickPlayerUnmuteButtonIfNeeded(video);
         }
-        setTimeout(function() {
-          if (video.dataset) video.dataset.hudSettingAudio = '0';
-        }, 40);
-        clickPlayerUnmuteButtonIfNeeded(video);
       } catch (e) {}
     }
 
@@ -728,9 +727,6 @@
           }, true);
           video.addEventListener('loadedmetadata', function() {
             harvestVideoElementSources(video);
-            unmuteVideoIfNotUserMuted(video);
-          }, true);
-          video.addEventListener('canplay', function() {
             unmuteVideoIfNotUserMuted(video);
           }, true);
           video.addEventListener('volumechange', function() {
@@ -1150,18 +1146,7 @@
 
   function darkenNode(el, insideColoredAncestor) {
     if (!el || el.nodeType !== 1) return insideColoredAncestor;
-    if (SKIP_TAGS.has(el.tagName) || isHudOwnEl(el)) return insideColoredAncestor;
-    if (el.tagName === 'IFRAME') {
-      try {
-        const fsrc = (el.getAttribute('src') || '').toLowerCase();
-        if (cfg.darkenSocialEmbeds && (fsrc.includes('twitter.com') || fsrc.includes('x.com') || fsrc.includes('instagram.com') || fsrc.includes('anketa') || fsrc.includes('poll'))) {
-          saveOrigProp(el, 'background-color', 'data-hud-obg');
-          el.style.setProperty('background-color', '#16181c', 'important');
-          el.style.setProperty('color-scheme', 'dark', 'important');
-        }
-      } catch (e) {}
-      return insideColoredAncestor;
-    }
+    if (SKIP_TAGS.has(el.tagName) || el.tagName === 'IFRAME' || isHudOwnEl(el)) return insideColoredAncestor;
 
     let cs;
     try {
@@ -1577,9 +1562,6 @@
 
   function notifyNativeDarkReady() {
     if (isSubFrame || darkReadyNotified) return;
-    if (document.readyState === 'loading' && (!document.body || document.body.children.length === 0)) {
-      return;
-    }
     darkReadyNotified = true;
     // Wait 2 frames so Chromium composites the darkened pixels before native cover hides!
     requestAnimationFrame(function() {
@@ -1730,9 +1712,6 @@
       return 'off';
     }
 
-    const leftoverStylus = document.getElementById('__hud_stylus_css');
-    if (leftoverStylus) leftoverStylus.remove();
-
     if (hudDarkApplied) {
       restoreAllDarkenedNodes();
       hudDarkApplied = false;
@@ -1825,123 +1804,8 @@
     }
   };
 
-  const isSocialEmbedHost = /(^|\.)(twitter\.com|x\.com|twimg\.com|instagram\.com|cdninstagram\.com)$/i.test(host);
-  const shouldForceDarkHere = (cfg.forceDark || (isSubFrame && isSocialEmbedHost && cfg.darkenSocialEmbeds)) && !isInternal;
-
-  if (!isInternal && !isSubFrame) {
-    const socialHostCss = document.createElement('style');
-    socialHostCss.id = '__hud_social_embed_dark';
-    socialHostCss.textContent =
-      (cfg.darkenSocialEmbeds
-        ? [
-            'iframe[src*="twitter.com"]',
-            'iframe[src*="x.com"]',
-            'iframe[src*="instagram.com"]',
-            'blockquote.twitter-tweet',
-            'blockquote.instagram-media',
-            '.twitter-tweet-rendered',
-            '.instagram-media-rendered',
-            '[id*="anketa" i]',
-            '[class*="anketa" i]',
-            '[id*="poll" i]',
-            '[class*="poll" i]',
-            'iframe[src*="anketa" i]',
-            'iframe[src*="poll" i]'
-          ].join(', ') + ' { color-scheme: dark !important; background-color: #16181c !important; color: #dde1e6 !important; border-color: #2a2f38 !important; }\n'
-        : '') +
-      'blockquote.twitter-tweet, blockquote.twitter-tweet *, blockquote.instagram-media, blockquote.instagram-media * { visibility: visible !important; opacity: 1 !important; }' +
-      '.__hud-social-open-bar { display:flex; align-items:center; justify-content:space-between; padding:7px 11px; margin:6px 0 0 0; border-radius:10px; background:#1f2228; color:#38bdf8 !important; font:700 12px/1.2 -apple-system,Roboto,sans-serif; text-decoration:none !important; cursor:pointer; }';
-    (document.head || document.documentElement).appendChild(socialHostCss);
-
-    function extractSocialPostUrl(node) {
-      if (!node) return '';
-      try {
-        if (node.tagName === 'IFRAME') {
-          const src = node.getAttribute('src') || node.getAttribute('data-src') || '';
-          const m = src.match(/[?&](?:url|u)=([^&]+)/i);
-          if (m && m[1]) {
-            const dec = decodeURIComponent(m[1]);
-            if (/^https?:\/\//i.test(dec)) return dec;
-          }
-          const tweetIdM = src.match(/[?&]id=(\d{10,})/i);
-          if (tweetIdM && tweetIdM[1]) {
-            return 'https://x.com/i/web/status/' + tweetIdM[1];
-          }
-          const igM = src.match(/https?:\/\/(?:www\.)?instagram\.com\/(p|reel|tv)\/([^/?#]+)/i);
-          if (igM) {
-            return 'https://www.instagram.com/' + igM[1] + '/' + igM[2] + '/';
-          }
-        }
-        const perm = node.getAttribute && node.getAttribute('data-instgrm-permalink');
-        if (perm && /^https?:\/\//i.test(perm)) return perm;
-
-        const links = node.querySelectorAll ? node.querySelectorAll('a[href]') : [];
-        let fallbackSocial = '';
-        for (let i = 0; i < links.length; i++) {
-          const href = (links[i].href || '').trim();
-          if (/https?:\/\/(?:www\.|mobile\.)?(?:twitter\.com|x\.com)\/[^/]+\/status\/\d+/i.test(href)) {
-            return href;
-          }
-          if (/https?:\/\/(?:www\.)?instagram\.com\/(?:p|reel|tv)\/[^/?#]+/i.test(href)) {
-            return href;
-          }
-          if (!fallbackSocial && /https?:\/\/(?:www\.)?(?:twitter\.com|x\.com|instagram\.com)\//i.test(href)) {
-            fallbackSocial = href;
-          }
-        }
-        return fallbackSocial;
-      } catch (e) {
-        return '';
-      }
-    }
-
-    function enhanceSocialEmbeds(root) {
-      const scope = root && root.querySelectorAll ? root : document;
-      try {
-        const embeds = scope.querySelectorAll(
-          'blockquote.twitter-tweet, blockquote.instagram-media, .twitter-tweet-rendered, .instagram-media-rendered, iframe[src*="twitter.com"], iframe[src*="x.com"], iframe[src*="instagram.com"]'
-        );
-        for (let i = 0; i < embeds.length; i++) {
-          const el = embeds[i];
-          if (!el || el.getAttribute('data-hud-social-linked') === '1') continue;
-          const postUrl = extractSocialPostUrl(el);
-          if (!postUrl) continue;
-          el.setAttribute('data-hud-social-linked', '1');
-          el.style.cursor = 'pointer';
-
-          el.addEventListener('click', function(ev) {
-            if (ev.target && ev.target.closest && ev.target.closest('a[href]')) return;
-            location.href = postUrl;
-          });
-
-          const isInsta = /instagram\.com/i.test(postUrl);
-          const bar = document.createElement('a');
-          bar.className = '__hud-social-open-bar';
-          bar.href = postUrl;
-          bar.textContent = (isInsta ? '📷 Open on Instagram' : '𝕏 Open post on X / Twitter') + '  →';
-          bar.addEventListener('click', function(ev) {
-            ev.preventDefault();
-            location.href = postUrl;
-          });
-          if (el.parentElement) {
-            el.parentElement.insertBefore(bar, el.nextSibling);
-          }
-        }
-      } catch (e) {}
-    }
-
-    document.addEventListener('DOMContentLoaded', function() {
-      enhanceSocialEmbeds(document.body);
-    }, { once: true });
-    window.addEventListener('load', function() {
-      enhanceSocialEmbeds(document.body);
-      setTimeout(function() { enhanceSocialEmbeds(document.body); }, 1200);
-      setTimeout(function() { enhanceSocialEmbeds(document.body); }, 3000);
-    }, { once: true });
-  }
-
-  if (shouldForceDarkHere) {
-    window.__hudSetForceDark(true, isSocialEmbedHost ? false : (cfg.forceDarkSmart !== false));
+  if (cfg.forceDark && !isInternal) {
+    window.__hudSetForceDark(true, cfg.forceDarkSmart !== false);
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', function() {
         if (hudBlockEmbeds && document.body) {
@@ -1956,123 +1820,16 @@
       window.__hudRefreshDark();
       setTimeout(function() {
         if (hudBlockEmbeds && document.body) sweepBlockedEmbeds(document.body);
-        if (hudDarkApplied && document.body) bumpDarkGenAndRescan(16, true);
+        if (hudDarkApplied && document.body) bumpDarkGenAndRescan(14, true);
       }, 650);
-      if (isSocialEmbedHost) {
-        setTimeout(function() { if (hudDarkApplied && document.body) bumpDarkGenAndRescan(20, true); }, 1500);
-        setTimeout(function() { if (hudDarkApplied && document.body) bumpDarkGenAndRescan(20, true); }, 3000);
-        setTimeout(function() { if (hudDarkApplied && document.body) bumpDarkGenAndRescan(20, true); }, 5000);
-      }
     }, { once: true });
   } else {
     removePreDarkShield();
     notifyNativeDarkReady();
   }
 
-  // Inside Twitter/X or Instagram embed iframe, clicking a post link opens it in the same browser tab
-  if (isSubFrame && isSocialEmbedHost) {
-    document.addEventListener('click', function(ev) {
-      try {
-        const a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
-        const href = a && a.href ? a.href : '';
-        if (/^https?:\/\/(?:www\.|mobile\.)?(?:twitter\.com|x\.com|instagram\.com)\//i.test(href)) {
-          ev.preventDefault();
-          if (window.HudBridge && typeof window.HudBridge.openUrl === 'function') {
-            window.HudBridge.openUrl(href);
-          } else {
-            window.top.location.href = href;
-          }
-        }
-      } catch (e) {}
-    }, true);
-  }
-
   // Stop here inside sub-frames (iframes only run Force Dark!)
   if (isSubFrame) return;
-
-  // Extract original (un-darkened) CSS colors of the current site for Styler
-  window.__hudExtractOriginalSitePalette = function() {
-    const fd = document.getElementById('__hud_force_dark');
-    const st = document.getElementById('__hud_stylus_css');
-    const pre = document.getElementById('__hud_pre_dark');
-    const et = document.getElementById('__hud_early_text');
-    if (fd) fd.disabled = true;
-    if (st) st.disabled = true;
-    if (pre) pre.disabled = true;
-    if (et) et.disabled = true;
-
-    const tempRestored = [];
-    function suspAttr(attr, prop) {
-      document.querySelectorAll('[' + attr + ']').forEach(el => {
-        tempRestored.push([el, prop, el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)]);
-        const orig = el.getAttribute(attr);
-        if (orig) el.style.setProperty(prop, orig);
-        else el.style.removeProperty(prop);
-      });
-    }
-    suspAttr('data-hud-obg', 'background-color');
-    suspAttr('data-hud-ofg', 'color');
-    suspAttr('data-hud-obd', 'border-color');
-
-    function toHex(cssColor, fallback) {
-      const c = parseRgba(cssColor);
-      if (!c) return fallback;
-      const hx = n => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
-      return '#' + hx(c.r) + hx(c.g) + hx(c.b);
-    }
-
-    let res = { bg: '#ffffff', card: '#f4f5f7', text: '#1f2328', accent: '#0284c7', btn: '#e5e7eb' };
-    try {
-      const bodyBg = document.body ? parseRgba(getComputedStyle(document.body).backgroundColor) : null;
-      const htmlBg = document.documentElement ? parseRgba(getComputedStyle(document.documentElement).backgroundColor) : null;
-      const rootBg = bodyBg || htmlBg;
-      if (rootBg) {
-        res.bg = toHex('rgb(' + rootBg.r + ',' + rootBg.g + ',' + rootBg.b + ')', res.bg);
-      }
-
-      const cardEl = document.querySelector('article, main, section, header, [class*="card"], [class*="post"], [class*="article"], [class*="container"]');
-      if (cardEl) {
-        const cBg = parseRgba(getComputedStyle(cardEl).backgroundColor);
-        res.card = cBg ? toHex('rgb(' + cBg.r + ',' + cBg.g + ',' + cBg.b + ')', res.bg) : res.bg;
-      } else {
-        res.card = res.bg;
-      }
-
-      const textEl = document.querySelector('article p, main p, p, h1, h2, span') || document.body;
-      if (textEl) {
-        res.text = toHex(getComputedStyle(textEl).color, res.text);
-      }
-
-      const linkEl = document.querySelector('article a[href], main a[href], a[href]');
-      if (linkEl) {
-        res.accent = toHex(getComputedStyle(linkEl).color, res.accent);
-      }
-
-      const btnEl = document.querySelector('button, [role="button"], input[type="submit"], nav');
-      if (btnEl) {
-        const bBg = parseRgba(getComputedStyle(btnEl).backgroundColor);
-        if (bBg) {
-          res.btn = toHex('rgb(' + bBg.r + ',' + bBg.g + ',' + bBg.b + ')', res.card);
-        } else {
-          res.btn = res.card;
-        }
-      } else {
-        res.btn = res.card;
-      }
-    } catch (e) {}
-
-    for (let i = 0; i < tempRestored.length; i++) {
-      const item = tempRestored[i];
-      if (item[2]) item[0].style.setProperty(item[1], item[2], item[3] || '');
-      else item[0].style.removeProperty(item[1]);
-    }
-    if (fd) fd.disabled = false;
-    if (st) st.disabled = false;
-    if (pre) pre.disabled = false;
-    if (et) et.disabled = false;
-
-    return JSON.stringify(res);
-  };
 
   // ---------------------------------------------------------------------------
   // 5. CHUNKED STREAMING BLOB & DATA URL DOWNLOAD SUPPORT (NO UI FREEZE / CRASH)
@@ -2733,9 +2490,9 @@
 
   function onPickerBlockSyntheticEvent(e) {
     if (!pickerActive || isInsidePickerBar(e.target)) return;
-    if (e.type === 'pointerdown' || e.type === 'mousedown') return;
     e.preventDefault();
     e.stopPropagation();
+    e.stopImmediatePropagation();
   }
 
   function onPickerClick(e) {
@@ -2780,6 +2537,7 @@
     pickerCss.id = '__hud_picker_css';
     pickerCss.textContent =
       'iframe, embed, object, applet, video, canvas {' +
+      ' pointer-events: none !important;' +
       ' outline: 1px dashed rgba(239, 68, 68, 0.55) !important;' +
       '}';
     (document.head || document.documentElement).appendChild(pickerCss);
