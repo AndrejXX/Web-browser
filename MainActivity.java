@@ -56,6 +56,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.MimeTypeMap;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
@@ -538,6 +539,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         boolean hudInjectedForLoad = false;
         boolean hasDocStartScript = false;
         String openerTabId = null;
+        String lastClearUrlResult = null;
+        long lastClearUrlAtMs = 0L;
+        Boolean lastDesktopScaleApplied = null;
+        Boolean lastAlgoDarkApplied = null;
         final List<String> detectedVideos = Collections.synchronizedList(new ArrayList<>());
     }
 
@@ -3627,52 +3632,110 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                Uri uri = request.getUrl();
-                if (uri == null) return false;
-                String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.ROOT) : "";
-                if ("magnet".equals(scheme)) {
-                    openMagnetLink(uri);
-                    if (TextUtils.isEmpty(tab.url) && tabs.size() > 1) {
-                        int idx = tabs.indexOf(tab);
-                        if (idx >= 0) closeTab(idx);
-                    }
-                    return true;
-                }
-                if ("http".equals(scheme) || "https".equals(scheme) || "file".equals(scheme)) {
-                    String target = uri.toString();
-                    if (extClearUrlsEnabled && ("http".equals(scheme) || "https".equals(scheme))) {
-                        String cleaned = stripTrackingParamsFromUrl(target);
-                        if (!cleaned.equals(target) && request.isForMainFrame()) {
-                            String cHost = extractHost(cleaned);
-                            applyPerSiteSettingsBeforeLoad(tab, cHost);
-                            view.loadUrl(cleaned);
-                            return true;
+                try {
+                    if (view == null || request == null) return false;
+                    Uri uri = request.getUrl();
+                    if (uri == null) return false;
+                    String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.ROOT) : "";
+                    if ("magnet".equals(scheme)) {
+                        openMagnetLink(uri);
+                        if (TextUtils.isEmpty(tab.url) && tabs.size() > 1) {
+                            int idx = tabs.indexOf(tab);
+                            if (idx >= 0) view.post(() -> {
+                                int curIdx = tabs.indexOf(tab);
+                                if (curIdx >= 0 && tabs.size() > 1) closeTab(curIdx);
+                            });
                         }
-                        target = cleaned;
+                        return true;
                     }
-                    String host = extractHost(target);
-                    if (request.isForMainFrame()) {
-                        applyPerSiteSettingsBeforeLoad(tab, host);
+                    if ("http".equals(scheme) || "https".equals(scheme) || "file".equals(scheme)) {
+                        String target = uri.toString();
+                        if (extClearUrlsEnabled && ("http".equals(scheme) || "https".equals(scheme)) && request.isForMainFrame()) {
+                            String cleaned = stripTrackingParamsFromUrl(target);
+                            long nowMs = System.currentTimeMillis();
+                            boolean isLoop = cleaned.equals(tab.lastClearUrlResult) && (nowMs - tab.lastClearUrlAtMs) < 2500L;
+                            if (!cleaned.equals(target) && !isLoop) {
+                                tab.lastClearUrlResult = cleaned;
+                                tab.lastClearUrlAtMs = nowMs;
+                                tab.url = cleaned;
+                                final String finalCleaned = cleaned;
+                                final String cHost = extractHost(finalCleaned);
+                                // Defer loadUrl to next UI frame so Chromium never crashes on re-entrant WebViewTransport / navigation handoff
+                                view.post(() -> {
+                                    try {
+                                        if (tab.webView == view && !isFinishing() && !isDestroyed()) {
+                                            applyPerSiteSettingsBeforeLoad(tab, cHost);
+                                            view.loadUrl(finalCleaned);
+                                        }
+                                    } catch (Exception ignored) {}
+                                });
+                                return true;
+                            }
+                            target = cleaned;
+                        }
+                        if (request.isForMainFrame()) {
+                            applyPerSiteSettingsBeforeLoad(tab, extractHost(target));
+                        }
+                        return false;
                     }
-                    return false;
-                }
-                if ("intent".equals(scheme) || "vnd.youtube".equals(scheme)) {
+                    if ("intent".equals(scheme) || "vnd.youtube".equals(scheme)) {
+                        try {
+                            Intent parsed = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME);
+                            String fallback = parsed.getStringExtra("browser_fallback_url");
+                            if (!TextUtils.isEmpty(fallback)) {
+                                String lowFb = fallback.toLowerCase(Locale.ROOT);
+                                if (lowFb.startsWith("http://") || lowFb.startsWith("https://")) {
+                                    final String fbUrl = fallback;
+                                    view.post(() -> {
+                                        try {
+                                            if (tab.webView == view && !isFinishing() && !isDestroyed()) {
+                                                view.loadUrl(fbUrl);
+                                            }
+                                        } catch (Exception ignored) {}
+                                    });
+                                    return true;
+                                }
+                            }
+                        } catch (Exception ignored) {}
+                        return true;
+                    }
+                    if (globalPopupBlocker) {
+                        Toast.makeText(MainActivity.this, "Blocked redirect: " + scheme + "://", Toast.LENGTH_SHORT).show();
+                        return true;
+                    }
                     try {
-                        Intent parsed = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME);
-                        String fallback = parsed.getStringExtra("browser_fallback_url");
-                        if (!TextUtils.isEmpty(fallback) && (fallback.startsWith("http://") || fallback.startsWith("https://"))) {
-                            view.loadUrl(fallback);
-                            return true;
-                        }
+                        startActivity(new Intent(Intent.ACTION_VIEW, uri));
                     } catch (Exception ignored) {}
                     return true;
+                } catch (Exception e) {
+                    return false;
                 }
-                if (globalPopupBlocker) {
-                    Toast.makeText(MainActivity.this, "Blocked redirect: " + scheme + "://", Toast.LENGTH_SHORT).show();
-                    return true;
-                }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                    if (tab.webView == view) {
+                        String recoverUrl = !TextUtils.isEmpty(tab.url) ? tab.url : getEffectiveHomeUrl();
+                        try { webContainer.removeView(view); } catch (Exception ignored) {}
+                        try { view.destroy(); } catch (Exception ignored) {}
+                        tab.webView = null;
+                        tab.hudInjectedForLoad = false;
+                        tab.hasDocStartScript = false;
+                        tab.lastDesktopScaleApplied = null;
+                        tab.lastAlgoDarkApplied = null;
+                        if (tab == getCurrentTab() && !isFinishing() && !isDestroyed()) {
+                            ensureTabWebView(tab);
+                            if (tab.webView != null) {
+                                tab.webView.setVisibility(View.VISIBLE);
+                                applyPerSiteSettingsBeforeLoad(tab, extractHost(recoverUrl));
+                                tab.webView.loadUrl(recoverUrl);
+                            }
+                        }
+                    } else if (view != null) {
+                        try { webContainer.removeView(view); } catch (Exception ignored) {}
+                        try { view.destroy(); } catch (Exception ignored) {}
+                    }
                 } catch (Exception ignored) {}
                 return true;
             }
@@ -3693,15 +3756,16 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
             @Override
             public void onPageStarted(WebView view, String loadedUrl, Bitmap favicon) {
-                tab.url = loadedUrl;
+                String safeUrl = loadedUrl != null ? loadedUrl : "";
+                tab.url = safeUrl;
                 tab.detectedVideos.clear();
                 tab.blockedAds = 0;
                 tab.hudInjectedForLoad = false;
-                if (!loadedUrl.contains("translate.google.com/translate") && !loadedUrl.contains(".translate.goog")) {
+                if (!safeUrl.contains("translate.google.com/translate") && !safeUrl.contains(".translate.goog")) {
                     tab.isTranslated = false;
                 }
                 if (tab == getCurrentTab()) {
-                    if (BUILTIN_HOME_URL.equals(loadedUrl)) {
+                    if (BUILTIN_HOME_URL.equals(safeUrl)) {
                         hidePageDarkCover(0L);
                         progressBar.setVisibility(View.GONE);
                     } else {
@@ -3715,15 +3779,16 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             @Override
             public void onPageCommitVisible(WebView view, String loadedUrl) {
                 super.onPageCommitVisible(view, loadedUrl);
-                if (BUILTIN_HOME_URL.equals(loadedUrl) || loadedUrl.startsWith("file://")) {
+                String safeUrl = loadedUrl != null ? loadedUrl : "";
+                if (BUILTIN_HOME_URL.equals(safeUrl) || safeUrl.startsWith("file://")) {
                     if (tab == getCurrentTab()) hidePageDarkCover(0L);
                 } else {
-                    String host = extractHost(loadedUrl);
+                    String host = extractHost(safeUrl);
                     if (!isSiteJsEnabled(host)) {
                         if (tab == getCurrentTab()) hidePageDarkCover(0L);
                     } else {
                         if (tab == getCurrentTab()) {
-                            showPageDarkCover(loadedUrl);
+                            showPageDarkCover(safeUrl);
                         }
                         tab.hudInjectedForLoad = true;
                         if (tab.hasDocStartScript) {
@@ -3737,18 +3802,19 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
             @Override
             public void onPageFinished(WebView view, String loadedUrl) {
-                tab.url = loadedUrl;
+                String safeUrl = loadedUrl != null ? loadedUrl : "";
+                tab.url = safeUrl;
                 if (view.getTitle() != null && !view.getTitle().isEmpty()) {
                     tab.title = view.getTitle();
                 }
 
-                if (BUILTIN_HOME_URL.equals(loadedUrl)) {
+                if (BUILTIN_HOME_URL.equals(safeUrl)) {
                     view.evaluateJavascript("if(window.__hudSetUiTheme){window.__hudSetUiTheme(" + isDarkTheme + ");}"
                             + "if(window.__hudSetDarkStyle){window.__hudSetDarkStyle(" + JSONObject.quote(darkBgStyle) + ");}"
                             + "if(window.__hudSetAdblockBadge){window.__hudSetAdblockBadge(" + globalAdblockEnabled + ");}", null);
                     if (tab == getCurrentTab()) hidePageDarkCover(0L);
                 } else {
-                    String finHost = extractHost(loadedUrl);
+                    String finHost = extractHost(safeUrl);
                     if (isSiteJsEnabled(finHost) && !tab.hudInjectedForLoad) {
                         tab.hudInjectedForLoad = true;
                         if (tab.hasDocStartScript) {
@@ -3765,8 +3831,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     if (extIpWhoisEnabled && !TextUtils.isEmpty(finHost) && toolbarOrder.contains("ip_whois")) {
                         lookupServerGeoAsync(finHost);
                     }
-                    if (!tab.incognito && !loadedUrl.contains("translate.google.com/translate")) {
-                        recordHistory(tab.title, loadedUrl);
+                    if (!tab.incognito && !safeUrl.contains("translate.google.com/translate")) {
+                        recordHistory(tab.title, safeUrl);
                     }
                 }
 
@@ -3811,53 +3877,63 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
-                if (globalPopupBlocker && !isUserGesture) {
-                    tab.blockedAds++;
-                    return false;
-                }
-                WebView.HitTestResult res = view.getHitTestResult();
-                int hitType = res != null ? res.getType() : WebView.HitTestResult.UNKNOWN_TYPE;
-                String extra = res != null ? res.getExtra() : null;
-                if (hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE
-                        && !TextUtils.isEmpty(extra)
-                        && extra.toLowerCase(Locale.ROOT).startsWith("magnet:")) {
-                    openMagnetLink(Uri.parse(extra));
-                    return true;
-                }
-                if (resultMsg != null && resultMsg.obj instanceof WebView.WebViewTransport) {
-                    BrowserTab newTab = createWindowTab(tab.incognito, extractHost(tab.url), tab.id);
-                    if (newTab != null && newTab.webView != null) {
-                        WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
-                        transport.setWebView(newTab.webView);
-                        resultMsg.sendToTarget();
+                try {
+                    if (globalPopupBlocker && !isUserGesture) {
+                        tab.blockedAds++;
+                        return false;
+                    }
+                    WebView.HitTestResult res = view != null ? view.getHitTestResult() : null;
+                    int hitType = res != null ? res.getType() : WebView.HitTestResult.UNKNOWN_TYPE;
+                    String extra = res != null ? res.getExtra() : null;
+                    if (hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE
+                            && !TextUtils.isEmpty(extra)
+                            && extra.toLowerCase(Locale.ROOT).startsWith("magnet:")) {
+                        openMagnetLink(Uri.parse(extra));
                         return true;
                     }
-                }
-                // Fallback when WebViewTransport is unavailable: NEVER use getExtra() for SRC_IMAGE_ANCHOR_TYPE (that's the thumbnail image URL!)
-                if (hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE
-                        && !TextUtils.isEmpty(extra)
-                        && (extra.startsWith("http://") || extra.startsWith("https://"))) {
-                    createNewTab(extra, tab.incognito, true);
-                    return true;
-                }
-                if (hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
-                    Handler hrefHandler = new Handler(Looper.getMainLooper()) {
-                        @Override
-                        public void handleMessage(Message msg) {
-                            Bundle b = msg.getData();
-                            String anchorUrl = b != null ? b.getString("url") : null;
-                            if (!TextUtils.isEmpty(anchorUrl)) {
-                                if (anchorUrl.toLowerCase(Locale.ROOT).startsWith("magnet:")) {
-                                    openMagnetLink(Uri.parse(anchorUrl));
-                                } else if (anchorUrl.startsWith("http://") || anchorUrl.startsWith("https://")) {
-                                    createNewTab(anchorUrl, tab.incognito, true);
-                                }
+                    if (resultMsg != null && resultMsg.obj instanceof WebView.WebViewTransport) {
+                        BrowserTab newTab = createWindowTab(tab.incognito, extractHost(tab.url), tab.id);
+                        if (newTab != null && newTab.webView != null) {
+                            try {
+                                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                                transport.setWebView(newTab.webView);
+                                resultMsg.sendToTarget();
+                                return true;
+                            } catch (Exception e) {
+                                int failedIdx = tabs.indexOf(newTab);
+                                if (failedIdx >= 0 && tabs.size() > 1) closeTab(failedIdx);
+                                return false;
                             }
                         }
-                    };
-                    view.requestFocusNodeHref(hrefHandler.obtainMessage());
-                    return true;
-                }
+                    }
+                    // Fallback when WebViewTransport is unavailable: NEVER use getExtra() for SRC_IMAGE_ANCHOR_TYPE (that's the thumbnail image URL!)
+                    if (hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE && !TextUtils.isEmpty(extra)) {
+                        String lowExtra = extra.toLowerCase(Locale.ROOT);
+                        if (lowExtra.startsWith("http://") || lowExtra.startsWith("https://")) {
+                            createNewTab(normalizeInputToUrl(extra), tab.incognito, true);
+                            return true;
+                        }
+                    }
+                    if (hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE && view != null) {
+                        Handler hrefHandler = new Handler(Looper.getMainLooper()) {
+                            @Override
+                            public void handleMessage(Message msg) {
+                                Bundle b = msg.getData();
+                                String anchorUrl = b != null ? b.getString("url") : null;
+                                if (!TextUtils.isEmpty(anchorUrl)) {
+                                    String lowUrl = anchorUrl.toLowerCase(Locale.ROOT);
+                                    if (lowUrl.startsWith("magnet:")) {
+                                        openMagnetLink(Uri.parse(anchorUrl));
+                                    } else if (lowUrl.startsWith("http://") || lowUrl.startsWith("https://")) {
+                                        createNewTab(normalizeInputToUrl(anchorUrl), tab.incognito, true);
+                                    }
+                                }
+                            }
+                        };
+                        view.requestFocusNodeHref(hrefHandler.obtainMessage());
+                        return true;
+                    }
+                } catch (Exception ignored) {}
                 return false;
             }
 
@@ -4088,8 +4164,12 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     }
 
     private String normalizeInputToUrl(String raw) {
+        if (TextUtils.isEmpty(raw)) return getEffectiveHomeUrl();
         String s = raw.trim();
-        if (s.startsWith("file://") || s.startsWith("http://") || s.startsWith("https://")) return s;
+        String low = s.toLowerCase(Locale.ROOT);
+        if (low.startsWith("file://")) return s;
+        if (low.startsWith("http://")) return "http://" + s.substring(7);
+        if (low.startsWith("https://")) return "https://" + s.substring(8);
         if (!s.contains(" ") && s.contains(".")) return "https://" + s;
         try {
             return "https://www.google.com/search?q=" + URLEncoder.encode(s, "UTF-8");
@@ -6065,26 +6145,33 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private void applyPerSiteSettingsBeforeLoad(BrowserTab tab, String host) {
         if (tab == null || tab.webView == null) return;
-        WebSettings s = tab.webView.getSettings();
-        boolean isInternalHome = TextUtils.isEmpty(host) || BUILTIN_HOME_URL.equals(tab.url);
-        boolean jsEnabled = isInternalHome || isSiteJsEnabled(host);
-        s.setJavaScriptEnabled(jsEnabled);
+        try {
+            WebSettings s = tab.webView.getSettings();
+            boolean isInternalHome = TextUtils.isEmpty(host) || BUILTIN_HOME_URL.equals(tab.url);
+            boolean jsEnabled = isInternalHome || isSiteJsEnabled(host);
+            if (s.getJavaScriptEnabled() != jsEnabled) {
+                s.setJavaScriptEnabled(jsEnabled);
+            }
 
-        String uaMode = getEffectiveUaMode(host);
-        s.setUserAgentString(resolveUaString(uaMode));
-        boolean isDesktop = UA_MODE_DESKTOP.equals(uaMode);
-        s.setUseWideViewPort(true);
-        s.setLoadWithOverviewMode(true);
-        if (isDesktop) {
-            tab.webView.setInitialScale(1);
-        } else {
-            tab.webView.setInitialScale(0);
-        }
+            String uaMode = getEffectiveUaMode(host);
+            String desiredUa = resolveUaString(uaMode);
+            if (!desiredUa.equals(s.getUserAgentString())) {
+                s.setUserAgentString(desiredUa);
+            }
+            boolean isDesktop = UA_MODE_DESKTOP.equals(uaMode);
+            if (tab.lastDesktopScaleApplied == null || tab.lastDesktopScaleApplied != isDesktop) {
+                tab.lastDesktopScaleApplied = isDesktop;
+                tab.webView.setInitialScale(isDesktop ? 1 : 0);
+            }
 
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            // When JS is disabled on a domain, enable Chromium algorithmic darkening so dark mode still works!
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, !jsEnabled && isSiteForceDark(host));
-        }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                boolean algoDark = !jsEnabled && isSiteForceDark(host);
+                if (tab.lastAlgoDarkApplied == null || tab.lastAlgoDarkApplied != algoDark) {
+                    tab.lastAlgoDarkApplied = algoDark;
+                    WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, algoDark);
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     // =========================================================================
@@ -10944,17 +11031,20 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     }
 
     private String stripTrackingParamsFromUrl(String rawUrl) {
-        if (TextUtils.isEmpty(rawUrl) || (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://"))) {
+        if (TextUtils.isEmpty(rawUrl)) return rawUrl;
+        String lowRaw = rawUrl.toLowerCase(Locale.ROOT);
+        if (!lowRaw.startsWith("http://") && !lowRaw.startsWith("https://")) {
             return rawUrl;
         }
         try {
             Uri u = Uri.parse(rawUrl);
+            if (u == null || !u.isHierarchical()) return rawUrl;
             Set<String> names = u.getQueryParameterNames();
             if (names == null || names.isEmpty()) return rawUrl;
 
-
-
-            Uri.Builder b = u.buildUpon().clearQuery();
+            Uri.Builder b = u.buildUpon()
+                    .scheme(lowRaw.startsWith("https://") ? "https" : "http")
+                    .clearQuery();
             boolean modified = false;
             for (String key : names) {
                 if (key == null) continue;
@@ -10968,8 +11058,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     continue;
                 }
                 List<String> vals = u.getQueryParameters(key);
-                for (String val : vals) {
-                    b.appendQueryParameter(key, val);
+                if (vals != null) {
+                    for (String val : vals) {
+                        b.appendQueryParameter(key, val == null ? "" : val);
+                    }
                 }
             }
             return modified ? b.build().toString() : rawUrl;
@@ -11560,7 +11652,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         activeStylusBgCache.clear();
     }
 
-    private void rebuildStylusCacheIfNeeded() {
+    private synchronized void rebuildStylusCacheIfNeeded() {
         if (!stylusCacheDirty) return;
         Map<String, String> cssMap = new HashMap<>();
         Map<String, String> bgMap = new HashMap<>();
