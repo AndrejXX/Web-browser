@@ -537,6 +537,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         String originalUrlBeforeTranslate = null;
         boolean hudInjectedForLoad = false;
         boolean hasDocStartScript = false;
+        String openerTabId = null;
         final List<String> detectedVideos = Collections.synchronizedList(new ArrayList<>());
     }
 
@@ -2387,18 +2388,11 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     }
 
     private void showUndoClosedTabBanner(String label) {
-        if (undoBanner == null || closedTabsHistory.isEmpty()) return;
-        if (hideUndoRunnable != null) uiHandler.removeCallbacks(hideUndoRunnable);
-
-        undoBanner.setBackgroundColor(cSurfaceAlt());
-        undoBannerText.setTextColor(cText());
-        undoBannerText.setText("Closed: " + label);
-        undoBanner.setVisibility(View.VISIBLE);
-
-        hideUndoRunnable = () -> {
-            if (undoBanner != null) undoBanner.setVisibility(View.GONE);
-        };
-        uiHandler.postDelayed(hideUndoRunnable, 5000L);
+        if (hideUndoRunnable != null) {
+            uiHandler.removeCallbacks(hideUndoRunnable);
+            hideUndoRunnable = null;
+        }
+        if (undoBanner != null) undoBanner.setVisibility(View.GONE);
     }
 
     private void undoCloseLastTab() {
@@ -3052,8 +3046,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private void triggerBackAction() {
         BrowserTab t = getCurrentTab();
-        if (t != null && t.webView.canGoBack()) {
+        if (t != null && t.webView != null && t.webView.canGoBack()) {
             t.webView.goBack();
+        } else if (t != null && !TextUtils.isEmpty(t.openerTabId) && tabs.size() > 1) {
+            closeTab(currentTabIndex);
         } else if (t != null && !getEffectiveHomeUrl().equals(t.url)) {
             navigateCurrentTab(getEffectiveHomeUrl());
         }
@@ -3490,11 +3486,12 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         }
     }
 
-    private BrowserTab createWindowTab(boolean incognito, String parentHost) {
+    private BrowserTab createWindowTab(boolean incognito, String parentHost, String openerTabId) {
         BrowserTab tab = new BrowserTab();
         tab.incognito = incognito;
         tab.url = "";
         tab.title = incognito ? "Incognito" : "Loading...";
+        tab.openerTabId = openerTabId;
         ensureTabWebView(tab);
         if (!TextUtils.isEmpty(parentHost)) {
             applyPerSiteSettingsBeforeLoad(tab, parentHost);
@@ -3828,7 +3825,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     return true;
                 }
                 if (resultMsg != null && resultMsg.obj instanceof WebView.WebViewTransport) {
-                    BrowserTab newTab = createWindowTab(tab.incognito, extractHost(tab.url));
+                    BrowserTab newTab = createWindowTab(tab.incognito, extractHost(tab.url), tab.id);
                     if (newTab != null && newTab.webView != null) {
                         WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
                         transport.setWebView(newTab.webView);
@@ -3984,8 +3981,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private void closeTab(int index) {
         if (index < 0 || index >= tabs.size()) return;
         BrowserTab removed = tabs.remove(index);
-        boolean hadUndoable = !removed.incognito && !TextUtils.isEmpty(removed.url) && !BUILTIN_HOME_URL.equals(removed.url);
-        String removedLabel = TextUtils.isEmpty(removed.title) ? extractHost(removed.url) : removed.title;
         pushClosedTab(removed);
 
         if (removed.webView != null) {
@@ -4000,23 +3995,27 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         if (tabs.isEmpty()) {
             createNewTab(getEffectiveHomeUrl(), false, true);
         } else {
-            selectTab(Math.min(index, tabs.size() - 1));
-        }
-        if (hadUndoable) {
-            showUndoClosedTabBanner(removedLabel);
+            int nextIdx = Math.min(index, tabs.size() - 1);
+            if (!TextUtils.isEmpty(removed.openerTabId)) {
+                for (int i = 0; i < tabs.size(); i++) {
+                    if (removed.openerTabId.equals(tabs.get(i).id)) {
+                        nextIdx = i;
+                        break;
+                    }
+                }
+            }
+            selectTab(nextIdx);
         }
     }
 
     private void closeOtherTabs(int keepIndex) {
         if (keepIndex < 0 || keepIndex >= tabs.size()) return;
         BrowserTab keep = tabs.get(keepIndex);
-        int closedRegular = 0;
         for (int i = tabs.size() - 1; i >= 0; i--) {
             if (i == keepIndex) continue;
             BrowserTab r = tabs.remove(i);
             if (!r.incognito && !BUILTIN_HOME_URL.equals(r.url)) {
                 pushClosedTab(r);
-                closedRegular++;
             }
             if (r.webView != null) {
                 webContainer.removeView(r.webView);
@@ -4029,17 +4028,12 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         }
         currentTabIndex = tabs.indexOf(keep);
         selectTab(Math.max(0, currentTabIndex));
-        if (closedRegular > 0) {
-            showUndoClosedTabBanner(closedRegular + " closed tabs");
-        }
     }
 
     private void closeAllTabs() {
-        int closedRegular = 0;
         for (BrowserTab r : tabs) {
             if (!r.incognito && !BUILTIN_HOME_URL.equals(r.url)) {
                 pushClosedTab(r);
-                closedRegular++;
             }
             if (r.webView != null) {
                 webContainer.removeView(r.webView);
@@ -4053,9 +4047,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         tabs.clear();
         currentTabIndex = -1;
         createNewTab(getEffectiveHomeUrl(), false, true);
-        if (closedRegular > 0) {
-            showUndoClosedTabBanner("All tabs (" + closedRegular + ")");
-        }
     }
 
     private BrowserTab getCurrentTab() {
