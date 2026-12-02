@@ -1576,10 +1576,12 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         btnDarken.setOnClickListener(v -> {
             BrowserTab t = getCurrentTab();
             if (t == null) return;
-            String h = extractHost(t.url);
+            String h = getEffectiveHostForTab(t);
             if (!TextUtils.isEmpty(h)) {
                 boolean next = !isSiteForceDark(h);
                 setSiteForceDark(h, next);
+                applyPerSiteSettingsBeforeLoad(t, h);
+                applyStylusCssToTab(t, next ? "" : getActiveStylusCssForHost(h));
                 t.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + next + ", false);}", null);
                 updateBottomBarUi();
                 Toast.makeText(this, next ? "Force Dark ON for " + h : "Force Dark OFF for " + h, Toast.LENGTH_SHORT).show();
@@ -3326,9 +3328,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private void applyForceDarkToAllTabs() {
         for (BrowserTab t : tabs) {
             if (t.webView != null && !BUILTIN_HOME_URL.equals(t.url)) {
-                String h = extractHost(t.url);
+                String h = getEffectiveHostForTab(t);
                 boolean dark = isSiteForceDark(h);
                 boolean smart = !hasSiteForceDarkOverride(h);
+                applyStylusCssToTab(t, dark ? "" : getActiveStylusCssForHost(h));
                 t.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + dark + ", " + smart + ");}", null);
             }
         }
@@ -6232,8 +6235,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private boolean isSiteForceDark(String host) {
         if (TextUtils.isEmpty(host)) return false;
-        // Sites with a custom Styler layout ignore Force Dark!
-        if (hasActiveStylusForHost(host)) return false;
         if (prefs.contains("site_dark_" + host)) {
             return prefs.getBoolean("site_dark_" + host, globalForceDark);
         }
@@ -9523,6 +9524,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                         boolean next = !isSiteForceDark(host);
                         setSiteForceDark(host, next);
                         applyPerSiteSettingsBeforeLoad(tab, host);
+                        applyStylusCssToTab(tab, next ? "" : getActiveStylusCssForHost(host));
                         updateBottomBarUi();
                         tab.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + next + ", false);}", null);
                         Toast.makeText(this, next ? "Force Dark ON for " + host : "Force Dark OFF for " + host, Toast.LENGTH_SHORT).show();
@@ -10068,6 +10070,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     addMinimalSwitchRow(list, "◐", lbl, isSiteForceDark(host), checked -> {
                         setSiteForceDark(host, checked);
                         applyPerSiteSettingsBeforeLoad(tab, host);
+                        applyStylusCssToTab(tab, checked ? "" : getActiveStylusCssForHost(host));
                         updateBottomBarUi();
                         tab.webView.evaluateJavascript("if(window.__hudSetForceDark){window.__hudSetForceDark(" + checked + ", false);}", null);
                     });
@@ -11855,6 +11858,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private String getActiveStylusCssForHost(String host) {
         if (!extStylusEnabled || TextUtils.isEmpty(host)) return "";
+        if (isSiteForceDark(host)) return "";
         rebuildStylusCacheIfNeeded();
         String cur = host.toLowerCase(Locale.ROOT).replaceFirst("^www\\.", "");
         while (!cur.isEmpty()) {
@@ -11869,6 +11873,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private String getActiveStylusBgForHost(String host) {
         if (!extStylusEnabled || TextUtils.isEmpty(host)) return "";
+        if (isSiteForceDark(host)) return "";
         rebuildStylusCacheIfNeeded();
         String cur = host.toLowerCase(Locale.ROOT).replaceFirst("^www\\.", "");
         while (!cur.isEmpty()) {
@@ -11979,6 +11984,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 o.put("updatedAt", System.currentTimeMillis());
                 next.put(o);
             } catch (Exception ignored) {}
+        }
+        if (enabled) {
+            setSiteForceDark(cleanHost, false);
         }
         saveStylusStylesArray(next);
         refreshStylusOnMatchingTabs(cleanHost);
@@ -12103,6 +12111,21 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 curText[0] = existingSite.optString("text", "#d4d8dc");
                 curAccent[0] = existingSite.optString("accent", "#34d399");
                 curBtn[0] = existingSite.optString("btn", "#282c34");
+            } else {
+                JSONArray siteSchemes = getStylerSchemes(false);
+                for (int si = 0; si < siteSchemes.length(); si++) {
+                    JSONObject so = siteSchemes.optJSONObject(si);
+                    if (so != null && "dark_grey".equals(so.optString("id"))) {
+                        editingSchemeId[0] = "dark_grey";
+                        editingSchemeName[0] = so.optString("name", "Dark Grey");
+                        curBg[0] = so.optString("bg", "#16181c");
+                        curCard[0] = so.optString("card", "#1f2228");
+                        curText[0] = so.optString("text", "#d4d8dc");
+                        curAccent[0] = so.optString("accent", "#34d399");
+                        curBtn[0] = so.optString("btn", "#282c34");
+                        break;
+                    }
+                }
             }
         } else {
             editingSchemeId[0] = browserSchemeId;
@@ -12111,6 +12134,14 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             curText[0] = toHexColor(browserTextColor);
             curAccent[0] = toHexColor(browserAccentColor);
             curBtn[0] = toHexColor(browserBtnColor);
+            JSONArray bSchemesInit = getStylerSchemes(true);
+            for (int bi = 0; bi < bSchemesInit.length(); bi++) {
+                JSONObject bo = bSchemesInit.optJSONObject(bi);
+                if (bo != null && browserSchemeId.equals(bo.optString("id"))) {
+                    editingSchemeName[0] = bo.optString("name", "Browser Theme");
+                    break;
+                }
+            }
         }
 
         // REAL-TIME MINI VISUAL PREVIEW CARD (always visible at top!)
@@ -12325,6 +12356,34 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                             rebuildContent[0].run();
                         });
                         cardTop.addView(btnDelSc, new LinearLayout.LayoutParams(dp(20), dp(20)));
+                    } else if (isBuiltInSchemeModified(sc)) {
+                        TextView btnResetTile = makeBarButton("↺", 11f, cSecondary());
+                        btnResetTile.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 6));
+                        btnResetTile.setOnClickListener(v -> {
+                            JSONObject defObj = resetSingleDefaultStylerScheme(isBrowserMode[0], scId);
+                            if (defObj != null) {
+                                String rName = defObj.optString("name", scName);
+                                String rBg = defObj.optString("bg", "#16181c");
+                                String rCard = defObj.optString("card", "#1f2228");
+                                String rText = defObj.optString("text", "#d4d8dc");
+                                String rAcc = defObj.optString("accent", "#34d399");
+                                String rBtn = defObj.optString("btn", "#282c34");
+                                if (scId.equals(editingSchemeId[0])) {
+                                    editingSchemeName[0] = rName;
+                                    curBg[0] = rBg;
+                                    curCard[0] = rCard;
+                                    curText[0] = rText;
+                                    curAccent[0] = rAcc;
+                                    curBtn[0] = rBtn;
+                                }
+                                if (isBrowserMode[0] && scId.equals(browserSchemeId)) {
+                                    applyBrowserUiColors(scId, rBg, rCard, rText, rAcc, rBtn);
+                                }
+                                Toast.makeText(this, "↺ Reset default: " + rName, Toast.LENGTH_SHORT).show();
+                            }
+                            rebuildContent[0].run();
+                        });
+                        cardTop.addView(btnResetTile, new LinearLayout.LayoutParams(dp(20), dp(20)));
                     } else {
                         View spRight = new View(this);
                         cardTop.addView(spRight, new LinearLayout.LayoutParams(dp(20), dp(20)));
@@ -12414,11 +12473,13 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             actionBtns.setPadding(0, dp(6), 0, dp(8));
 
             boolean isCustomSelected = false;
+            boolean isBuiltInSelected = false;
             JSONArray chkArr = getStylerSchemes(isBrowserMode[0]);
             for (int ci = 0; ci < chkArr.length(); ci++) {
                 JSONObject co = chkArr.optJSONObject(ci);
-                if (co != null && editingSchemeId[0].equals(co.optString("id")) && !co.optBoolean("builtIn", true)) {
-                    isCustomSelected = true;
+                if (co != null && editingSchemeId[0].equals(co.optString("id"))) {
+                    if (co.optBoolean("builtIn", true)) isBuiltInSelected = true;
+                    else isCustomSelected = true;
                     break;
                 }
             }
@@ -12435,6 +12496,28 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 LinearLayout.LayoutParams dsLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
                 dsLp.setMargins(0, 0, dp(6), 0);
                 actionBtns.addView(btnDelCurrentScheme, dsLp);
+            } else if (isBuiltInSelected) {
+                Button btnResetDefaultScheme = makePillActionButton("↺ Default", cSurfaceAlt(), cSecondary());
+                btnResetDefaultScheme.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 14));
+                btnResetDefaultScheme.setOnClickListener(v -> {
+                    JSONObject defObj = resetSingleDefaultStylerScheme(isBrowserMode[0], editingSchemeId[0]);
+                    if (defObj != null) {
+                        editingSchemeName[0] = defObj.optString("name", editingSchemeName[0]);
+                        curBg[0] = defObj.optString("bg", "#16181c");
+                        curCard[0] = defObj.optString("card", "#1f2228");
+                        curText[0] = defObj.optString("text", "#d4d8dc");
+                        curAccent[0] = defObj.optString("accent", "#34d399");
+                        curBtn[0] = defObj.optString("btn", "#282c34");
+                        if (isBrowserMode[0] && editingSchemeId[0].equals(browserSchemeId)) {
+                            applyBrowserUiColors(editingSchemeId[0], curBg[0], curCard[0], curText[0], curAccent[0], curBtn[0]);
+                        }
+                        Toast.makeText(this, "↺ Reset to factory default: " + editingSchemeName[0], Toast.LENGTH_SHORT).show();
+                    }
+                    rebuildContent[0].run();
+                });
+                LinearLayout.LayoutParams rdLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+                rdLp.setMargins(0, 0, dp(6), 0);
+                actionBtns.addView(btnResetDefaultScheme, rdLp);
             }
 
             Button btnSaveScheme = makePillActionButton("Save Scheme", cSurfaceAlt(), cText());
@@ -12444,17 +12527,20 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 JSONArray listArr = getStylerSchemes(isBrowserMode[0]);
                 JSONArray nextArr = new JSONArray();
                 boolean replaced = false;
+                boolean wasBuiltIn = false;
                 for (int k = 0; k < listArr.length(); k++) {
                     JSONObject item = listArr.optJSONObject(k);
                     if (item == null) continue;
                     if (editingSchemeId[0].equals(item.optString("id"))) {
                         try {
+                            wasBuiltIn = item.optBoolean("builtIn", true);
                             item.put("name", nm);
                             item.put("bg", curBg[0]);
                             item.put("card", curCard[0]);
                             item.put("text", curText[0]);
                             item.put("accent", curAccent[0]);
                             item.put("btn", curBtn[0]);
+                            item.put("builtIn", wasBuiltIn);
                             nextArr.put(item);
                             replaced = true;
                         } catch (Exception ignored) {}
@@ -12470,7 +12556,26 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     } catch (Exception ignored) {}
                 }
                 saveStylerSchemes(isBrowserMode[0], nextArr);
-                Toast.makeText(this, "✓ Saved scheme: " + nm, Toast.LENGTH_SHORT).show();
+                // If the edited profile is currently active on Browser UI or on modified sites, sync immediately!
+                if (isBrowserMode[0] && editingSchemeId[0].equals(browserSchemeId)) {
+                    applyBrowserUiColors(editingSchemeId[0], curBg[0], curCard[0], curText[0], curAccent[0], curBtn[0]);
+                } else if (!isBrowserMode[0]) {
+                    JSONArray siteStyles = getStylusStylesArray();
+                    for (int si = 0; si < siteStyles.length(); si++) {
+                        JSONObject so = siteStyles.optJSONObject(si);
+                        if (so != null && editingSchemeId[0].equals(so.optString("schemeId"))) {
+                            upsertDomainStylerEntry(
+                                    so.optString("host"),
+                                    editingSchemeId[0],
+                                    nm,
+                                    curBg[0], curCard[0], curText[0], curAccent[0], curBtn[0],
+                                    null,
+                                    so.optBoolean("enabled", true)
+                            );
+                        }
+                    }
+                }
+                Toast.makeText(this, "✓ Saved profile: " + nm, Toast.LENGTH_SHORT).show();
                 rebuildContent[0].run();
             });
             LinearLayout.LayoutParams ssLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
@@ -12483,6 +12588,27 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             );
             btnApplyNow.setOnClickListener(v -> {
                 String nm = TextUtils.isEmpty(editingSchemeName[0]) ? "Custom" : editingSchemeName[0];
+                // Persist edited colors into the selected default or custom scheme as well
+                JSONArray listArr = getStylerSchemes(isBrowserMode[0]);
+                boolean updatedExisting = false;
+                for (int k = 0; k < listArr.length(); k++) {
+                    JSONObject item = listArr.optJSONObject(k);
+                    if (item != null && editingSchemeId[0].equals(item.optString("id"))) {
+                        try {
+                            item.put("name", nm);
+                            item.put("bg", curBg[0]);
+                            item.put("card", curCard[0]);
+                            item.put("text", curText[0]);
+                            item.put("accent", curAccent[0]);
+                            item.put("btn", curBtn[0]);
+                            updatedExisting = true;
+                        } catch (Exception ignored) {}
+                        break;
+                    }
+                }
+                if (updatedExisting) {
+                    saveStylerSchemes(isBrowserMode[0], listArr);
+                }
                 if (isBrowserMode[0]) {
                     applyBrowserUiColors(editingSchemeId[0], curBg[0], curCard[0], curText[0], curAccent[0], curBtn[0]);
                     Toast.makeText(this, "✓ Applied to Browser UI", Toast.LENGTH_SHORT).show();
@@ -12552,7 +12678,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     tvDom.setSingleLine(true);
 
                     TextView tvSub = new TextView(this);
-                    tvSub.setText("Scheme: " + dName + (dEnabled ? " (ignores Force Dark)" : " (disabled)"));
+                    boolean fdOverriding = dEnabled && isSiteForceDark(dHost);
+                    tvSub.setText("Scheme: " + dName + (!dEnabled ? " (disabled)" : (fdOverriding ? " (Force Dark active)" : " (active)")));
                     tvSub.setTextColor(cMuted());
                     tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
                     tvSub.setSingleLine(true);
@@ -12567,7 +12694,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     sw.setOnCheckedChangeListener((b, isChecked) -> {
                         upsertDomainStylerEntry(dHost, stObj.optString("schemeId", "custom"), dName, dBg, dCard, dText, dAcc, dBtn, dCss, isChecked);
                         tvDom.setTextColor(isChecked ? cMint() : cText());
-                        tvSub.setText("Scheme: " + dName + (isChecked ? " (ignores Force Dark)" : " (disabled)"));
+                        tvSub.setText("Scheme: " + dName + (isChecked ? " (active)" : " (disabled)"));
                     });
                     sRow.addView(sw);
 
@@ -12719,6 +12846,51 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             next.put(o);
         }
         saveStylerSchemes(isBrowserMode, next);
+    }
+
+    private JSONObject resetSingleDefaultStylerScheme(boolean isBrowserMode, String schemeId) {
+        if (TextUtils.isEmpty(schemeId)) return null;
+        JSONArray defaults = buildDefaultColorSchemesArray();
+        JSONObject factoryMatch = null;
+        for (int i = 0; i < defaults.length(); i++) {
+            JSONObject d = defaults.optJSONObject(i);
+            if (d != null && schemeId.equals(d.optString("id"))) {
+                factoryMatch = d;
+                break;
+            }
+        }
+        if (factoryMatch == null) return null;
+        JSONArray arr = getStylerSchemes(isBrowserMode);
+        JSONArray next = new JSONArray();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            if (schemeId.equals(o.optString("id"))) {
+                next.put(factoryMatch);
+            } else {
+                next.put(o);
+            }
+        }
+        saveStylerSchemes(isBrowserMode, next);
+        return factoryMatch;
+    }
+
+    private boolean isBuiltInSchemeModified(JSONObject sc) {
+        if (sc == null || !sc.optBoolean("builtIn", true)) return false;
+        String id = sc.optString("id", "");
+        JSONArray defaults = buildDefaultColorSchemesArray();
+        for (int i = 0; i < defaults.length(); i++) {
+            JSONObject d = defaults.optJSONObject(i);
+            if (d != null && id.equals(d.optString("id"))) {
+                return !d.optString("name", "").equals(sc.optString("name", ""))
+                        || !d.optString("bg", "").equalsIgnoreCase(sc.optString("bg", ""))
+                        || !d.optString("card", "").equalsIgnoreCase(sc.optString("card", ""))
+                        || !d.optString("text", "").equalsIgnoreCase(sc.optString("text", ""))
+                        || !d.optString("accent", "").equalsIgnoreCase(sc.optString("accent", ""))
+                        || !d.optString("btn", "").equalsIgnoreCase(sc.optString("btn", ""));
+            }
+        }
+        return false;
     }
 
     private void showColorMixerDialog(String fieldLabel, String initialHex, final StringCallback onColorApplied) {

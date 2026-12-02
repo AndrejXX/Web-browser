@@ -1712,6 +1712,9 @@
       return 'off';
     }
 
+    const leftoverStylus = document.getElementById('__hud_stylus_css');
+    if (leftoverStylus) leftoverStylus.remove();
+
     if (hudDarkApplied) {
       restoreAllDarkenedNodes();
       hudDarkApplied = false;
