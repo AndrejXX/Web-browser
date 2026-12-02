@@ -113,6 +113,7 @@
       clearUrlsEnabled: true,
       consentMaticEnabled: true,
       consentMaticMode: 'reject',
+      darkenSocialEmbeds: true,
       adblockEnabled: true,
       youtubeAdSkipEnabled: true,
       hideGoogleAi: true
@@ -1562,6 +1563,9 @@
 
   function notifyNativeDarkReady() {
     if (isSubFrame || darkReadyNotified) return;
+    if (document.readyState === 'loading' && (!document.body || document.body.children.length === 0)) {
+      return;
+    }
     darkReadyNotified = true;
     // Wait 2 frames so Chromium composites the darkened pixels before native cover hides!
     requestAnimationFrame(function() {
@@ -1807,8 +1811,26 @@
     }
   };
 
-  if (cfg.forceDark && !isInternal) {
-    window.__hudSetForceDark(true, cfg.forceDarkSmart !== false);
+  const isSocialEmbedHost = /(^|\.)(twitter\.com|x\.com|twimg\.com|instagram\.com|cdninstagram\.com)$/i.test(host);
+  const shouldForceDarkHere = (cfg.forceDark || (isSubFrame && isSocialEmbedHost && cfg.darkenSocialEmbeds)) && !isInternal;
+
+  if (!isInternal && !isSubFrame && cfg.darkenSocialEmbeds) {
+    const socialHostCss = document.createElement('style');
+    socialHostCss.id = '__hud_social_embed_dark';
+    socialHostCss.textContent = [
+      'iframe[src*="twitter.com"]',
+      'iframe[src*="x.com"]',
+      'iframe[src*="instagram.com"]',
+      'blockquote.twitter-tweet',
+      'blockquote.instagram-media',
+      '.twitter-tweet-rendered',
+      '.instagram-media-rendered'
+    ].join(', ') + ' { color-scheme: dark !important; background-color: #16181c !important; color: #dde1e6 !important; border-color: #2f333a !important; }';
+    (document.head || document.documentElement).appendChild(socialHostCss);
+  }
+
+  if (shouldForceDarkHere) {
+    window.__hudSetForceDark(true, isSocialEmbedHost ? false : (cfg.forceDarkSmart !== false));
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', function() {
         if (hudBlockEmbeds && document.body) {
@@ -1823,8 +1845,13 @@
       window.__hudRefreshDark();
       setTimeout(function() {
         if (hudBlockEmbeds && document.body) sweepBlockedEmbeds(document.body);
-        if (hudDarkApplied && document.body) bumpDarkGenAndRescan(14, true);
+        if (hudDarkApplied && document.body) bumpDarkGenAndRescan(16, true);
       }, 650);
+      if (isSocialEmbedHost) {
+        setTimeout(function() { if (hudDarkApplied && document.body) bumpDarkGenAndRescan(20, true); }, 1500);
+        setTimeout(function() { if (hudDarkApplied && document.body) bumpDarkGenAndRescan(20, true); }, 3000);
+        setTimeout(function() { if (hudDarkApplied && document.body) bumpDarkGenAndRescan(20, true); }, 5000);
+      }
     }, { once: true });
   } else {
     removePreDarkShield();
@@ -1833,6 +1860,90 @@
 
   // Stop here inside sub-frames (iframes only run Force Dark!)
   if (isSubFrame) return;
+
+  // Extract original (un-darkened) CSS colors of the current site for Styler
+  window.__hudExtractOriginalSitePalette = function() {
+    const fd = document.getElementById('__hud_force_dark');
+    const st = document.getElementById('__hud_stylus_css');
+    const pre = document.getElementById('__hud_pre_dark');
+    const et = document.getElementById('__hud_early_text');
+    if (fd) fd.disabled = true;
+    if (st) st.disabled = true;
+    if (pre) pre.disabled = true;
+    if (et) et.disabled = true;
+
+    const tempRestored = [];
+    function suspAttr(attr, prop) {
+      document.querySelectorAll('[' + attr + ']').forEach(el => {
+        tempRestored.push([el, prop, el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)]);
+        const orig = el.getAttribute(attr);
+        if (orig) el.style.setProperty(prop, orig);
+        else el.style.removeProperty(prop);
+      });
+    }
+    suspAttr('data-hud-obg', 'background-color');
+    suspAttr('data-hud-ofg', 'color');
+    suspAttr('data-hud-obd', 'border-color');
+
+    function toHex(cssColor, fallback) {
+      const c = parseRgba(cssColor);
+      if (!c) return fallback;
+      const hx = n => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+      return '#' + hx(c.r) + hx(c.g) + hx(c.b);
+    }
+
+    let res = { bg: '#ffffff', card: '#f4f5f7', text: '#1f2328', accent: '#0284c7', btn: '#e5e7eb' };
+    try {
+      const bodyBg = document.body ? parseRgba(getComputedStyle(document.body).backgroundColor) : null;
+      const htmlBg = document.documentElement ? parseRgba(getComputedStyle(document.documentElement).backgroundColor) : null;
+      const rootBg = bodyBg || htmlBg;
+      if (rootBg) {
+        res.bg = toHex('rgb(' + rootBg.r + ',' + rootBg.g + ',' + rootBg.b + ')', res.bg);
+      }
+
+      const cardEl = document.querySelector('article, main, section, header, [class*="card"], [class*="post"], [class*="article"], [class*="container"]');
+      if (cardEl) {
+        const cBg = parseRgba(getComputedStyle(cardEl).backgroundColor);
+        res.card = cBg ? toHex('rgb(' + cBg.r + ',' + cBg.g + ',' + cBg.b + ')', res.bg) : res.bg;
+      } else {
+        res.card = res.bg;
+      }
+
+      const textEl = document.querySelector('article p, main p, p, h1, h2, span') || document.body;
+      if (textEl) {
+        res.text = toHex(getComputedStyle(textEl).color, res.text);
+      }
+
+      const linkEl = document.querySelector('article a[href], main a[href], a[href]');
+      if (linkEl) {
+        res.accent = toHex(getComputedStyle(linkEl).color, res.accent);
+      }
+
+      const btnEl = document.querySelector('button, [role="button"], input[type="submit"], nav');
+      if (btnEl) {
+        const bBg = parseRgba(getComputedStyle(btnEl).backgroundColor);
+        if (bBg) {
+          res.btn = toHex('rgb(' + bBg.r + ',' + bBg.g + ',' + bBg.b + ')', res.card);
+        } else {
+          res.btn = res.card;
+        }
+      } else {
+        res.btn = res.card;
+      }
+    } catch (e) {}
+
+    for (let i = 0; i < tempRestored.length; i++) {
+      const item = tempRestored[i];
+      if (item[2]) item[0].style.setProperty(item[1], item[2], item[3] || '');
+      else item[0].style.removeProperty(item[1]);
+    }
+    if (fd) fd.disabled = false;
+    if (st) st.disabled = false;
+    if (pre) pre.disabled = false;
+    if (et) et.disabled = false;
+
+    return JSON.stringify(res);
+  };
 
   // ---------------------------------------------------------------------------
   // 5. CHUNKED STREAMING BLOB & DATA URL DOWNLOAD SUPPORT (NO UI FREEZE / CRASH)

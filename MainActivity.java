@@ -3426,7 +3426,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         pageCoverView.setBackgroundColor(useStylerCover ? parseHexColorSafe(stylerBg, cBg()) : cBg());
         pageCoverView.setVisibility(View.VISIBLE);
 
-        long maxWaitMs = isSiteJsEnabled(host) ? 240L : 100L;
+        long maxWaitMs = isSiteJsEnabled(host) ? 420L : 140L;
         hideCoverRunnable = () -> {
             if (pageCoverView != null) pageCoverView.setVisibility(View.GONE);
             hideCoverRunnable = null;
@@ -3681,6 +3681,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                         }
                         if (request.isForMainFrame()) {
                             applyPerSiteSettingsBeforeLoad(tab, extractHost(target));
+                            if (tab == getCurrentTab()) {
+                                showPageDarkCover(target);
+                            }
                         }
                         return false;
                     }
@@ -3775,6 +3778,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                         hidePageDarkCover(0L);
                         progressBar.setVisibility(View.GONE);
                     } else {
+                        showPageDarkCover(safeUrl);
                         progressBar.setVisibility(View.VISIBLE);
                         if (progressBar.getProgress() < 15) progressBar.setProgress(15);
                     }
@@ -4054,6 +4058,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         if (needsInitialLoad && target.webView != null) {
             String initUrl = TextUtils.isEmpty(target.url) ? getEffectiveHomeUrl() : target.url;
             applyPerSiteSettingsBeforeLoad(target, extractHost(initUrl));
+            showPageDarkCover(initUrl);
             target.webView.loadUrl(initUrl);
         }
         updateBottomBarUi();
@@ -4153,8 +4158,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         String uaMode = getEffectiveUaMode(host);
         finalUrl = rewriteUrlForDesktopIfNeeded(finalUrl, uaMode);
         setBottomBarAutoHidden(false);
-        hidePageDarkCover(0L);
-        if (!BUILTIN_HOME_URL.equals(finalUrl)) {
+        if (BUILTIN_HOME_URL.equals(finalUrl)) {
+            hidePageDarkCover(0L);
+        } else {
+            showPageDarkCover(finalUrl);
             if (progressBar != null) {
                 progressBar.setVisibility(View.VISIBLE);
                 progressBar.setProgress(12);
@@ -10852,8 +10859,12 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 o.put("blockEmbeds", isSiteBlockEmbeds(eff));
                 o.put("targetLang", translateTargetLang);
                 o.put("blockedSelectors", getSiteBlockedSelectors(eff));
+                String activeStylerBg = getActiveStylusBgForHost(eff);
+                boolean darkStylerActive = !TextUtils.isEmpty(activeStylerBg)
+                        && isColorDark(parseHexColorSafe(activeStylerBg, Color.WHITE));
                 o.put("adFilterCss", getCosmeticCssForHost(eff));
                 o.put("stylusCss", getActiveStylusCssForHost(eff));
+                o.put("darkenSocialEmbeds", isSiteForceDark(eff) || darkStylerActive);
                 o.put("clearUrlsEnabled", extClearUrlsEnabled);
                 o.put("consentMaticEnabled", extConsentMaticEnabled);
                 o.put("consentMaticMode", consentMaticMode);
@@ -12093,17 +12104,24 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         // Mutable editor state
         final boolean[] isBrowserMode = { !hasInitialHost };
         final String[] targetDomain = { initialHost };
-        final String[] editingSchemeId = { "dark_grey" };
-        final String[] editingSchemeName = { "Dark Grey" };
-        final String[] curBg = { "#16181c" };
-        final String[] curCard = { "#1f2228" };
-        final String[] curText = { "#d4d8dc" };
-        final String[] curAccent = { "#34d399" };
-        final String[] curBtn = { "#282c34" };
+        final boolean[] hasExistingSiteStyle = { false };
+        final String[] origBg = { "#ffffff" };
+        final String[] origCard = { "#f4f5f7" };
+        final String[] origText = { "#1f2328" };
+        final String[] origAccent = { "#0284c7" };
+        final String[] origBtn = { "#e5e7eb" };
+        final String[] editingSchemeId = { "original_site" };
+        final String[] editingSchemeName = { "Original Site" };
+        final String[] curBg = { "#ffffff" };
+        final String[] curCard = { "#f4f5f7" };
+        final String[] curText = { "#1f2328" };
+        final String[] curAccent = { "#0284c7" };
+        final String[] curBtn = { "#e5e7eb" };
 
         if (hasInitialHost) {
             JSONObject existingSite = findStylerEntryForHost(initialHost);
             if (existingSite != null) {
+                hasExistingSiteStyle[0] = true;
                 editingSchemeId[0] = existingSite.optString("schemeId", "custom");
                 editingSchemeName[0] = existingSite.optString("name", "Custom");
                 curBg[0] = existingSite.optString("bg", "#16181c");
@@ -12112,20 +12130,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 curAccent[0] = existingSite.optString("accent", "#34d399");
                 curBtn[0] = existingSite.optString("btn", "#282c34");
             } else {
-                JSONArray siteSchemes = getStylerSchemes(false);
-                for (int si = 0; si < siteSchemes.length(); si++) {
-                    JSONObject so = siteSchemes.optJSONObject(si);
-                    if (so != null && "dark_grey".equals(so.optString("id"))) {
-                        editingSchemeId[0] = "dark_grey";
-                        editingSchemeName[0] = so.optString("name", "Dark Grey");
-                        curBg[0] = so.optString("bg", "#16181c");
-                        curCard[0] = so.optString("card", "#1f2228");
-                        curText[0] = so.optString("text", "#d4d8dc");
-                        curAccent[0] = so.optString("accent", "#34d399");
-                        curBtn[0] = so.optString("btn", "#282c34");
-                        break;
-                    }
-                }
+                editingSchemeId[0] = "original_site";
+                editingSchemeName[0] = "Original Site";
             }
         } else {
             editingSchemeId[0] = browserSchemeId;
@@ -12279,9 +12285,23 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 content.addView(domRow, marginBottom(dp(8)));
             }
 
-            // Section 1: Color Schemes Grid (6 defaults + custom schemes, all editable & renameable!)
+            // Section 1: Color Schemes Grid (Original Site + defaults + custom schemes)
             addMinimalSectionLabel(content, isBrowserMode[0] ? "BROWSER COLOR SCHEMES" : "SITE COLOR SCHEMES");
-            final JSONArray schemes = getStylerSchemes(isBrowserMode[0]);
+            final JSONArray rawSchemes = getStylerSchemes(isBrowserMode[0]);
+            final JSONArray schemes = new JSONArray();
+            if (!isBrowserMode[0] && !TextUtils.isEmpty(targetDomain[0])) {
+                try {
+                    schemes.put(makeSchemeJson(
+                            "original_site",
+                            "Original Site",
+                            origBg[0], origCard[0], origText[0], origAccent[0], origBtn[0],
+                            true
+                    ));
+                } catch (Exception ignored) {}
+            }
+            for (int ri = 0; ri < rawSchemes.length(); ri++) {
+                schemes.put(rawSchemes.opt(ri));
+            }
             int cols = 3;
             for (int rStart = 0; rStart < schemes.length(); rStart += cols) {
                 LinearLayout row = new LinearLayout(this);
@@ -12625,6 +12645,23 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             actionBtns.addView(btnApplyNow, new LinearLayout.LayoutParams(0, dp(38), 1f));
             content.addView(actionBtns);
 
+            if (!isBrowserMode[0] && !TextUtils.isEmpty(targetDomain[0])) {
+                Button btnRestoreOrig = makePillActionButton("↺ Load Original Site CSS Colors", cBg(), cSecondary());
+                btnRestoreOrig.setBackground(pillBg(cBg(), cBorder(), 1, 12));
+                btnRestoreOrig.setOnClickListener(v -> {
+                    editingSchemeId[0] = "original_site";
+                    editingSchemeName[0] = "Original Site";
+                    curBg[0] = origBg[0];
+                    curCard[0] = origCard[0];
+                    curText[0] = origText[0];
+                    curAccent[0] = origAccent[0];
+                    curBtn[0] = origBtn[0];
+                    Toast.makeText(this, "Loaded original colors for " + targetDomain[0], Toast.LENGTH_SHORT).show();
+                    rebuildContent[0].run();
+                });
+                content.addView(btnRestoreOrig, marginBottom(dp(8)));
+            }
+
             if (isBrowserMode[0]) {
                 scroll.post(() -> scroll.scrollTo(0, savedScrollY));
                 return;
@@ -12768,6 +12805,32 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         });
 
         rebuildContent[0].run();
+        if (hasInitialHost && tab != null && tab.webView != null) {
+            tab.webView.evaluateJavascript(
+                    "(typeof window.__hudExtractOriginalSitePalette==='function')?window.__hudExtractOriginalSitePalette():'{}'",
+                    val -> {
+                        try {
+                            if (val != null && !"null".equals(val)) {
+                                String decoded = new JSONArray("[" + val + "]").getString(0);
+                                JSONObject p = new JSONObject(decoded);
+                                origBg[0] = p.optString("bg", origBg[0]);
+                                origCard[0] = p.optString("card", origCard[0]);
+                                origText[0] = p.optString("text", origText[0]);
+                                origAccent[0] = p.optString("accent", origAccent[0]);
+                                origBtn[0] = p.optString("btn", origBtn[0]);
+                                if (!hasExistingSiteStyle[0] && "original_site".equals(editingSchemeId[0])) {
+                                    curBg[0] = origBg[0];
+                                    curCard[0] = origCard[0];
+                                    curText[0] = origText[0];
+                                    curAccent[0] = origAccent[0];
+                                    curBtn[0] = origBtn[0];
+                                }
+                                rebuildContent[0].run();
+                            }
+                        } catch (Exception ignored) {}
+                    }
+            );
+        }
         attachReturnToMenuOnCancel(dialog);
         dialog.show();
         Window sw = dialog.getWindow();
