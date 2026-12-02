@@ -1814,19 +1814,110 @@
   const isSocialEmbedHost = /(^|\.)(twitter\.com|x\.com|twimg\.com|instagram\.com|cdninstagram\.com)$/i.test(host);
   const shouldForceDarkHere = (cfg.forceDark || (isSubFrame && isSocialEmbedHost && cfg.darkenSocialEmbeds)) && !isInternal;
 
-  if (!isInternal && !isSubFrame && cfg.darkenSocialEmbeds) {
+  if (!isInternal && !isSubFrame) {
     const socialHostCss = document.createElement('style');
     socialHostCss.id = '__hud_social_embed_dark';
-    socialHostCss.textContent = [
-      'iframe[src*="twitter.com"]',
-      'iframe[src*="x.com"]',
-      'iframe[src*="instagram.com"]',
-      'blockquote.twitter-tweet',
-      'blockquote.instagram-media',
-      '.twitter-tweet-rendered',
-      '.instagram-media-rendered'
-    ].join(', ') + ' { color-scheme: dark !important; background-color: #16181c !important; color: #dde1e6 !important; border-color: #2f333a !important; }';
+    socialHostCss.textContent =
+      (cfg.darkenSocialEmbeds
+        ? [
+            'iframe[src*="twitter.com"]',
+            'iframe[src*="x.com"]',
+            'iframe[src*="instagram.com"]',
+            'blockquote.twitter-tweet',
+            'blockquote.instagram-media',
+            '.twitter-tweet-rendered',
+            '.instagram-media-rendered'
+          ].join(', ') + ' { color-scheme: dark !important; background-color: #16181c !important; color: #dde1e6 !important; border-color: #2f333a !important; }\n'
+        : '') +
+      'blockquote.twitter-tweet, blockquote.twitter-tweet *, blockquote.instagram-media, blockquote.instagram-media * { visibility: visible !important; opacity: 1 !important; }' +
+      '.__hud-social-open-bar { display:flex; align-items:center; justify-content:space-between; padding:7px 11px; margin:6px 0 0 0; border-radius:10px; border:1px solid #2f333a; background:#16181c; color:#38bdf8 !important; font:700 12px/1.2 -apple-system,Roboto,sans-serif; text-decoration:none !important; cursor:pointer; }';
     (document.head || document.documentElement).appendChild(socialHostCss);
+
+    function extractSocialPostUrl(node) {
+      if (!node) return '';
+      try {
+        if (node.tagName === 'IFRAME') {
+          const src = node.getAttribute('src') || node.getAttribute('data-src') || '';
+          const m = src.match(/[?&](?:url|u)=([^&]+)/i);
+          if (m && m[1]) {
+            const dec = decodeURIComponent(m[1]);
+            if (/^https?:\/\//i.test(dec)) return dec;
+          }
+          const tweetIdM = src.match(/[?&]id=(\d{10,})/i);
+          if (tweetIdM && tweetIdM[1]) {
+            return 'https://x.com/i/web/status/' + tweetIdM[1];
+          }
+          const igM = src.match(/https?:\/\/(?:www\.)?instagram\.com\/(p|reel|tv)\/([^/?#]+)/i);
+          if (igM) {
+            return 'https://www.instagram.com/' + igM[1] + '/' + igM[2] + '/';
+          }
+        }
+        const perm = node.getAttribute && node.getAttribute('data-instgrm-permalink');
+        if (perm && /^https?:\/\//i.test(perm)) return perm;
+
+        const links = node.querySelectorAll ? node.querySelectorAll('a[href]') : [];
+        let fallbackSocial = '';
+        for (let i = 0; i < links.length; i++) {
+          const href = (links[i].href || '').trim();
+          if (/https?:\/\/(?:www\.|mobile\.)?(?:twitter\.com|x\.com)\/[^/]+\/status\/\d+/i.test(href)) {
+            return href;
+          }
+          if (/https?:\/\/(?:www\.)?instagram\.com\/(?:p|reel|tv)\/[^/?#]+/i.test(href)) {
+            return href;
+          }
+          if (!fallbackSocial && /https?:\/\/(?:www\.)?(?:twitter\.com|x\.com|instagram\.com)\//i.test(href)) {
+            fallbackSocial = href;
+          }
+        }
+        return fallbackSocial;
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function enhanceSocialEmbeds(root) {
+      const scope = root && root.querySelectorAll ? root : document;
+      try {
+        const embeds = scope.querySelectorAll(
+          'blockquote.twitter-tweet, blockquote.instagram-media, .twitter-tweet-rendered, .instagram-media-rendered, iframe[src*="twitter.com"], iframe[src*="x.com"], iframe[src*="instagram.com"]'
+        );
+        for (let i = 0; i < embeds.length; i++) {
+          const el = embeds[i];
+          if (!el || el.getAttribute('data-hud-social-linked') === '1') continue;
+          const postUrl = extractSocialPostUrl(el);
+          if (!postUrl) continue;
+          el.setAttribute('data-hud-social-linked', '1');
+          el.style.cursor = 'pointer';
+
+          el.addEventListener('click', function(ev) {
+            if (ev.target && ev.target.closest && ev.target.closest('a[href]')) return;
+            location.href = postUrl;
+          });
+
+          const isInsta = /instagram\.com/i.test(postUrl);
+          const bar = document.createElement('a');
+          bar.className = '__hud-social-open-bar';
+          bar.href = postUrl;
+          bar.textContent = (isInsta ? '📷 Open on Instagram' : '𝕏 Open post on X / Twitter') + '  →';
+          bar.addEventListener('click', function(ev) {
+            ev.preventDefault();
+            location.href = postUrl;
+          });
+          if (el.parentElement) {
+            el.parentElement.insertBefore(bar, el.nextSibling);
+          }
+        }
+      } catch (e) {}
+    }
+
+    document.addEventListener('DOMContentLoaded', function() {
+      enhanceSocialEmbeds(document.body);
+    }, { once: true });
+    window.addEventListener('load', function() {
+      enhanceSocialEmbeds(document.body);
+      setTimeout(function() { enhanceSocialEmbeds(document.body); }, 1200);
+      setTimeout(function() { enhanceSocialEmbeds(document.body); }, 3000);
+    }, { once: true });
   }
 
   if (shouldForceDarkHere) {
@@ -1856,6 +1947,24 @@
   } else {
     removePreDarkShield();
     notifyNativeDarkReady();
+  }
+
+  // Inside Twitter/X or Instagram embed iframe, clicking a post link opens it in the same browser tab
+  if (isSubFrame && isSocialEmbedHost) {
+    document.addEventListener('click', function(ev) {
+      try {
+        const a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+        const href = a && a.href ? a.href : '';
+        if (/^https?:\/\/(?:www\.|mobile\.)?(?:twitter\.com|x\.com|instagram\.com)\//i.test(href)) {
+          ev.preventDefault();
+          if (window.HudBridge && typeof window.HudBridge.openUrl === 'function') {
+            window.HudBridge.openUrl(href);
+          } else {
+            window.top.location.href = href;
+          }
+        }
+      } catch (e) {}
+    }, true);
   }
 
   // Stop here inside sub-frames (iframes only run Force Dark!)
