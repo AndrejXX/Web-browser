@@ -660,16 +660,16 @@
       try {
         const isAd = Boolean(document.querySelector('.html5-video-player.ad-showing, .html5-video-player.ad-interrupting, #movie_player.ad-showing'));
         if (isAd) return;
-        if (video.muted || video.hasAttribute('muted') || video.volume < 0.25) {
-          video.dataset.hudSettingAudio = '1';
-          video.muted = false;
-          video.removeAttribute('muted');
-          if (video.volume < 0.25) video.volume = 1.0;
-          setTimeout(function() {
-            if (video.dataset) video.dataset.hudSettingAudio = '0';
-          }, 30);
-          clickPlayerUnmuteButtonIfNeeded(video);
+        video.dataset.hudSettingAudio = '1';
+        video.muted = false;
+        video.removeAttribute('muted');
+        if (typeof video.volume === 'number' && video.volume < 0.5) {
+          video.volume = 1.0;
         }
+        setTimeout(function() {
+          if (video.dataset) video.dataset.hudSettingAudio = '0';
+        }, 40);
+        clickPlayerUnmuteButtonIfNeeded(video);
       } catch (e) {}
     }
 
@@ -728,6 +728,9 @@
           }, true);
           video.addEventListener('loadedmetadata', function() {
             harvestVideoElementSources(video);
+            unmuteVideoIfNotUserMuted(video);
+          }, true);
+          video.addEventListener('canplay', function() {
             unmuteVideoIfNotUserMuted(video);
           }, true);
           video.addEventListener('volumechange', function() {
@@ -1147,7 +1150,18 @@
 
   function darkenNode(el, insideColoredAncestor) {
     if (!el || el.nodeType !== 1) return insideColoredAncestor;
-    if (SKIP_TAGS.has(el.tagName) || el.tagName === 'IFRAME' || isHudOwnEl(el)) return insideColoredAncestor;
+    if (SKIP_TAGS.has(el.tagName) || isHudOwnEl(el)) return insideColoredAncestor;
+    if (el.tagName === 'IFRAME') {
+      try {
+        const fsrc = (el.getAttribute('src') || '').toLowerCase();
+        if (cfg.darkenSocialEmbeds && (fsrc.includes('twitter.com') || fsrc.includes('x.com') || fsrc.includes('instagram.com') || fsrc.includes('anketa') || fsrc.includes('poll'))) {
+          saveOrigProp(el, 'background-color', 'data-hud-obg');
+          el.style.setProperty('background-color', '#16181c', 'important');
+          el.style.setProperty('color-scheme', 'dark', 'important');
+        }
+      } catch (e) {}
+      return insideColoredAncestor;
+    }
 
     let cs;
     try {
@@ -1826,11 +1840,17 @@
             'blockquote.twitter-tweet',
             'blockquote.instagram-media',
             '.twitter-tweet-rendered',
-            '.instagram-media-rendered'
-          ].join(', ') + ' { color-scheme: dark !important; background-color: #16181c !important; color: #dde1e6 !important; border-color: #2f333a !important; }\n'
+            '.instagram-media-rendered',
+            '[id*="anketa" i]',
+            '[class*="anketa" i]',
+            '[id*="poll" i]',
+            '[class*="poll" i]',
+            'iframe[src*="anketa" i]',
+            'iframe[src*="poll" i]'
+          ].join(', ') + ' { color-scheme: dark !important; background-color: #16181c !important; color: #dde1e6 !important; border-color: #2a2f38 !important; }\n'
         : '') +
       'blockquote.twitter-tweet, blockquote.twitter-tweet *, blockquote.instagram-media, blockquote.instagram-media * { visibility: visible !important; opacity: 1 !important; }' +
-      '.__hud-social-open-bar { display:flex; align-items:center; justify-content:space-between; padding:7px 11px; margin:6px 0 0 0; border-radius:10px; border:1px solid #2f333a; background:#16181c; color:#38bdf8 !important; font:700 12px/1.2 -apple-system,Roboto,sans-serif; text-decoration:none !important; cursor:pointer; }';
+      '.__hud-social-open-bar { display:flex; align-items:center; justify-content:space-between; padding:7px 11px; margin:6px 0 0 0; border-radius:10px; background:#1f2228; color:#38bdf8 !important; font:700 12px/1.2 -apple-system,Roboto,sans-serif; text-decoration:none !important; cursor:pointer; }';
     (document.head || document.documentElement).appendChild(socialHostCss);
 
     function extractSocialPostUrl(node) {
@@ -2713,9 +2733,9 @@
 
   function onPickerBlockSyntheticEvent(e) {
     if (!pickerActive || isInsidePickerBar(e.target)) return;
+    if (e.type === 'pointerdown' || e.type === 'mousedown') return;
     e.preventDefault();
     e.stopPropagation();
-    e.stopImmediatePropagation();
   }
 
   function onPickerClick(e) {
@@ -2760,7 +2780,6 @@
     pickerCss.id = '__hud_picker_css';
     pickerCss.textContent =
       'iframe, embed, object, applet, video, canvas {' +
-      ' pointer-events: none !important;' +
       ' outline: 1px dashed rgba(239, 68, 68, 0.55) !important;' +
       '}';
     (document.head || document.documentElement).appendChild(pickerCss);

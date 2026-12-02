@@ -508,6 +508,21 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private String pendingDlReferer = "";
     private String pendingDlMime = "*/*";
     private String pendingDlFileName = "download";
+    private android.content.BroadcastReceiver downloadCompleteReceiver;
+    private final Map<Long, String> activeDownloadNames = new ConcurrentHashMap<>();
+    private final Map<Long, String> activeDownloadMimes = new ConcurrentHashMap<>();
+    private android.app.AlertDialog activeProgressDialog;
+    private ProgressBar activeProgressBar;
+    private TextView activeProgressLabel;
+    private final Runnable downloadProgressPollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            pollActiveDownloadsProgress();
+            if (!activeDownloadNames.isEmpty() && !isFinishing() && !isDestroyed()) {
+                uiHandler.postDelayed(this, 800L);
+            }
+        }
+    };
 
     private interface OnWebScrollListener {
         void onScrollDelta(int scrollY, int dy);
@@ -748,6 +763,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         // Load precompiled ad-filter cache immediately (<15ms) so first page load has full rules
         loadCompiledAdFilterCacheSync();
         rebuildAdFilterIndexAsync(this::pushCosmeticCssToOpenTabs);
+        registerDownloadCompleteReceiver();
         uiHandler.postDelayed(this::maybeAutoUpdateAdFilters, 9000L);
 
         TimerForegroundService.sAppInForeground = true;
@@ -987,6 +1003,11 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     @Override
     protected void onDestroy() {
+        uiHandler.removeCallbacks(downloadProgressPollRunnable);
+        if (downloadCompleteReceiver != null) {
+            try { unregisterReceiver(downloadCompleteReceiver); } catch (Exception ignored) {}
+            downloadCompleteReceiver = null;
+        }
         releaseVideoPlaybackKeepAlive();
         try {
             if (audioManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && mediaAudioFocusRequest != null) {
@@ -8036,7 +8057,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
         AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
 
-        Button btnDefault = makePillActionButton("↓ Save to Downloads", cPrimary(), cOnPrimary());
+        Button btnDefault = makePillActionButton("↓ Save to Downloads", cSurfaceAlt(), cMint());
         btnDefault.setOnClickListener(v -> {
             String finalName = etName.getText().toString().trim();
             if (TextUtils.isEmpty(finalName)) finalName = suggestedName;
@@ -8124,8 +8145,13 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
             if (dm != null) {
                 long dmId = dm.enqueue(req);
+                activeDownloadNames.put(dmId, fileName);
+                activeDownloadMimes.put(dmId, TextUtils.isEmpty(mimeType) ? "*/*" : mimeType);
                 recordDownloadEntry(fileName, url, mimeType, dmId, "", "");
-                showDarkToast("Downloading: " + fileName, Toast.LENGTH_SHORT);
+                showDarkToast("⬇ Downloading: " + fileName + " (0%)", Toast.LENGTH_SHORT);
+                showDownloadProgressSheet(dmId, fileName);
+                uiHandler.removeCallbacks(downloadProgressPollRunnable);
+                uiHandler.postDelayed(downloadProgressPollRunnable, 500L);
             }
         } catch (Exception e) {
             showDarkToast("Download failed: " + e.getMessage(), Toast.LENGTH_LONG);
@@ -13700,4 +13726,435 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             if (conn != null) conn.disconnect();
         }
     }
+
+    private void registerDownloadCompleteReceiver() {
+        if (downloadCompleteReceiver != null) return;
+        downloadCompleteReceiver = new android.content.BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null || !DownloadManager.ACTION_DOWNLOAD_COMPLETE.equals(intent.getAction())) return;
+                long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L);
+                if (id <= 0) return;
+                String fname = activeDownloadNames.remove(id);
+                String mime = activeDownloadMimes.remove(id);
+                if (TextUtils.isEmpty(fname)) fname = "File";
+                if (TextUtils.isEmpty(mime)) mime = "*/*";
+                boolean ok = true;
+                DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                if (dm != null) {
+                    try (Cursor c = dm.query(new DownloadManager.Query().setFilterById(id))) {
+                        if (c != null && c.moveToFirst()) {
+                            int stIdx = c.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                            if (stIdx >= 0 && c.getInt(stIdx) == DownloadManager.STATUS_FAILED) {
+                                ok = false;
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
+                if (activeDownloadNames.isEmpty() && activeProgressDialog != null && activeProgressDialog.isShowing()) {
+                    try { activeProgressDialog.dismiss(); } catch (Exception ignored) {}
+                }
+                if (ok) {
+                    showDarkToast("✓ Download completed: " + fname, Toast.LENGTH_LONG);
+                } else {
+                    showDarkToast("✕ Download failed: " + fname, Toast.LENGTH_LONG);
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(downloadCompleteReceiver, filter, Context.RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(downloadCompleteReceiver, filter);
+        }
+    }
+
+    private void pollActiveDownloadsProgress() {
+        if (activeDownloadNames.isEmpty()) return;
+        DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+        if (dm == null) return;
+        for (Map.Entry<Long, String> entry : activeDownloadNames.entrySet()) {
+            long id = entry.getKey();
+            String fname = entry.getValue();
+            try (Cursor c = dm.query(new DownloadManager.Query().setFilterById(id))) {
+                if (c != null && c.moveToFirst()) {
+                    int stIdx = c.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                    int soFarIdx = c.getColumnIndex(DownloadManager.COLUMN_BYTES_SO_FAR);
+                    int totalIdx = c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES);
+                    int status = stIdx >= 0 ? c.getInt(stIdx) : -1;
+                    long soFar = soFarIdx >= 0 ? c.getLong(soFarIdx) : 0L;
+                    long total = totalIdx >= 0 ? c.getLong(totalIdx) : -1L;
+                    int pct = total > 0 ? (int) Math.min(100, (soFar * 100L) / total) : 0;
+                    if (activeProgressDialog != null && activeProgressDialog.isShowing() && activeProgressBar != null && activeProgressLabel != null) {
+                        activeProgressBar.setIndeterminate(total <= 0);
+                        if (total > 0) activeProgressBar.setProgress(pct);
+                        String szInfo = total > 0
+                                ? (formatBytesReadable(soFar) + " / " + formatBytesReadable(total) + " (" + pct + "%)")
+                                : formatBytesReadable(soFar);
+                        activeProgressLabel.setText(fname + "\n" + szInfo);
+                    }
+                    if (status == DownloadManager.STATUS_SUCCESSFUL || status == DownloadManager.STATUS_FAILED) {
+                        activeDownloadNames.remove(id);
+                        activeDownloadMimes.remove(id);
+                        if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                            showDarkToast("✓ Download completed: " + fname, Toast.LENGTH_LONG);
+                        }
+                        if (activeDownloadNames.isEmpty() && activeProgressDialog != null && activeProgressDialog.isShowing()) {
+                            try { activeProgressDialog.dismiss(); } catch (Exception ignored) {}
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void showDownloadProgressSheet(long dmId, String fileName) {
+        if (isFinishing() || isDestroyed()) return;
+        if (activeProgressDialog != null && activeProgressDialog.isShowing()) {
+            try { activeProgressDialog.dismiss(); } catch (Exception ignored) {}
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        TextView hdr = new TextView(this);
+        hdr.setText("⬇ DOWNLOAD PROGRESS");
+        hdr.setTextColor(cMint());
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        hdr.setPadding(0, 0, 0, dp(6));
+        box.addView(hdr);
+
+        activeProgressLabel = new TextView(this);
+        activeProgressLabel.setText(fileName + "\nStarting...");
+        activeProgressLabel.setTextColor(cText());
+        activeProgressLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        activeProgressLabel.setPadding(0, 0, 0, dp(8));
+        box.addView(activeProgressLabel);
+
+        activeProgressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        activeProgressBar.setMax(100);
+        activeProgressBar.setProgress(0);
+        activeProgressBar.setIndeterminate(true);
+        box.addView(activeProgressBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(8)));
+
+        Button btnHide = makePillActionButton("Hide", cSurfaceAlt(), cText());
+        btnHide.setOnClickListener(v -> {
+            if (activeProgressDialog != null) activeProgressDialog.dismiss();
+        });
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36));
+        hLp.topMargin = dp(10);
+        box.addView(btnHide, hLp);
+
+        activeProgressDialog = new AlertDialog.Builder(this).setView(box).create();
+        activeProgressDialog.show();
+        styleBottomSheetDialog(activeProgressDialog);
+    }
+
+    // =========================================================================
+    // MAGLEV TRANSFER & LINK BOOKMARK HUB (STREAMS, VIDEOS, TORRENTS, LINKS)
+    // =========================================================================
+    private JSONArray getMaglevLinkBookmarks() {
+        try {
+            return new JSONArray(prefs.getString("maglev_link_bookmarks_v1", "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private void saveMaglevLinkBookmarks(JSONArray arr) {
+        prefs.edit().putString("maglev_link_bookmarks_v1", arr.toString()).apply();
+    }
+
+    private void addMaglevLinkBookmark(String title, String url) {
+        if (TextUtils.isEmpty(url)) return;
+        JSONArray arr = getMaglevLinkBookmarks();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o != null && url.equals(o.optString("url"))) return;
+        }
+        try {
+            JSONObject o = new JSONObject();
+            o.put("title", TextUtils.isEmpty(title) ? extractHost(url) : title);
+            o.put("url", url);
+            o.put("addedAt", System.currentTimeMillis());
+            arr.put(o);
+            saveMaglevLinkBookmarks(arr);
+        } catch (Exception ignored) {}
+    }
+
+    private void showMaglevHubDialog(BrowserTab tab) {
+        final BrowserTab curTab = tab != null ? tab : getCurrentTab();
+        final String pageHost = curTab != null ? extractHost(curTab.url) : "";
+        final String ua = resolveUaString(getEffectiveUaMode(pageHost));
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        TextView hdr = new TextView(this);
+        hdr.setText("⚡ MAGLEV TRANSFERS & LINK BOOKMARKS");
+        hdr.setTextColor(cMint());
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        hdr.setPadding(0, 0, 0, dp(8));
+        box.addView(hdr);
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        // Add current page link or custom magnet/stream URL to Link Bookmarks
+        LinearLayout addRow = new LinearLayout(this);
+        addRow.setOrientation(LinearLayout.HORIZONTAL);
+        addRow.setGravity(Gravity.CENTER_VERTICAL);
+        final EditText etLink = styledDialogInput("URL, stream (.m3u8/.mp4) or magnet:...",
+                (curTab != null && !TextUtils.isEmpty(curTab.url) && !BUILTIN_HOME_URL.equals(curTab.url)) ? curTab.url : "", false);
+        addRow.addView(etLink, new LinearLayout.LayoutParams(0, dp(38), 1f));
+
+        Button btnSaveLink = makePillActionButton("★ Bookmark", cSurfaceAlt(), cMint());
+        btnSaveLink.setOnClickListener(v -> {
+            String raw = etLink.getText().toString().trim();
+            if (TextUtils.isEmpty(raw)) return;
+            String lbl = (curTab != null && raw.equals(curTab.url) && !TextUtils.isEmpty(curTab.title))
+                    ? curTab.title : extractHost(raw);
+            addMaglevLinkBookmark(lbl, raw);
+            showDarkToast("★ Bookmarked link in Maglev", Toast.LENGTH_SHORT);
+            dialog.dismiss();
+            showMaglevHubDialog(curTab);
+        });
+        LinearLayout.LayoutParams slLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+        slLp.leftMargin = dp(6);
+        addRow.addView(btnSaveLink, slLp);
+        box.addView(addRow, marginBottom(dp(8)));
+
+        Button btnDlEntered = makePillActionButton("⬇ Download URL / Stream / Magnet", cSurfaceAlt(), cText());
+        btnDlEntered.setOnClickListener(v -> {
+            String raw = etLink.getText().toString().trim();
+            if (TextUtils.isEmpty(raw)) return;
+            dialog.dismiss();
+            if (raw.toLowerCase(Locale.ROOT).startsWith("magnet:")) {
+                openMagnetLink(Uri.parse(raw));
+            } else {
+                startNativeDownload(raw, ua, "", "", curTab != null ? curTab.url : "");
+            }
+        });
+        box.addView(btnDlEntered, marginBottom(dp(8)));
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        // Detected streams on current tab
+        if (curTab != null && !curTab.detectedVideos.isEmpty()) {
+            addSectionDivider(list, "DETECTED MEDIA STREAMS (" + curTab.detectedVideos.size() + ")");
+            List<String> vidsCopy;
+            synchronized (curTab.detectedVideos) {
+                vidsCopy = new ArrayList<>(curTab.detectedVideos);
+            }
+            for (int i = vidsCopy.size() - 1; i >= 0; i--) {
+                final String vUrl = vidsCopy.get(i);
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(10), dp(8), dp(8), dp(8));
+                row.setBackground(pillBg(cBg(), cBorder(), 1, 10));
+
+                TextView tv = new TextView(this);
+                tv.setText((isHlsPlaylistUrl(vUrl) ? "[HLS] " : "[MP4] ") + vUrl);
+                tv.setTextColor(cText());
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                tv.setSingleLine(true);
+                tv.setEllipsize(TextUtils.TruncateAt.END);
+                row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView bBm = makeBarButton("★", 13f, cMint());
+                bBm.setOnClickListener(v -> {
+                    addMaglevLinkBookmark(curTab.title, vUrl);
+                    showDarkToast("★ Stream link bookmarked", Toast.LENGTH_SHORT);
+                });
+                row.addView(bBm, new LinearLayout.LayoutParams(dp(28), dp(28)));
+
+                TextView bDl = makeBarButton("⬇", 13f, cText());
+                bDl.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    startNativeDownload(vUrl, ua, "", "video/mp4", curTab.url);
+                });
+                row.addView(bDl, new LinearLayout.LayoutParams(dp(28), dp(28)));
+
+                list.addView(row, marginBottom(dp(5)));
+            }
+        }
+
+        // Bookmarked links in Maglev
+        JSONArray bmLinks = getMaglevLinkBookmarks();
+        addSectionDivider(list, "SAVED LINK BOOKMARKS (" + bmLinks.length() + ")");
+        if (bmLinks.length() == 0) {
+            TextView empty = new TextView(this);
+            empty.setText("No saved link bookmarks yet.");
+            empty.setTextColor(cMuted());
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            list.addView(empty);
+        } else {
+            for (int i = bmLinks.length() - 1; i >= 0; i--) {
+                final int bIdx = i;
+                JSONObject bo = bmLinks.optJSONObject(i);
+                if (bo == null) continue;
+                final String bTitle = bo.optString("title", "Link");
+                final String bUrl = bo.optString("url", "");
+
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(10), dp(8), dp(6), dp(8));
+                row.setBackground(pillBg(cBg(), cBorder(), 1, 10));
+
+                LinearLayout info = new LinearLayout(this);
+                info.setOrientation(LinearLayout.VERTICAL);
+                TextView tvT = new TextView(this);
+                tvT.setText(bTitle);
+                tvT.setTextColor(cText());
+                tvT.setTypeface(Typeface.DEFAULT_BOLD);
+                tvT.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                tvT.setSingleLine(true);
+
+                TextView tvU = new TextView(this);
+                tvU.setText(bUrl);
+                tvU.setTextColor(cMuted());
+                tvU.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                tvU.setSingleLine(true);
+
+                info.addView(tvT);
+                info.addView(tvU);
+                info.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    if (bUrl.toLowerCase(Locale.ROOT).startsWith("magnet:")) openMagnetLink(Uri.parse(bUrl));
+                    else navigateCurrentTab(bUrl);
+                });
+                row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView bDel = makeBarButton("×", 16f, cDanger());
+                bDel.setOnClickListener(v -> {
+                    JSONArray next = new JSONArray();
+                    for (int k = 0; k < bmLinks.length(); k++) {
+                        if (k != bIdx) next.put(bmLinks.opt(k));
+                    }
+                    saveMaglevLinkBookmarks(next);
+                    dialog.dismiss();
+                    showMaglevHubDialog(curTab);
+                });
+                row.addView(bDel, new LinearLayout.LayoutParams(dp(28), dp(28)));
+
+                list.addView(row, marginBottom(dp(5)));
+            }
+        }
+
+        scroll.addView(list);
+        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(240)));
+
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> dialog.dismiss());
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+        cLp.topMargin = dp(8);
+        box.addView(btnClose, cLp);
+
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
+    // =========================================================================
+    // BANDLOCK WI-FI 5/6 GHZ BAND LOCKER (WifiNetworkSuggestion + SHIZUKU)
+    // =========================================================================
+    private boolean isBandLockEnabled() {
+        return prefs.getBoolean("bandlock_enabled_v1", false);
+    }
+
+    private void setBandLockEnabled(boolean enabled) {
+        prefs.edit().putBoolean("bandlock_enabled_v1", enabled).apply();
+        applyBandLockSuggestions();
+    }
+
+    private String getBandLockPreferredSsid() {
+        return prefs.getString("bandlock_ssid_v1", "");
+    }
+
+    private String getBandLockPreferredBssid() {
+        return prefs.getString("bandlock_bssid_v1", "");
+    }
+
+    private void applyBandLockSuggestions() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
+        try {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return;
+            if (!isBandLockEnabled()) {
+                wm.removeNetworkSuggestions(Collections.emptyList());
+                return;
+            }
+            String ssid = getBandLockPreferredSsid();
+            String bssid = getBandLockPreferredBssid();
+            if (TextUtils.isEmpty(ssid)) return;
+            android.net.wifi.WifiNetworkSuggestion.Builder b = new android.net.wifi.WifiNetworkSuggestion.Builder()
+                    .setSsid(ssid);
+            if (!TextUtils.isEmpty(bssid)) {
+                b.setBssid(android.net.MacAddress.fromString(bssid));
+            }
+            String pass = prefs.getString("bandlock_pass_v1", "");
+            if (!TextUtils.isEmpty(pass)) {
+                b.setWpa2Passphrase(pass);
+            }
+            wm.addNetworkSuggestions(Collections.singletonList(b.build()));
+        } catch (Exception ignored) {}
+    }
+
+    private void showBandLockDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        TextView hdr = new TextView(this);
+        hdr.setText("📶 BANDLOCK (5 GHz / 6 GHz WI-FI PIN)");
+        hdr.setTextColor(cMint());
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        hdr.setPadding(0, 0, 0, dp(8));
+        box.addView(hdr);
+
+        final AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        addSwitchRow(box, "Lock to fast 5/6 GHz AP", isBandLockEnabled(), checked -> {
+            setBandLockEnabled(checked);
+            showDarkToast(checked ? "BandLock ON" : "BandLock OFF", Toast.LENGTH_SHORT);
+        });
+
+        final EditText etSsid = styledDialogInput("Wi-Fi SSID", getBandLockPreferredSsid(), false);
+        final EditText etBssid = styledDialogInput("5/6 GHz BSSID (MAC, optional)", getBandLockPreferredBssid(), false);
+        final EditText etPass = styledDialogInput("WPA2/WPA3 Password (if needed)", prefs.getString("bandlock_pass_v1", ""), true);
+        box.addView(etSsid, marginBottom(dp(6)));
+        box.addView(etBssid, marginBottom(dp(6)));
+        box.addView(etPass, marginBottom(dp(10)));
+
+        Button btnSavePin = makePillActionButton("✓ Save & Pin Band", cSurfaceAlt(), cMint());
+        btnSavePin.setOnClickListener(v -> {
+            prefs.edit()
+                    .putString("bandlock_ssid_v1", etSsid.getText().toString().trim())
+                    .putString("bandlock_bssid_v1", etBssid.getText().toString().trim().toLowerCase(Locale.ROOT))
+                    .putString("bandlock_pass_v1", etPass.getText().toString())
+                    .putBoolean("bandlock_enabled_v1", true)
+                    .apply();
+            applyBandLockSuggestions();
+            showDarkToast("✓ BandLock saved & pinned", Toast.LENGTH_SHORT);
+            dialog.dismiss();
+        });
+        box.addView(btnSavePin, marginBottom(dp(8)));
+
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> dialog.dismiss());
+        box.addView(btnClose);
+
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
 }
