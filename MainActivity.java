@@ -27,6 +27,9 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.os.PowerManager;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
@@ -246,7 +249,16 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private final List<BrowserTab> tabs = new ArrayList<>();
     private int currentTabIndex = -1;
     private String injectedScriptSource = "";
-    private final ExecutorService bgExecutor = Executors.newCachedThreadPool();
+    private final ExecutorService bgExecutor = Executors.newFixedThreadPool(3);
+    private static final Set<String> STRIP_TRACKING_EXACT = new HashSet<>(Arrays.asList(
+            "fbclid", "gclid", "gclsrc", "dclid", "wbraid", "gbraid",
+            "msclkid", "yclid", "mc_cid", "mc_eid", "_hsenc", "_hsmi",
+            "igshid", "si", "ref", "ref_", "tag", "linkcode", "linkid",
+            "camp", "creative", "creativeasin", "ascsubtag", "th", "psc"
+    ));
+    private static final Set<String> DOC_START_HTTP_ORIGINS = new HashSet<>(Arrays.asList("http://*", "https://*"));
+    private static final Pattern PAT_BANDWIDTH = Pattern.compile("BANDWIDTH=(\\d+)");
+    private static final Pattern PAT_EXT_X_MAP = Pattern.compile("URI=\"([^\"]+)\"");
 
     private FrameLayout outerRoot;
     private LinearLayout rootLayout;
@@ -353,6 +365,17 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private boolean pullDownOpensRefresh = false;
     private boolean globalHideGoogleAi = true;
     private AudioManager audioManager;
+    private AudioFocusRequest mediaAudioFocusRequest;
+    private PowerManager.WakeLock mediaWakeLock;
+    private volatile boolean docStartScriptInstalled = false;
+
+    // In-memory caches to eliminate repeated JSON parsing on UI thread
+    private final Set<String> notesHostCache = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private final Set<String> notesUrlCache = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private volatile boolean notesCacheDirty = true;
+    private JSONArray cachedBookmarksArray = null;
+    private JSONArray cachedHistoryArray = null;
+    private JSONArray cachedSpeedDialArray = null;
 
     // Fast in-memory caches for instant page loads & O(1) ad/styler checks
     private final Map<String, Boolean> adHostDecisionCache = new ConcurrentHashMap<>();
@@ -513,6 +536,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         boolean isTranslated = false;
         String originalUrlBeforeTranslate = null;
         boolean hudInjectedForLoad = false;
+        boolean hasDocStartScript = false;
+        final List<String> detectedVideos = Collections.synchronizedList(new ArrayList<>());
     }
 
     // Dynamic Browser UI Scheme Palette Helpers (OLED Black, Dark, Dark Grey, Grey, White, Blue Gray, Custom)
@@ -627,7 +652,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         globalHideGoogleAi = prefs.getBoolean("global_hide_google_ai", true);
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
-        cleanupStaleTempFilesAsync();
+        uiHandler.postDelayed(this::cleanupStaleTempFilesAsync, 5000L);
         textZoomPercent = Math.max(70, Math.min(160, prefs.getInt("text_zoom_percent", 100)));
         gridIconScalePercent = Math.max(70, Math.min(150, prefs.getInt("grid_icon_scale_percent", 100)));
         loadActiveBrowserPalette();
@@ -648,30 +673,16 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         loadBuiltinAdblockList();
         injectedScriptSource = readAssetText("hud_inject.js");
 
-        // Rebuild full filter index asynchronously (builtin hosts already active immediately)
-        rebuildAdFilterIndexAsync(null);
-        maybeAutoUpdateAdFilters();
-
         buildMainLayout();
         applyUiTheme();
         setupBackNavigation();
 
+        // Defer heavy filter index parsing & auto-updates until after initial UI + first page load
+        uiHandler.postDelayed(() -> rebuildAdFilterIndexAsync(null), 1500L);
+        uiHandler.postDelayed(this::maybeAutoUpdateAdFilters, 9000L);
+
         TimerForegroundService.sAppInForeground = true;
         TimerForegroundService.setUiListener(this);
-        timerTts = new TextToSpeech(this, status -> {
-            if (status == TextToSpeech.SUCCESS && timerTts != null) {
-                timerTtsReady = true;
-                try {
-                    timerTts.setAudioAttributes(TimerForegroundService.buildSpeechAudioAttributes());
-                } catch (Exception ignored) {}
-                timerTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                    @Override public void onStart(String utteranceId) { pushTimerTtsStateToTabs(true); }
-                    @Override public void onDone(String utteranceId) { pushTimerTtsStateToTabs(false); }
-                    @Override public void onError(String utteranceId) { pushTimerTtsStateToTabs(false); }
-                    @Override public void onError(String utteranceId, int errorCode) { pushTimerTtsStateToTabs(false); }
-                });
-            }
-        });
 
         Intent intent = getIntent();
         if (intent != null && "hr.hudbrowser.app.OPEN_TIMER".equals(intent.getAction())) {
@@ -762,6 +773,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         super.onPause();
         saveSessionState();
         if (!globalBackgroundPlay) {
+            releaseVideoPlaybackKeepAlive();
             BrowserTab t = getCurrentTab();
             if (t != null && t.webView != null) t.webView.onPause();
         }
@@ -828,24 +840,76 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         });
     }
 
+    private void ensureTimerTtsInitialized() {
+        if (timerTts != null) return;
+        timerTts = new TextToSpeech(this, status -> {
+            if (status == TextToSpeech.SUCCESS && timerTts != null) {
+                timerTtsReady = true;
+                try {
+                    timerTts.setAudioAttributes(TimerForegroundService.buildSpeechAudioAttributes());
+                } catch (Exception ignored) {}
+                timerTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override public void onStart(String utteranceId) { pushTimerTtsStateToTabs(true); }
+                    @Override public void onDone(String utteranceId) { pushTimerTtsStateToTabs(false); }
+                    @Override public void onError(String utteranceId) { pushTimerTtsStateToTabs(false); }
+                    @Override public void onError(String utteranceId, int errorCode) { pushTimerTtsStateToTabs(false); }
+                });
+            }
+        });
+    }
+
+    private void acquireVideoPlaybackKeepAlive() {
+        try {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } catch (Exception ignored) {}
+        try {
+            if (mediaWakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    mediaWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hud_browser:video_playback");
+                    mediaWakeLock.setReferenceCounted(false);
+                }
+            }
+            if (mediaWakeLock != null && !mediaWakeLock.isHeld()) {
+                mediaWakeLock.acquire(3L * 3600L * 1000L);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void releaseVideoPlaybackKeepAlive() {
+        try {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } catch (Exception ignored) {}
+        try {
+            if (mediaWakeLock != null && mediaWakeLock.isHeld()) {
+                mediaWakeLock.release();
+            }
+        } catch (Exception ignored) {}
+    }
+
     private void requestMediaPlaybackAudioFocus() {
+        acquireVideoPlaybackKeepAlive();
         try {
             if (audioManager == null) {
                 audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
             }
             if (audioManager == null) return;
+            audioManager.setMode(AudioManager.MODE_NORMAL);
             setVolumeControlStream(AudioManager.STREAM_MUSIC);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                android.media.AudioAttributes attrs = new android.media.AudioAttributes.Builder()
-                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
-                        .build();
-                android.media.AudioFocusRequest req = new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                        .setAudioAttributes(attrs)
-                        .setAcceptsDelayedFocusGain(true)
-                        .setOnAudioFocusChangeListener(focusChange -> {})
-                        .build();
-                audioManager.requestAudioFocus(req);
+                if (mediaAudioFocusRequest == null) {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build();
+                    mediaAudioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                            .setAudioAttributes(attrs)
+                            .setWillPauseWhenDucked(false)
+                            .setAcceptsDelayedFocusGain(true)
+                            .setOnAudioFocusChangeListener(focusChange -> {})
+                            .build();
+                }
+                audioManager.requestAudioFocus(mediaAudioFocusRequest);
             } else {
                 audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
             }
@@ -854,6 +918,12 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     @Override
     protected void onDestroy() {
+        releaseVideoPlaybackKeepAlive();
+        try {
+            if (audioManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && mediaAudioFocusRequest != null) {
+                audioManager.abandonAudioFocusRequest(mediaAudioFocusRequest);
+            }
+        } catch (Exception ignored) {}
         TimerForegroundService.sAppInForeground = false;
         TimerForegroundService.setUiListener(null);
         if (timerTts != null) {
@@ -3312,7 +3382,12 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                         if (o == null) continue;
                         String u = o.optString("url", getEffectiveHomeUrl());
                         if (TextUtils.isEmpty(u)) u = getEffectiveHomeUrl();
-                        createNewTab(u, false, false);
+                        String title = o.optString("title", "Tab");
+                        BrowserTab lazyTab = new BrowserTab();
+                        lazyTab.incognito = false;
+                        lazyTab.url = u;
+                        lazyTab.title = TextUtils.isEmpty(title) ? "Tab" : title;
+                        tabs.add(lazyTab);
                     }
                     if (!tabs.isEmpty()) {
                         int target = Math.max(0, Math.min(savedIdx, tabs.size() - 1));
@@ -3345,7 +3420,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         pageCoverView.setBackgroundColor(useStylerCover ? parseHexColorSafe(stylerBg, cBg()) : cBg());
         pageCoverView.setVisibility(View.VISIBLE);
 
-        long maxWaitMs = isSiteJsEnabled(host) ? 450L : 140L;
+        long maxWaitMs = isSiteJsEnabled(host) ? 240L : 100L;
         hideCoverRunnable = () -> {
             if (pageCoverView != null) pageCoverView.setVisibility(View.GONE);
             hideCoverRunnable = null;
@@ -3396,12 +3471,29 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     // =========================================================================
     // TAB LIFECYCLE, DOCUMENT-START ANTI-FLASH & LONG-PRESS HANDLER
     // =========================================================================
-    @SuppressLint({"SetJavaScriptEnabled", "ClickableViewAccessibility"})
     private void createNewTab(String url, boolean incognito, boolean switchToIt) {
         BrowserTab tab = new BrowserTab();
         tab.incognito = incognito;
         tab.url = url;
         tab.title = incognito ? "Incognito" : "New Tab";
+        tabs.add(tab);
+
+        if (switchToIt || currentTabIndex < 0) {
+            selectTab(tabs.size() - 1);
+        } else {
+            ensureTabWebView(tab);
+            String host = extractHost(url);
+            applyPerSiteSettingsBeforeLoad(tab, host);
+            tab.webView.loadUrl(url);
+            updateBottomBarUi();
+            saveSessionState();
+        }
+    }
+
+    @SuppressLint({"SetJavaScriptEnabled", "ClickableViewAccessibility"})
+    private void ensureTabWebView(final BrowserTab tab) {
+        if (tab == null || tab.webView != null) return;
+        final boolean incognito = tab.incognito;
 
         HudWebView wv = new HudWebView(this);
         wv.backgroundPlayEnabled = globalBackgroundPlay;
@@ -3446,12 +3538,14 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         wv.addJavascriptInterface(new HudJsBridge(tab), "HudBridge");
         wv.addJavascriptInterface(new TimerNativeBridge(), "AndroidNative");
 
-        // Document-start scripts run in ALL frames (main + cross-origin iframes) before first paint!
+        // Document-start scripts run ONLY on http/https pages (never file:// home.html or timer.html!)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             try {
-                WebViewCompat.addDocumentStartJavaScript(wv, DOC_START_DARK_JS, Collections.singleton("*"));
+                WebViewCompat.addDocumentStartJavaScript(wv, DOC_START_DARK_JS, DOC_START_HTTP_ORIGINS);
                 if (!TextUtils.isEmpty(injectedScriptSource)) {
-                    WebViewCompat.addDocumentStartJavaScript(wv, injectedScriptSource, Collections.singleton("*"));
+                    WebViewCompat.addDocumentStartJavaScript(wv, injectedScriptSource, DOC_START_HTTP_ORIGINS);
+                    tab.hasDocStartScript = true;
+                    docStartScriptInstalled = true;
                 }
             } catch (Exception ignored) {}
         }
@@ -3472,14 +3566,35 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 try {
-                    if ((!globalAdblockEnabled && !globalBlockEmbeds) || request == null || request.isForMainFrame()) {
+                    if (request == null || request.isForMainFrame()) {
                         return super.shouldInterceptRequest(view, request);
                     }
                     Uri reqUri = request.getUrl();
                     if (reqUri != null && reqUri.getHost() != null) {
+                        String fullReqUrl = reqUri.toString();
                         String reqHost = reqUri.getHost().toLowerCase(Locale.ROOT);
                         String pageHost = extractHost(tab.url);
-                        if (isYouTubeHost(pageHost) || isYouTubeHost(reqHost)) {
+
+                        String refHost = "";
+                        String origHost = "";
+                        Map<String, String> hdrs = request.getRequestHeaders();
+                        if (hdrs != null) {
+                            String ref = hdrs.get("Referer");
+                            if (ref == null) ref = hdrs.get("referer");
+                            if (!TextUtils.isEmpty(ref)) refHost = extractHost(ref);
+                            String orig = hdrs.get("Origin");
+                            if (orig == null) orig = hdrs.get("origin");
+                            if (!TextUtils.isEmpty(orig)) origHost = extractHost(orig);
+                        }
+
+                        if (isYouTubeHost(pageHost) || isYouTubeHost(reqHost) || isYouTubeHost(refHost) || isYouTubeHost(origHost)) {
+                            return super.shouldInterceptRequest(view, request);
+                        }
+
+                        // Fast zero-regex video stream sniff for Download Video
+                        recordDetectedVideoForTab(tab, fullReqUrl);
+
+                        if (!globalAdblockEnabled && !globalBlockEmbeds) {
                             return super.shouldInterceptRequest(view, request);
                         }
                         if (isSiteBlockEmbeds(pageHost) && hostSetContains(EMBED_WIDGET_HOSTS, reqHost)) {
@@ -3514,9 +3629,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                         String cleaned = stripTrackingParamsFromUrl(target);
                         if (!cleaned.equals(target) && request.isForMainFrame()) {
                             String cHost = extractHost(cleaned);
-                            if (tab == getCurrentTab() && !BUILTIN_HOME_URL.equals(cleaned)) {
-                                showPageDarkCover(cleaned);
-                            }
                             applyPerSiteSettingsBeforeLoad(tab, cHost);
                             view.loadUrl(cleaned);
                             return true;
@@ -3524,13 +3636,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                         target = cleaned;
                     }
                     String host = extractHost(target);
-                    if (extIpWhoisEnabled && !TextUtils.isEmpty(host)) {
-                        lookupServerGeoAsync(host);
+                    if (request.isForMainFrame()) {
+                        applyPerSiteSettingsBeforeLoad(tab, host);
                     }
-                    if (request.isForMainFrame() && tab == getCurrentTab() && !BUILTIN_HOME_URL.equals(target)) {
-                        showPageDarkCover(target);
-                    }
-                    applyPerSiteSettingsBeforeLoad(tab, host);
                     return false;
                 }
                 if ("intent".equals(scheme) || "vnd.youtube".equals(scheme)) {
@@ -3555,20 +3663,36 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             }
 
             @Override
+            public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                super.doUpdateVisitedHistory(view, url, isReload);
+                if (!TextUtils.isEmpty(url)) {
+                    if (!url.equals(tab.url)) {
+                        tab.detectedVideos.clear();
+                    }
+                    tab.url = url;
+                    if (tab == getCurrentTab()) {
+                        updateBottomBarUi();
+                    }
+                }
+            }
+
+            @Override
             public void onPageStarted(WebView view, String loadedUrl, Bitmap favicon) {
                 tab.url = loadedUrl;
-                String sHost = extractHost(loadedUrl);
-                if (extIpWhoisEnabled && !TextUtils.isEmpty(sHost)) {
-                    lookupServerGeoAsync(sHost);
-                }
+                tab.detectedVideos.clear();
                 tab.blockedAds = 0;
                 tab.hudInjectedForLoad = false;
                 if (!loadedUrl.contains("translate.google.com/translate") && !loadedUrl.contains(".translate.goog")) {
                     tab.isTranslated = false;
                 }
                 if (tab == getCurrentTab()) {
-                    if (BUILTIN_HOME_URL.equals(loadedUrl)) hidePageDarkCover(0L);
-                    else showPageDarkCover(loadedUrl);
+                    if (BUILTIN_HOME_URL.equals(loadedUrl)) {
+                        hidePageDarkCover(0L);
+                        progressBar.setVisibility(View.GONE);
+                    } else {
+                        progressBar.setVisibility(View.VISIBLE);
+                        if (progressBar.getProgress() < 15) progressBar.setProgress(15);
+                    }
                     updateBottomBarUi();
                 }
             }
@@ -3576,22 +3700,22 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             @Override
             public void onPageCommitVisible(WebView view, String loadedUrl) {
                 super.onPageCommitVisible(view, loadedUrl);
-                if (BUILTIN_HOME_URL.equals(loadedUrl)) {
+                if (BUILTIN_HOME_URL.equals(loadedUrl) || loadedUrl.startsWith("file://")) {
                     if (tab == getCurrentTab()) hidePageDarkCover(0L);
                 } else {
                     String host = extractHost(loadedUrl);
                     if (!isSiteJsEnabled(host)) {
-                        if (tab == getCurrentTab()) hidePageDarkCover(20L);
+                        if (tab == getCurrentTab()) hidePageDarkCover(0L);
                     } else {
                         if (tab == getCurrentTab()) {
-                            if (pageCoverView != null && pageCoverView.getVisibility() == View.VISIBLE) {
-                                extendPageDarkCover(750L);
-                            } else {
-                                showPageDarkCover(loadedUrl);
-                            }
+                            showPageDarkCover(loadedUrl);
                         }
                         tab.hudInjectedForLoad = true;
-                        injectHudScript(tab);
+                        if (tab.hasDocStartScript) {
+                            view.evaluateJavascript("if(window.__hudOnCommitVisible){window.__hudOnCommitVisible();}", null);
+                        } else {
+                            injectHudScript(tab);
+                        }
                     }
                 }
             }
@@ -3604,21 +3728,28 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 }
 
                 if (BUILTIN_HOME_URL.equals(loadedUrl)) {
-                    view.evaluateJavascript("if(window.__hudSetUiTheme){window.__hudSetUiTheme(" + isDarkTheme + ");}", null);
-                    view.evaluateJavascript("if(window.__hudSetDarkStyle){window.__hudSetDarkStyle(" + JSONObject.quote(darkBgStyle) + ");}", null);
-                    view.evaluateJavascript("if(window.__hudSetAdblockBadge){window.__hudSetAdblockBadge(" + globalAdblockEnabled + ");}", null);
+                    view.evaluateJavascript("if(window.__hudSetUiTheme){window.__hudSetUiTheme(" + isDarkTheme + ");}"
+                            + "if(window.__hudSetDarkStyle){window.__hudSetDarkStyle(" + JSONObject.quote(darkBgStyle) + ");}"
+                            + "if(window.__hudSetAdblockBadge){window.__hudSetAdblockBadge(" + globalAdblockEnabled + ");}", null);
                     if (tab == getCurrentTab()) hidePageDarkCover(0L);
                 } else {
                     String finHost = extractHost(loadedUrl);
                     if (isSiteJsEnabled(finHost) && !tab.hudInjectedForLoad) {
                         tab.hudInjectedForLoad = true;
-                        injectHudScript(tab);
+                        if (tab.hasDocStartScript) {
+                            view.evaluateJavascript("if(window.__hudOnCommitVisible){window.__hudOnCommitVisible();}", null);
+                        } else {
+                            injectHudScript(tab);
+                        }
                     }
                     String activeCss = getActiveStylusCssForHost(finHost);
                     if (!TextUtils.isEmpty(activeCss)) {
                         applyStylusCssToTab(tab, activeCss);
                     }
                     if (tab == getCurrentTab()) hidePageDarkCover(0L);
+                    if (extIpWhoisEnabled && !TextUtils.isEmpty(finHost) && toolbarOrder.contains("ip_whois")) {
+                        lookupServerGeoAsync(finHost);
+                    }
                     if (!tab.incognito && !loadedUrl.contains("translate.google.com/translate")) {
                         recordHistory(tab.title, loadedUrl);
                     }
@@ -3760,34 +3891,33 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         wv.setDownloadListener((downloadUrl, userAgent, contentDisposition, mimetype, contentLength) ->
                 startNativeDownload(downloadUrl, userAgent, contentDisposition, mimetype, tab.url));
 
-        tabs.add(tab);
         webContainer.addView(wv);
         wv.setVisibility(View.GONE);
-
-        String host = extractHost(url);
-        applyPerSiteSettingsBeforeLoad(tab, host);
-
-        if (switchToIt || currentTabIndex < 0) {
-            selectTab(tabs.size() - 1);
-            showPageDarkCover(url);
-            wv.loadUrl(url);
-        } else {
-            wv.loadUrl(url);
-            updateBottomBarUi();
-            saveSessionState();
-        }
     }
 
     private void selectTab(int index) {
         if (index < 0 || index >= tabs.size()) return;
+        BrowserTab target = tabs.get(index);
+        boolean needsInitialLoad = (target.webView == null);
+        if (needsInitialLoad) {
+            ensureTabWebView(target);
+        }
         for (int i = 0; i < tabs.size(); i++) {
-            tabs.get(i).webView.setVisibility(i == index ? View.VISIBLE : View.GONE);
+            HudWebView wv = tabs.get(i).webView;
+            if (wv != null) {
+                wv.setVisibility(i == index ? View.VISIBLE : View.GONE);
+            }
         }
         currentTabIndex = index;
         hidePageDarkCover(0L);
         closeFindBar();
         hideAutocomplete();
         setBottomBarAutoHidden(false);
+        if (needsInitialLoad && target.webView != null) {
+            String initUrl = TextUtils.isEmpty(target.url) ? getEffectiveHomeUrl() : target.url;
+            applyPerSiteSettingsBeforeLoad(target, extractHost(initUrl));
+            target.webView.loadUrl(initUrl);
+        }
         updateBottomBarUi();
         saveSessionState();
     }
@@ -3799,12 +3929,14 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         String removedLabel = TextUtils.isEmpty(removed.title) ? extractHost(removed.url) : removed.title;
         pushClosedTab(removed);
 
-        webContainer.removeView(removed.webView);
-        if (removed.incognito) {
-            removed.webView.clearCache(true);
-            removed.webView.clearHistory();
+        if (removed.webView != null) {
+            webContainer.removeView(removed.webView);
+            if (removed.incognito) {
+                removed.webView.clearCache(true);
+                removed.webView.clearHistory();
+            }
+            removed.webView.destroy();
         }
-        removed.webView.destroy();
 
         if (tabs.isEmpty()) {
             createNewTab(getEffectiveHomeUrl(), false, true);
@@ -3827,12 +3959,14 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 pushClosedTab(r);
                 closedRegular++;
             }
-            webContainer.removeView(r.webView);
-            if (r.incognito) {
-                r.webView.clearCache(true);
-                r.webView.clearHistory();
+            if (r.webView != null) {
+                webContainer.removeView(r.webView);
+                if (r.incognito) {
+                    r.webView.clearCache(true);
+                    r.webView.clearHistory();
+                }
+                r.webView.destroy();
             }
-            r.webView.destroy();
         }
         currentTabIndex = tabs.indexOf(keep);
         selectTab(Math.max(0, currentTabIndex));
@@ -3848,12 +3982,14 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 pushClosedTab(r);
                 closedRegular++;
             }
-            webContainer.removeView(r.webView);
-            if (r.incognito) {
-                r.webView.clearCache(true);
-                r.webView.clearHistory();
+            if (r.webView != null) {
+                webContainer.removeView(r.webView);
+                if (r.incognito) {
+                    r.webView.clearCache(true);
+                    r.webView.clearHistory();
+                }
+                r.webView.destroy();
             }
-            r.webView.destroy();
         }
         tabs.clear();
         currentTabIndex = -1;
@@ -3879,12 +4015,24 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private void navigateCurrentTab(String rawInput) {
         BrowserTab tab = getCurrentTab();
         if (tab == null) return;
+        ensureTabWebView(tab);
         String finalUrl = normalizeInputToUrl(rawInput);
         String host = extractHost(finalUrl);
         String uaMode = getEffectiveUaMode(host);
         finalUrl = rewriteUrlForDesktopIfNeeded(finalUrl, uaMode);
         setBottomBarAutoHidden(false);
-        showPageDarkCover(finalUrl);
+        hidePageDarkCover(0L);
+        if (!BUILTIN_HOME_URL.equals(finalUrl)) {
+            if (progressBar != null) {
+                progressBar.setVisibility(View.VISIBLE);
+                progressBar.setProgress(12);
+            }
+            if (urlInput != null && !urlInput.hasFocus()) {
+                suppressAutocomplete = true;
+                urlInput.setText(finalUrl);
+                suppressAutocomplete = false;
+            }
+        }
         applyPerSiteSettingsBeforeLoad(tab, extractHost(finalUrl));
         tab.webView.loadUrl(finalUrl);
     }
@@ -3929,70 +4077,75 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             btnIncognitoIndicator.setBackground(pillBg(cSurfaceAlt(), cIncognito(), 1, 14));
         }
 
-        btnTranslate.setTextColor(tab.isTranslated ? cOnPrimary() : accent);
-        btnTranslate.setBackground(pillBg(tab.isTranslated ? accent : cSurfaceAlt(), tab.isTranslated ? accent : cBorder(), 1, 11));
-
         String host = extractHost(tab.url);
-        boolean embedsBlocked = TextUtils.isEmpty(host) ? globalBlockEmbeds : isSiteBlockEmbeds(host);
-        if (btnEmbeds != null) {
+
+        if (btnTranslate != null && btnTranslate.getParent() != null) {
+            btnTranslate.setTextColor(tab.isTranslated ? cOnPrimary() : accent);
+            btnTranslate.setBackground(pillBg(tab.isTranslated ? accent : cSurfaceAlt(), tab.isTranslated ? accent : cBorder(), 1, 11));
+        }
+        if (btnEmbeds != null && btnEmbeds.getParent() != null) {
+            boolean embedsBlocked = TextUtils.isEmpty(host) ? globalBlockEmbeds : isSiteBlockEmbeds(host);
             btnEmbeds.setTextColor(embedsBlocked ? cMint() : cMuted());
             btnEmbeds.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
         }
-
-        boolean jsOn = TextUtils.isEmpty(host) ? globalJsEnabled : isSiteJsEnabled(host);
-        if (btnJs != null) {
+        if (btnJs != null && btnJs.getParent() != null) {
+            boolean jsOn = TextUtils.isEmpty(host) ? globalJsEnabled : isSiteJsEnabled(host);
             btnJs.setTextColor(jsOn ? cText() : cDanger());
             btnJs.setAlpha(jsOn ? 1.0f : 0.92f);
             btnJs.setBackground(pillBg(cSurfaceAlt(), jsOn ? cBorder() : cDanger(), 1, 11));
         }
-
-        boolean adOn = globalAdblockEnabled && isSiteAdblockEnabled(host) && !isHostWhitelisted(host);
-        btnAdblock.setText("🛡");
-        btnAdblock.setTextColor(adOn ? cMint() : cMuted());
-        btnAdblock.setAlpha(adOn ? 1.0f : 0.42f);
-        btnAdblock.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
-
-        boolean darkOn = TextUtils.isEmpty(host) ? globalForceDark : isSiteForceDark(host);
-        btnDarken.setTextColor(darkOn ? cMint() : cMuted());
-        btnDarken.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
-
-        boolean gbotOn = UA_MODE_GOOGLEBOT.equals(getEffectiveUaMode(host));
-        btnGooglebot.setTextColor(gbotOn ? cMint() : cText());
-        btnGooglebot.setAlpha(gbotOn ? 1.0f : 0.55f);
-        btnGooglebot.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
-
-        btnOneHand.setTextColor(isOneHandMode ? cMint() : cText());
-        btnOneHand.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
-
-        btnFullScreen.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
-
-        if (btnTimer != null) {
+        if (btnAdblock != null && btnAdblock.getParent() != null) {
+            boolean adOn = globalAdblockEnabled && isSiteAdblockEnabled(host) && !isHostWhitelisted(host);
+            btnAdblock.setText("🛡");
+            btnAdblock.setTextColor(adOn ? cMint() : cMuted());
+            btnAdblock.setAlpha(adOn ? 1.0f : 0.42f);
+            btnAdblock.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
+        }
+        if (btnDarken != null && btnDarken.getParent() != null) {
+            boolean darkOn = TextUtils.isEmpty(host) ? globalForceDark : isSiteForceDark(host);
+            btnDarken.setTextColor(darkOn ? cMint() : cMuted());
+            btnDarken.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
+        }
+        if (btnGooglebot != null && btnGooglebot.getParent() != null) {
+            boolean gbotOn = UA_MODE_GOOGLEBOT.equals(getEffectiveUaMode(host));
+            btnGooglebot.setTextColor(gbotOn ? cMint() : cText());
+            btnGooglebot.setAlpha(gbotOn ? 1.0f : 0.55f);
+            btnGooglebot.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
+        }
+        if (btnOneHand != null && btnOneHand.getParent() != null) {
+            btnOneHand.setTextColor(isOneHandMode ? cMint() : cText());
+            btnOneHand.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
+        }
+        if (btnFullScreen != null && btnFullScreen.getParent() != null) {
+            btnFullScreen.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
+        }
+        if (btnTimer != null && btnTimer.getParent() != null) {
             boolean isTimerTab = !TextUtils.isEmpty(tab.url) && tab.url.contains("timer.html");
             btnTimer.setTextColor(isTimerTab ? cMint() : cText());
             btnTimer.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
         }
-        if (btnIpWhois != null) {
+        if (btnIpWhois != null && btnIpWhois.getParent() != null) {
             ServerGeoInfo geo = !TextUtils.isEmpty(host) ? serverGeoCache.get(host) : null;
             btnIpWhois.setText(geo != null && !TextUtils.isEmpty(geo.flagEmoji) ? geo.flagEmoji : "🌐");
             btnIpWhois.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
         }
-        if (btnClearUrls != null) {
+        if (btnClearUrls != null && btnClearUrls.getParent() != null) {
             btnClearUrls.setTextColor(extClearUrlsEnabled ? cMint() : cMuted());
             btnClearUrls.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
         }
-        if (btnSiteNotes != null) {
+        if (btnSiteNotes != null && btnSiteNotes.getParent() != null) {
             boolean hasNote = hasNoteForUrlOrHost(tab.url, host);
             btnSiteNotes.setTextColor(hasNote ? cMint() : cText());
             btnSiteNotes.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
         }
-        if (btnConsentMatic != null) {
+        if (btnConsentMatic != null && btnConsentMatic.getParent() != null) {
             btnConsentMatic.setTextColor(extConsentMaticEnabled ? cMint() : cMuted());
             btnConsentMatic.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
         }
-        if (btnSingleFile != null) {
+        if (btnSingleFile != null && btnSingleFile.getParent() != null) {
             btnSingleFile.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
         }
-        if (btnStylus != null) {
+        if (btnStylus != null && btnStylus.getParent() != null) {
             boolean hasStyles = hasActiveStylusForHost(host);
             btnStylus.setTextColor(hasStyles ? cMint() : cSecondary());
             btnStylus.setAlpha(hasStyles ? 1.0f : 0.75f);
@@ -4061,6 +4214,14 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                             areaSelector = o.optString("areaSelector", "");
                         }
                     } catch (Exception ignored) {}
+
+                    if ((TextUtils.isEmpty(videoUrl) || videoUrl.startsWith("blob:")) && !tab.detectedVideos.isEmpty()) {
+                        synchronized (tab.detectedVideos) {
+                            if (!tab.detectedVideos.isEmpty()) {
+                                videoUrl = tab.detectedVideos.get(tab.detectedVideos.size() - 1);
+                            }
+                        }
+                    }
 
                     if (wasUnknownHit && TextUtils.isEmpty(videoUrl) && TextUtils.isEmpty(linkUrl) && TextUtils.isEmpty(imageUrl)) {
                         return;
@@ -4552,6 +4713,39 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         });
     }
 
+    private static boolean hasVideoStreamExt(String lowUrl) {
+        int q = lowUrl.indexOf('?');
+        int h = lowUrl.indexOf('#');
+        int end = lowUrl.length();
+        if (q >= 0 && q < end) end = q;
+        if (h >= 0 && h < end) end = h;
+        String path = lowUrl.substring(0, end);
+        return path.endsWith(".mp4") || path.endsWith(".m3u8") || path.endsWith(".webm")
+                || path.endsWith(".mov") || path.endsWith(".m4v")
+                || lowUrl.contains("playlist.m3u8") || lowUrl.contains("/manifest.m3u8");
+    }
+
+    private void recordDetectedVideoForTab(BrowserTab tab, String rawUrl) {
+        if (tab == null || TextUtils.isEmpty(rawUrl)) return;
+        String u = rawUrl.trim();
+        if (!u.startsWith("http://") && !u.startsWith("https://")) return;
+        String low = u.toLowerCase(Locale.ROOT);
+        if (!hasVideoStreamExt(low)) return;
+        if (low.contains("doubleclick.net") || low.contains("googlesyndication.com")
+                || low.contains("googleadservices.com") || low.contains("/vast")
+                || low.contains("/vmap") || low.contains("pixel") || low.contains("beacon")) {
+            return;
+        }
+        synchronized (tab.detectedVideos) {
+            if (!tab.detectedVideos.contains(u)) {
+                if (tab.detectedVideos.size() >= 25) {
+                    tab.detectedVideos.remove(0);
+                }
+                tab.detectedVideos.add(u);
+            }
+        }
+    }
+
     private void downloadAllVideosOnPage(BrowserTab tab) {
         if (tab == null || tab.webView == null) {
             Toast.makeText(this, "Open a web page first", Toast.LENGTH_SHORT).show();
@@ -4559,40 +4753,52 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         }
         String pageHost = extractHost(tab.url);
         String ua = resolveUaString(getEffectiveUaMode(pageHost));
+        final List<String> merged = new ArrayList<>();
+        synchronized (tab.detectedVideos) {
+            for (int i = tab.detectedVideos.size() - 1; i >= 0; i--) {
+                String u = tab.detectedVideos.get(i);
+                if (!TextUtils.isEmpty(u) && !merged.contains(u)) {
+                    merged.add(u);
+                }
+            }
+        }
         tab.webView.evaluateJavascript("(typeof window.__hudGetAllVideos==='function')?window.__hudGetAllVideos():'[]'", val -> {
             try {
-                if (val == null || "null".equals(val)) {
-                    Toast.makeText(this, "No downloadable video detected on this page", Toast.LENGTH_SHORT).show();
-                    return;
+                if (val != null && !"null".equals(val)) {
+                    String decoded = new JSONArray("[" + val + "]").getString(0);
+                    JSONArray vids = new JSONArray(decoded);
+                    for (int i = 0; i < vids.length(); i++) {
+                        String u = vids.optString(i, "").trim();
+                        if (u.startsWith("http") && !merged.contains(u)) {
+                            merged.add(u);
+                        }
+                    }
                 }
-                String decoded = new JSONArray("[" + val + "]").getString(0);
-                JSONArray vids = new JSONArray(decoded);
-                if (vids.length() == 0) {
-                    Toast.makeText(this, "No downloadable video detected on this page", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                if (vids.length() == 1) {
-                    startNativeDownload(vids.optString(0), ua, "", "video/mp4", tab.url);
-                    return;
-                }
-                String[] labels = new String[vids.length()];
-                for (int i = 0; i < vids.length(); i++) {
-                    String u = vids.optString(i);
-                    labels[i] = "Video #" + (i + 1) + "\n" + (u.length() > 64 ? u.substring(0, 64) + "…" : u);
-                }
-                new AlertDialog.Builder(this)
-                        .setTitle("Download video (" + vids.length() + " found)")
-                        .setItems(labels, (d, which) -> {
-                            String chosen = vids.optString(which);
-                            if (!TextUtils.isEmpty(chosen)) {
-                                startNativeDownload(chosen, ua, "", "video/mp4", tab.url);
-                            }
-                        })
-                        .setNegativeButton("Cancel", null)
-                        .show();
-            } catch (Exception e) {
-                Toast.makeText(this, "Failed to detect videos", Toast.LENGTH_SHORT).show();
+            } catch (Exception ignored) {}
+
+            if (merged.isEmpty()) {
+                Toast.makeText(this, "Play the video for 1 second first, then tap Download video", Toast.LENGTH_LONG).show();
+                return;
             }
+            if (merged.size() == 1) {
+                startNativeDownload(merged.get(0), ua, "", "video/mp4", tab.url);
+                return;
+            }
+            String[] labels = new String[merged.size()];
+            for (int i = 0; i < merged.size(); i++) {
+                String u = merged.get(i);
+                String tag = isHlsPlaylistUrl(u) ? "[HLS Stream] " : "[MP4] ";
+                labels[i] = tag + "Video #" + (i + 1) + "\n" + (u.length() > 60 ? u.substring(0, 60) + "…" : u);
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("Download video (" + merged.size() + " found)")
+                    .setItems(labels, (d, which) -> {
+                        if (which >= 0 && which < merged.size()) {
+                            startNativeDownload(merged.get(which), ua, "", "video/mp4", tab.url);
+                        }
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show();
         });
     }
 
@@ -4775,7 +4981,13 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private void rebuildAdFilterIndexAsync(Runnable onDone) {
         bgExecutor.execute(() -> {
-            rebuildAdFilterIndexSync();
+            int prevPrio = Thread.currentThread().getPriority();
+            try {
+                Thread.currentThread().setPriority(Thread.MIN_PRIORITY);
+                rebuildAdFilterIndexSync();
+            } finally {
+                try { Thread.currentThread().setPriority(prevPrio); } catch (Exception ignored) {}
+            }
             if (onDone != null) runOnUiThread(onDone);
         });
     }
@@ -6379,15 +6591,19 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     // BOOKMARKS & HISTORY MANAGEMENT
     // =========================================================================
     private JSONArray getBookmarksArray() {
+        if (cachedBookmarksArray != null) return cachedBookmarksArray;
         try {
-            return new JSONArray(prefs.getString("bookmarks_v1", "[]"));
+            cachedBookmarksArray = new JSONArray(prefs.getString("bookmarks_v1", "[]"));
         } catch (Exception e) {
-            return new JSONArray();
+            cachedBookmarksArray = new JSONArray();
         }
+        return cachedBookmarksArray;
     }
 
     private void saveBookmarksArray(JSONArray arr) {
-        prefs.edit().putString("bookmarks_v1", arr.toString()).apply();
+        cachedBookmarksArray = arr;
+        final String json = arr.toString();
+        bgExecutor.execute(() -> prefs.edit().putString("bookmarks_v1", json).apply());
     }
 
     private boolean isBookmarked(String url) {
@@ -6522,15 +6738,19 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     }
 
     private JSONArray getHistoryArray() {
+        if (cachedHistoryArray != null) return cachedHistoryArray;
         try {
-            return new JSONArray(prefs.getString("history_v1", "[]"));
+            cachedHistoryArray = new JSONArray(prefs.getString("history_v1", "[]"));
         } catch (Exception e) {
-            return new JSONArray();
+            cachedHistoryArray = new JSONArray();
         }
+        return cachedHistoryArray;
     }
 
     private void saveHistoryArray(JSONArray arr) {
-        prefs.edit().putString("history_v1", arr.toString()).apply();
+        cachedHistoryArray = arr;
+        final String json = arr.toString();
+        bgExecutor.execute(() -> prefs.edit().putString("history_v1", json).apply());
     }
 
     private void recordHistory(String title, String url) {
@@ -6840,7 +7060,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             }
 
             if (data.has("speedDial")) {
-                prefs.edit().putString("speed_dial_v1", data.getJSONArray("speedDial").toString()).apply();
+                cachedSpeedDialArray = null; prefs.edit().putString("speed_dial_v1", data.getJSONArray("speedDial").toString()).apply();
             }
 
             if (data.has("userFilterRules")) {
@@ -7143,6 +7363,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 }
             } catch (Exception ignored) {}
         }
+        if (isHlsPlaylistUrl(url)) {
+            return "video_" + System.currentTimeMillis() + ".mp4";
+        }
         String guessed = URLUtil.guessFileName(url, contentDisposition, mimeType);
         if (TextUtils.isEmpty(guessed) || "downloadfile.bin".equalsIgnoreCase(guessed)) {
             String ext = !TextUtils.isEmpty(mimeType) ? MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) : null;
@@ -7358,6 +7581,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             saveDataUrlToDownloads(url, fileName);
             return;
         }
+        if (isHlsPlaylistUrl(url)) {
+            downloadHlsStreamToDownloads(url, userAgent, refererUrl, fileName);
+            return;
+        }
         try {
             DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
             String cookies = CookieManager.getInstance().getCookie(url);
@@ -7382,6 +7609,183 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         } catch (Exception e) {
             Toast.makeText(this, "Download failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    private boolean isHlsPlaylistUrl(String url) {
+        if (TextUtils.isEmpty(url)) return false;
+        String low = url.toLowerCase(Locale.ROOT);
+        return low.contains(".m3u8");
+    }
+
+    private String fetchUrlTextWithHeaders(String targetUrl, String userAgent, String refererUrl) throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(targetUrl).openConnection();
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(20000);
+            conn.setInstanceFollowRedirects(true);
+            String cookies = CookieManager.getInstance().getCookie(targetUrl);
+            if (cookies != null) conn.setRequestProperty("Cookie", cookies);
+            if (!TextUtils.isEmpty(userAgent)) conn.setRequestProperty("User-Agent", userAgent);
+            if (!TextUtils.isEmpty(refererUrl) && refererUrl.startsWith("http")) {
+                conn.setRequestProperty("Referer", refererUrl);
+            }
+            StringBuilder sb = new StringBuilder();
+            try (InputStream is = conn.getInputStream();
+                 BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    sb.append(line).append('\n');
+                }
+            }
+            return sb.toString();
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void downloadHlsStreamToDownloads(final String masterOrMediaUrl, final String userAgent, final String refererUrl, final String requestedName) {
+        final String outFileName = (TextUtils.isEmpty(requestedName) ? ("video_" + System.currentTimeMillis() + ".mp4") : requestedName)
+                .replaceAll("\\.m3u8$", ".mp4");
+        Toast.makeText(this, "Downloading HLS video: " + outFileName + "...", Toast.LENGTH_LONG).show();
+
+        bgExecutor.execute(() -> {
+            File tempMerged = null;
+            try {
+                String playlistUrl = masterOrMediaUrl;
+                String m3u8Text = fetchUrlTextWithHeaders(playlistUrl, userAgent, refererUrl);
+
+                if (m3u8Text.contains("#EXT-X-STREAM-INF")) {
+                    String[] lines = m3u8Text.split("\r?\n");
+                    long bestBw = -1L;
+                    String bestVariant = null;
+                    long pendingBw = 0L;
+                    for (String rawLine : lines) {
+                        String ln = rawLine.trim();
+                        if (ln.startsWith("#EXT-X-STREAM-INF")) {
+                            Matcher m = PAT_BANDWIDTH.matcher(ln);
+                            pendingBw = m.find() ? Long.parseLong(m.group(1)) : 0L;
+                        } else if (!ln.isEmpty() && !ln.startsWith("#")) {
+                            if (pendingBw >= bestBw) {
+                                bestBw = pendingBw;
+                                bestVariant = new URL(new URL(playlistUrl), ln).toString();
+                            }
+                            pendingBw = 0L;
+                        }
+                    }
+                    if (!TextUtils.isEmpty(bestVariant)) {
+                        playlistUrl = bestVariant;
+                        m3u8Text = fetchUrlTextWithHeaders(playlistUrl, userAgent, refererUrl);
+                    }
+                }
+
+                List<String> segmentUrls = new ArrayList<>();
+                String[] mediaLines = m3u8Text.split("\r?\n");
+                for (String rawLine : mediaLines) {
+                    String ln = rawLine.trim();
+                    if (ln.startsWith("#EXT-X-MAP:")) {
+                        Matcher mapM = PAT_EXT_X_MAP.matcher(ln);
+                        if (mapM.find() && mapM.group(1) != null) {
+                            segmentUrls.add(new URL(new URL(playlistUrl), mapM.group(1)).toString());
+                        }
+                    } else if (!ln.isEmpty() && !ln.startsWith("#")) {
+                        segmentUrls.add(new URL(new URL(playlistUrl), ln).toString());
+                    }
+                }
+
+                if (segmentUrls.isEmpty()) {
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "No playable segments found in HLS stream", Toast.LENGTH_LONG).show());
+                    return;
+                }
+
+                File cacheSub = new File(getCacheDir(), "blob_streams");
+                if (!cacheSub.exists()) cacheSub.mkdirs();
+                tempMerged = new File(cacheSub, "hls_" + System.currentTimeMillis() + ".mp4");
+                long totalBytes = 0L;
+
+                try (FileOutputStream fos = new FileOutputStream(tempMerged)) {
+                    byte[] buf = new byte[16384];
+                    for (String segUrl : segmentUrls) {
+                        HttpURLConnection segConn = null;
+                        try {
+                            segConn = (HttpURLConnection) new URL(segUrl).openConnection();
+                            segConn.setConnectTimeout(15000);
+                            segConn.setReadTimeout(25000);
+                            segConn.setInstanceFollowRedirects(true);
+                            String cookies = CookieManager.getInstance().getCookie(segUrl);
+                            if (cookies != null) segConn.setRequestProperty("Cookie", cookies);
+                            if (!TextUtils.isEmpty(userAgent)) segConn.setRequestProperty("User-Agent", userAgent);
+                            if (!TextUtils.isEmpty(refererUrl) && refererUrl.startsWith("http")) {
+                                segConn.setRequestProperty("Referer", refererUrl);
+                            }
+                            try (InputStream is = segConn.getInputStream()) {
+                                int n;
+                                while ((n = is.read(buf)) > 0) {
+                                    fos.write(buf, 0, n);
+                                    totalBytes += n;
+                                }
+                            }
+                        } finally {
+                            if (segConn != null) segConn.disconnect();
+                        }
+                    }
+                    fos.flush();
+                }
+
+                if (totalBytes <= 0L) {
+                    if (tempMerged.exists()) tempMerged.delete();
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "Downloaded video stream was empty", Toast.LENGTH_LONG).show());
+                    return;
+                }
+
+                String savedUri = "";
+                String savedPath = "";
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues cv = new ContentValues();
+                    cv.put(MediaStore.Downloads.DISPLAY_NAME, outFileName);
+                    cv.put(MediaStore.Downloads.MIME_TYPE, "video/mp4");
+                    cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    ContentResolver cr = getContentResolver();
+                    Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                    if (uri != null) {
+                        savedUri = uri.toString();
+                        try (InputStream is = new FileInputStream(tempMerged);
+                             OutputStream os = cr.openOutputStream(uri)) {
+                            if (os != null) {
+                                byte[] buf = new byte[16384];
+                                int n;
+                                while ((n = is.read(buf)) > 0) os.write(buf, 0, n);
+                            }
+                        }
+                    }
+                } else {
+                    File dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                    if (!dlDir.exists()) dlDir.mkdirs();
+                    File out = new File(dlDir, outFileName);
+                    savedPath = out.getAbsolutePath();
+                    try (InputStream is = new FileInputStream(tempMerged);
+                         FileOutputStream fos = new FileOutputStream(out)) {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+                    }
+                }
+                if (tempMerged.exists()) tempMerged.delete();
+
+                final String fUri = savedUri;
+                final String fPath = savedPath;
+                final String szLabel = formatBytesReadable(totalBytes);
+                runOnUiThread(() -> {
+                    recordDownloadEntry(outFileName, masterOrMediaUrl, "video/mp4", -1L, fUri, fPath);
+                    Toast.makeText(MainActivity.this,
+                            "✓ Video saved: " + outFileName + (TextUtils.isEmpty(szLabel) ? "" : (" (" + szLabel + ")")),
+                            Toast.LENGTH_LONG).show();
+                });
+            } catch (Exception e) {
+                if (tempMerged != null && tempMerged.exists()) tempMerged.delete();
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Video download failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        });
     }
 
     private void downloadToCustomUri(final Uri destUri, final String url, final String userAgent, final String refererUrl, final String mimeType, final String fileName) {
@@ -8905,7 +9309,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 addMinimalTopToggle(parent, icon, label, globalBackgroundPlay, v -> {
                     globalBackgroundPlay = !globalBackgroundPlay;
                     prefs.edit().putBoolean("global_bg_play", globalBackgroundPlay).apply();
-                    for (BrowserTab t : tabs) t.webView.backgroundPlayEnabled = globalBackgroundPlay;
+                    for (BrowserTab t : tabs) { if (t.webView != null) t.webView.backgroundPlayEnabled = globalBackgroundPlay; }
                     dialog.dismiss();
                 });
                 break;
@@ -9461,7 +9865,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 addMinimalSwitchRow(list, "▷", lbl, globalBackgroundPlay, checked -> {
                     globalBackgroundPlay = checked;
                     prefs.edit().putBoolean("global_bg_play", checked).apply();
-                    for (BrowserTab t : tabs) t.webView.backgroundPlayEnabled = checked;
+                    for (BrowserTab t : tabs) { if (t.webView != null) t.webView.backgroundPlayEnabled = checked; }
                 });
                 break;
             case "ext_timer":
@@ -9979,9 +10383,13 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     // SPEED DIAL & BUILT-IN ADBLOCK ASSET HELPERS
     // =========================================================================
     private JSONArray getSpeedDialArray() {
+        if (cachedSpeedDialArray != null) return cachedSpeedDialArray;
         String raw = prefs.getString("speed_dial_v1", "");
         if (!TextUtils.isEmpty(raw)) {
-            try { return new JSONArray(raw); } catch (Exception ignored) {}
+            try {
+                cachedSpeedDialArray = new JSONArray(raw);
+                return cachedSpeedDialArray;
+            } catch (Exception ignored) {}
         }
         JSONArray defaults = new JSONArray();
         String[][] items = {
@@ -10012,7 +10420,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             obj.put("title", title);
             obj.put("url", url);
             arr.put(obj);
-            prefs.edit().putString("speed_dial_v1", arr.toString()).apply();
+            cachedSpeedDialArray = null; prefs.edit().putString("speed_dial_v1", arr.toString()).apply();
         } catch (Exception ignored) {}
     }
 
@@ -10031,7 +10439,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             }
         }
         if (updated) {
-            prefs.edit().putString("speed_dial_v1", arr.toString()).apply();
+            cachedSpeedDialArray = null; prefs.edit().putString("speed_dial_v1", arr.toString()).apply();
         }
     }
 
@@ -10042,7 +10450,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             JSONObject o = arr.optJSONObject(i);
             if (o != null && !url.equals(o.optString("url"))) next.put(o);
         }
-        prefs.edit().putString("speed_dial_v1", next.toString()).apply();
+        cachedSpeedDialArray = null; prefs.edit().putString("speed_dial_v1", next.toString()).apply();
     }
 
     private void loadBuiltinAdblockList() {
@@ -10142,6 +10550,16 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         @JavascriptInterface
         public void onVideoPlaying() {
             runOnUiThread(MainActivity.this::requestMediaPlaybackAudioFocus);
+        }
+
+        @JavascriptInterface
+        public void onVideoStopped() {
+            runOnUiThread(MainActivity.this::releaseVideoPlaybackKeepAlive);
+        }
+
+        @JavascriptInterface
+        public void reportDetectedVideo(String videoUrl) {
+            recordDetectedVideoForTab(tab, videoUrl);
         }
 
         @JavascriptInterface
@@ -10250,7 +10668,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         public void saveSpeedDialJson(String json) {
             try {
                 new JSONArray(json);
-                prefs.edit().putString("speed_dial_v1", json).apply();
+                cachedSpeedDialArray = null; prefs.edit().putString("speed_dial_v1", json).apply();
             } catch (Exception ignored) {}
         }
 
@@ -10286,6 +10704,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     //            CONSENT-O-MATIC, SIDEBERY TREE TABS, SINGLEFILE HTML, STYLUS
     // =========================================================================
     private void openVoiceTimerTab() {
+        ensureTimerTtsInitialized();
         for (int i = 0; i < tabs.size(); i++) {
             BrowserTab t = tabs.get(i);
             if (t.url != null && t.url.contains("timer.html")) {
@@ -10450,12 +10869,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             Set<String> names = u.getQueryParameterNames();
             if (names == null || names.isEmpty()) return rawUrl;
 
-            Set<String> stripExact = new HashSet<>(Arrays.asList(
-                    "fbclid", "gclid", "gclsrc", "dclid", "wbraid", "gbraid",
-                    "msclkid", "yclid", "mc_cid", "mc_eid", "_hsenc", "_hsmi",
-                    "igshid", "si", "ref", "ref_", "tag", "linkcode", "linkid",
-                    "camp", "creative", "creativeasin", "ascsubtag", "th", "psc"
-            ));
+
 
             Uri.Builder b = u.buildUpon().clearQuery();
             boolean modified = false;
@@ -10465,7 +10879,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 boolean isTracking = low.startsWith("utm_")
                         || low.startsWith("pd_rd_")
                         || low.startsWith("pf_rd_")
-                        || stripExact.contains(low);
+                        || STRIP_TRACKING_EXACT.contains(low);
                 if (isTracking) {
                     modified = true;
                     continue;
@@ -10490,21 +10904,32 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     }
 
     private void saveNotesArray(JSONArray arr) {
+        notesCacheDirty = true;
         prefs.edit().putString("website_notes_v1", arr.toString()).apply();
     }
 
-    private boolean hasNoteForUrlOrHost(String pageUrl, String host) {
-        if (!extSiteNotesEnabled) return false;
+    private void rebuildNotesCacheIfNeeded() {
+        if (!notesCacheDirty) return;
+        notesHostCache.clear();
+        notesUrlCache.clear();
         JSONArray arr = getNotesArray();
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.optJSONObject(i);
             if (o == null) continue;
             String scope = o.optString("scope", "domain");
             String target = o.optString("target", "");
-            if ("page".equals(scope) && !TextUtils.isEmpty(pageUrl) && pageUrl.equals(target)) return true;
-            if ("domain".equals(scope) && !TextUtils.isEmpty(host) && host.equalsIgnoreCase(target)) return true;
+            if (TextUtils.isEmpty(target)) continue;
+            if ("page".equals(scope)) notesUrlCache.add(target);
+            else notesHostCache.add(target.toLowerCase(Locale.ROOT));
         }
-        return false;
+        notesCacheDirty = false;
+    }
+
+    private boolean hasNoteForUrlOrHost(String pageUrl, String host) {
+        if (!extSiteNotesEnabled) return false;
+        rebuildNotesCacheIfNeeded();
+        if (!TextUtils.isEmpty(pageUrl) && notesUrlCache.contains(pageUrl)) return true;
+        return !TextUtils.isEmpty(host) && notesHostCache.contains(host.toLowerCase(Locale.ROOT));
     }
 
     private void showWebsiteNotesDialog(final String pageUrl) {
@@ -10895,10 +11320,12 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 BrowserTab t = tabs.get(i);
                 if (t.incognito) {
                     tabs.remove(i);
-                    webContainer.removeView(t.webView);
-                    t.webView.clearCache(true);
-                    t.webView.clearHistory();
-                    t.webView.destroy();
+                    if (t.webView != null) {
+                        webContainer.removeView(t.webView);
+                        t.webView.clearCache(true);
+                        t.webView.clearHistory();
+                        t.webView.destroy();
+                    }
                 }
             }
             if (tabs.isEmpty()) {
@@ -12226,6 +12653,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         public void speak(final String text, final String langTag, final String gender, final float fallbackPitch) {
             if (TimerForegroundService.sMuted) return;
             runOnUiThread(() -> {
+                ensureTimerTtsInitialized();
                 if (timerTts != null && timerTtsReady) {
                     Locale locale = Locale.forLanguageTag(langTag);
                     timerTts.setLanguage(locale);
