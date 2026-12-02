@@ -155,7 +155,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             "s.id='__hud_pre_dark';" +
             "s.textContent='html{background-color:'+bg+'!important;}body{background-color:'+bg+'!important;opacity:0!important;}';" +
             "(document.head||document.documentElement).appendChild(s);" +
-            "setTimeout(function(){try{if(window.__hudRevealDark){window.__hudRevealDark();}else{var e=document.getElementById('__hud_pre_dark');if(e)e.remove();}}catch(ex){}},260);" +
+            "setTimeout(function(){try{if(window.__hudRevealDark){window.__hudRevealDark();}else{var e=document.getElementById('__hud_pre_dark');if(e)e.remove();}}catch(ex){}},850);" +
             "}" +
             "}catch(e){}" +
             "})();";
@@ -550,6 +550,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         String originalUrlBeforeTranslate = null;
         boolean hudInjectedForLoad = false;
         boolean hasDocStartScript = false;
+        boolean isReloading = false;
         String openerTabId = null;
         String lastClearUrlResult = null;
         long lastClearUrlAtMs = 0L;
@@ -1015,6 +1016,13 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         GradientDrawable d = new GradientDrawable();
         d.setColor(fillColor);
         d.setCornerRadius(dp(radiusDp));
+        return d;
+    }
+
+    private GradientDrawable urlPillBg(int fillColor, int strokeColor, int strokeDp, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fillColor);
+        d.setCornerRadius(dp(radiusDp));
         if (strokeDp > 0) d.setStroke(dp(strokeDp), strokeColor);
         return d;
     }
@@ -1051,7 +1059,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         d.setColor(cSurface());
         float r = dp(18);
         d.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
-        d.setStroke(dp(1), cBorder());
         return d;
     }
 
@@ -3520,7 +3527,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         pageCoverView.setBackgroundColor(useStylerCover ? parseHexColorSafe(stylerBg, cBg()) : cBg());
         pageCoverView.setVisibility(View.VISIBLE);
 
-        long maxWaitMs = isSiteJsEnabled(host) ? 420L : 140L;
+        long maxWaitMs = isSiteJsEnabled(host) ? 950L : 260L;
         hideCoverRunnable = () -> {
             if (pageCoverView != null) pageCoverView.setVisibility(View.GONE);
             hideCoverRunnable = null;
@@ -3930,8 +3937,11 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     String activeCss = getActiveStylusCssForHost(finHost);
                     if (!TextUtils.isEmpty(activeCss)) {
                         applyStylusCssToTab(tab, activeCss);
+                    } else if (isSiteJsEnabled(finHost)) {
+                        view.evaluateJavascript("if(window.__hudRefreshDark){window.__hudRefreshDark();}", null);
                     }
-                    if (tab == getCurrentTab()) hidePageDarkCover(0L);
+                    tab.isReloading = false;
+                    if (tab == getCurrentTab()) hidePageDarkCover(48L);
                     if (extIpWhoisEnabled && !TextUtils.isEmpty(finHost) && toolbarOrder.contains("ip_whois")) {
                         lookupServerGeoAsync(finHost);
                     }
@@ -4245,6 +4255,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private void reloadTabWithCover(BrowserTab tab) {
         if (tab == null || tab.webView == null) return;
+        tab.isReloading = true;
         String u = tab.url;
         if (tab == getCurrentTab() && !TextUtils.isEmpty(u) && !BUILTIN_HOME_URL.equals(u)) {
             showPageDarkCover(u);
@@ -4315,7 +4326,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         btnTabsBadge.setBackground(pillBg(cSurfaceAlt(), tab.incognito ? cIncognito() : cBorder(), 1, 9));
 
         if (urlBarWrapper != null) {
-            urlBarWrapper.setBackground(pillBg(cBg(), tab.incognito ? cIncognito() : cBorder(), 1, 20));
+            urlBarWrapper.setBackground(urlPillBg(cBg(), tab.incognito ? cIncognito() : cBorder(), 1, 20));
         }
         if (btnIncognitoIndicator != null) {
             btnIncognitoIndicator.setVisibility(tab.incognito ? View.VISIBLE : View.GONE);
@@ -11060,7 +11071,11 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         public void onDarkReady() {
             runOnUiThread(() -> {
                 if (tab == getCurrentTab()) {
-                    hidePageDarkCover(0L);
+                    boolean stillLoading = tab.isReloading
+                            || (tab.webView != null && tab.webView.getProgress() < 85);
+                    if (!stillLoading) {
+                        hidePageDarkCover(24L);
+                    }
                 }
             });
         }
@@ -12235,7 +12250,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         GradientDrawable outer = new GradientDrawable();
         outer.setColor(bgCol);
         outer.setCornerRadius(dp(12));
-        outer.setStroke(dp(selected ? 2 : 1), selected ? cMint() : cBorder());
         box.setBackground(outer);
 
         LinearLayout inner = new LinearLayout(this);
