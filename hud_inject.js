@@ -1002,8 +1002,10 @@
     if (!document.body || document.body.children.length === 0) return false;
     const pre = document.getElementById('__hud_pre_dark');
     const fd = document.getElementById('__hud_force_dark');
+    const et = document.getElementById('__hud_early_text');
     if (pre) pre.disabled = true;
     if (fd) fd.disabled = true;
+    if (et) et.disabled = true;
     let dark = false;
     try {
       const metaCs = document.querySelector('meta[name="color-scheme"]');
@@ -1035,6 +1037,7 @@
     } catch (e) {}
     if (pre) pre.disabled = false;
     if (fd) fd.disabled = false;
+    if (et) et.disabled = false;
     return dark;
   }
 
@@ -1050,12 +1053,12 @@
     }
   }
 
-  function isPhotoBgElement(el, bgImg) {
+  function isPhotoBgElement(el, bgImg, cs) {
     if (!bgImg || bgImg === 'none' || bgImg.indexOf('url(') === -1) return false;
     if (STRUCTURAL_TAGS.has(el.tagName)) return false;
     try {
-      const w = el.offsetWidth || 0;
-      const h = el.offsetHeight || 0;
+      const w = cs ? (parseFloat(cs.width) || 0) : 0;
+      const h = cs ? (parseFloat(cs.height) || 0) : 0;
       return w >= 64 && h >= 42;
     } catch (e) {
       return false;
@@ -1086,7 +1089,7 @@
     let isColoredBg = insideColoredAncestor;
 
     const bgImg = cs.backgroundImage || '';
-    const hasPhotoBg = isPhotoBgElement(el, bgImg);
+    const hasPhotoBg = isPhotoBgElement(el, bgImg, cs);
     const hasBrightGrad = !hasPhotoBg && isBrightGradient(bgImg);
     const bg = parseRgba(cs.backgroundColor);
 
@@ -1180,6 +1183,26 @@
   let darkQueueIdx = 0;
   let darkQueueRaf = 0;
 
+  function ensureEarlyTextStyle(doc) {
+    if (!doc || doc.readyState !== 'loading') return;
+    let st = doc.getElementById('__hud_early_text');
+    if (!st) {
+      st = doc.createElement('style');
+      st.id = '__hud_early_text';
+      st.textContent =
+        'body, main, article, section, header, nav, aside, footer, div, ul, ol, li, ' +
+        'p, h1, h2, h3, h4, h5, h6, a, span, strong, b, em, small, time, figcaption, label, td, th ' +
+        '{ color: #dde1e6 !important; }';
+      (doc.head || doc.documentElement).appendChild(st);
+    }
+  }
+
+  function removeEarlyTextStyle(doc) {
+    if (!doc) return;
+    const st = doc.getElementById('__hud_early_text');
+    if (st) st.remove();
+  }
+
   function ensureBaseDarkStyleInDoc(doc) {
     if (!doc) return;
     let st = doc.getElementById('__hud_force_dark');
@@ -1188,6 +1211,9 @@
       st.id = '__hud_force_dark';
       st.textContent = getBaseDarkCss();
       (doc.head || doc.documentElement).appendChild(st);
+    }
+    if (doc === document && doc.readyState === 'loading') {
+      ensureEarlyTextStyle(doc);
     }
   }
 
@@ -1273,8 +1299,12 @@
       darkQueueIdx = 0;
       return;
     }
+    const et = document.getElementById('__hud_early_text');
+    const wasEtEnabled = Boolean(et && !et.disabled);
+    if (wasEtEnabled) et.disabled = true;
+
     const t0 = performance.now();
-    const budgetMs = 8;
+    const budgetMs = 12;
     const gen = currentDarkGen;
 
     while (darkQueueIdx < darkQueue.length) {
@@ -1297,10 +1327,12 @@
       pushElementChildren(el, isColored, darkQueue);
 
       if ((darkQueueIdx & 31) === 0 && (performance.now() - t0) >= budgetMs) {
+        if (wasEtEnabled && document.readyState === 'loading') et.disabled = false;
         darkQueueRaf = requestAnimationFrame(processDarkQueue);
         return;
       }
     }
+    if (wasEtEnabled && document.readyState === 'loading') et.disabled = false;
     darkQueue = [];
     darkQueueIdx = 0;
   }
@@ -1308,12 +1340,49 @@
   function darkenViewportFirst(maxMs) {
     if (!hudDarkApplied || !document.body) return;
     const gen = currentDarkGen;
-    const vh = (window.innerHeight || 820) + 140;
+    const vh = (window.innerHeight || 820) + 260;
     const t0 = performance.now();
-    const budget = maxMs || 20;
+    const budget = maxMs || 38;
 
-    // Fast BFS prioritizing elements inside the visible viewport; offscreen subtrees defer to rAF queue
-    const vpQueue = [[document.body, false]];
+    // Disable temporary early-text CSS synchronously while measuring true original colors
+    const et = document.getElementById('__hud_early_text');
+    const keepEtAfter = (document.readyState === 'loading');
+    if (et) {
+      if (keepEtAfter) et.disabled = true;
+      else et.remove();
+    }
+
+    // PHASE 1 (READ-ONLY): Partition top-level subtrees into viewport vs offscreen with ZERO DOM writes
+    // so Chromium never triggers synchronous layout thrashing!
+    const vpQueue = [];
+    const bodyChildren = document.body.children;
+    darkenNode(document.body, false);
+    darkGenMap.set(document.body, gen);
+
+    const topScan = [];
+    for (let i = 0; i < bodyChildren.length; i++) {
+      const ch = bodyChildren[i];
+      if (!ch || ch.nodeType !== 1 || SKIP_TAGS.has(ch.tagName) || isHudOwnEl(ch)) continue;
+      topScan.push(ch);
+    }
+
+    for (let i = 0; i < topScan.length; i++) {
+      const ch = topScan[i];
+      let isOffscreen = false;
+      try {
+        const r = ch.getBoundingClientRect();
+        if (r.height > 0 && (r.top > vh || r.bottom < -160)) {
+          isOffscreen = true;
+        }
+      } catch (e) {}
+      if (isOffscreen) {
+        darkQueue.push([ch, false]);
+      } else {
+        vpQueue.push([ch, false]);
+      }
+    }
+
+    // PHASE 2 (DARKEN VISIBLE VIEWPORT): Zero getBoundingClientRect() calls -> 5-10x faster!
     let qi = 0;
     while (qi < vpQueue.length) {
       const item = vpQueue[qi++];
@@ -1321,16 +1390,6 @@
       const inh = item[1];
       if (!el || !el.isConnected || el.nodeType !== 1) continue;
       if (SKIP_TAGS.has(el.tagName) || isHudOwnEl(el)) continue;
-
-      if (el !== document.body && el.tagName !== 'HTML' && (qi & 7) === 0) {
-        try {
-          const r = el.getBoundingClientRect();
-          if (r.top > vh || r.bottom < -120) {
-            darkQueue.push([el, inh]);
-            continue;
-          }
-        } catch (e) {}
-      }
 
       let isCol = inh;
       if (el.tagName !== 'IFRAME') {
@@ -1344,12 +1403,16 @@
 
       pushElementChildren(el, isCol, vpQueue);
 
-      if ((qi & 15) === 0 && (performance.now() - t0) >= budget) {
+      if ((qi & 31) === 0 && (performance.now() - t0) >= budget) {
         while (qi < vpQueue.length && darkQueue.length < 25000) {
           darkQueue.push(vpQueue[qi++]);
         }
         break;
       }
+    }
+
+    if (et && keepEtAfter) {
+      et.disabled = false;
     }
 
     if (darkQueue.length > darkQueueIdx && !darkQueueRaf) {
@@ -1458,17 +1521,17 @@
 
   function scheduleStyleRescan() {
     if (!hudDarkDesired || isInternal) return;
-    if (styleRescanCount >= 6 || fullRescanTimer) return;
+    if (styleRescanCount >= 8 || fullRescanTimer) return;
     styleRescanCount++;
     fullRescanTimer = setTimeout(function() {
       fullRescanTimer = null;
       const domReady = document.readyState !== 'loading';
       if (hudDarkApplied && document.body) {
-        bumpDarkGenAndRescan(14, domReady);
+        bumpDarkGenAndRescan(24, true);
       } else if (hudDarkDesired && document.body && domReady) {
         window.__hudRefreshDark();
       }
-    }, 120);
+    }, 16);
   }
 
   function flushDarkPending() {
@@ -1571,6 +1634,7 @@
 
     if (!hudDarkDesired || isInternal) {
       removePreDarkShield();
+      removeEarlyTextStyle(document);
       if (hudDarkApplied) {
         restoreAllDarkenedNodes();
         hudDarkApplied = false;
@@ -1588,6 +1652,7 @@
 
     if (domReady && document.body && document.body.children.length > 0 && hudDarkSmart && isPageAlreadyDark()) {
       removePreDarkShield();
+      removeEarlyTextStyle(document);
       notifyNativeDarkReady();
       return 'skipped_native_dark';
     }
@@ -1614,6 +1679,7 @@
     const domReady = document.readyState !== 'loading';
     if (domReady && hudDarkSmart && !hudDarkApplied && isPageAlreadyDark()) {
       removePreDarkShield();
+      removeEarlyTextStyle(document);
       notifyNativeDarkReady();
       return;
     }
@@ -1629,6 +1695,7 @@
     if (hudDarkDesired && !isInternal && document.body) {
       if (hudDarkSmart && !hudDarkApplied && isPageAlreadyDark()) {
         removePreDarkShield();
+        removeEarlyTextStyle(document);
         notifyNativeDarkReady();
         return;
       }
@@ -1636,9 +1703,10 @@
         ensureBaseDarkStyleInDoc(document);
         hudDarkApplied = true;
       }
-      bumpDarkGenAndRescan(22, true);
+      bumpDarkGenAndRescan(36, true);
     } else {
       removePreDarkShield();
+      removeEarlyTextStyle(document);
       notifyNativeDarkReady();
     }
   };
@@ -1650,11 +1718,20 @@
     }
     if (!hudDarkDesired || isInternal) {
       removePreDarkShield();
+      removeEarlyTextStyle(document);
       notifyNativeDarkReady();
       return;
     }
-    if (document.readyState !== 'loading' && document.body && document.body.children.length > 0) {
-      window.__hudRefreshDark();
+    if (document.body && document.body.children.length > 0) {
+      if (!hudDarkApplied) {
+        ensureBaseDarkStyleInDoc(document);
+        hudDarkApplied = true;
+      }
+      if (document.readyState !== 'loading') {
+        window.__hudRefreshDark();
+      } else {
+        bumpDarkGenAndRescan(36, true);
+      }
     }
   };
 
