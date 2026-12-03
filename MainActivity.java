@@ -13513,7 +13513,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             try (Cursor c = dm.query(new DownloadManager.Query().setFilterById(id))) {
                 if (c != null && c.moveToFirst()) {
                     int stIdx = c.getColumnIndex(DownloadManager.COLUMN_STATUS);
-                    int soFarIdx = c.getColumnIndex(DownloadManager.COLUMN_BYTES_SO_FAR);
+                    int soFarIdx = c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR);
                     int totalIdx = c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES);
                     int status = stIdx >= 0 ? c.getInt(stIdx) : -1;
                     long soFar = soFarIdx >= 0 ? c.getLong(soFarIdx) : 0L;
