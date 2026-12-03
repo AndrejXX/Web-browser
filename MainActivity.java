@@ -186,7 +186,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             "bookmarks", "downloads", "offline_pages", "passwords", "reopen_tab",
             "force_dark", "auto_hide_bar", "edge_gestures", "pull_down_settings", "pull_down_refresh", "hide_google_ai", "pinch_zoom", "font_size", "grid_icon_size", "block_embeds", "js_enabled",
             "save_offline", "download_video", "reader_mode", "export_pdf", "blocked_elements", "add_speed_dial",
-            "site_dark", "site_adblock", "site_embeds", "site_js", "site_autotrans", "site_clear_data",
+            "site_dark", "site_adblock", "site_embeds", "site_js", "site_autotrans", "offer_translate", "translate_settings", "site_clear_data",
             "ad_filters", "ad_whitelist", "bottom_bar_icons", "home_page",
             "restore_session", "dark_ui_theme", "cookie_killer", "popup_blocker",
             "bg_play", "ext_timer", "ext_ip_whois", "ext_clear_urls",
@@ -361,6 +361,55 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private boolean globalPopupBlocker = true;
     private boolean globalBackgroundPlay = true;
     private String translateTargetLang = "hr";
+    private boolean offerToTranslate = true;
+    private final Set<String> neverTranslateLanguages = new HashSet<>();
+    private final Set<String> alwaysTranslateLanguages = new HashSet<>();
+    private final Set<String> neverTranslateSites = new HashSet<>();
+    private final Map<String, String> pageTranslationCache = Collections.synchronizedMap(
+            new java.util.LinkedHashMap<String, String>(512, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                    return size() > 1800;
+                }
+            }
+    );
+
+    private static final String[][] SUPPORTED_TRANSLATE_LANGS = new String[][] {
+            {"hr", "Hrvatski (Croatian)"},
+            {"en", "English"},
+            {"de", "Deutsch (German)"},
+            {"it", "Italiano (Italian)"},
+            {"fr", "Français (French)"},
+            {"es", "Español (Spanish)"},
+            {"sl", "Slovenščina (Slovenian)"},
+            {"sr", "Srpski (Serbian)"},
+            {"bs", "Bosanski (Bosnian)"},
+            {"ru", "Русский (Russian)"},
+            {"uk", "Українська (Ukrainian)"},
+            {"pl", "Polski (Polish)"},
+            {"cs", "Čeština (Czech)"},
+            {"sk", "Slovenčina (Slovak)"},
+            {"hu", "Magyar (Hungarian)"},
+            {"nl", "Nederlands (Dutch)"},
+            {"pt", "Português (Portuguese)"},
+            {"sv", "Svenska (Swedish)"},
+            {"no", "Norsk (Norwegian)"},
+            {"da", "Dansk (Danish)"},
+            {"fi", "Suomi (Finnish)"},
+            {"el", "Ελληνικά (Greek)"},
+            {"tr", "Türkçe (Turkish)"},
+            {"ar", "العربية (Arabic)"},
+            {"he", "עברית (Hebrew)"},
+            {"zh-CN", "中文 简体 (Chinese Simplified)"},
+            {"zh-TW", "中文 繁體 (Chinese Traditional)"},
+            {"ja", "日本語 (Japanese)"},
+            {"ko", "한국어 (Korean)"},
+            {"hi", "हिन्दी (Hindi)"},
+            {"ro", "Română (Romanian)"},
+            {"bg", "Български (Bulgarian)"},
+            {"sq", "Shqip (Albanian)"},
+            {"mk", "Македонски (Macedonian)"}
+    };
     private boolean restoreLastSession = true;
     private boolean saveBrowsingHistory = true;
     private boolean autoClearHistoryOnExit = false;
@@ -676,6 +725,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         globalPopupBlocker = prefs.getBoolean("global_popup_blocker", true);
         globalBackgroundPlay = prefs.getBoolean("global_bg_play", true);
         translateTargetLang = prefs.getString("translate_target_lang", "hr");
+        offerToTranslate = prefs.getBoolean("offer_to_translate", true);
+        loadTranslateListsFromPrefs();
         restoreLastSession = prefs.getBoolean("startup_restore_session", true);
         saveBrowsingHistory = prefs.getBoolean("save_browsing_history", true);
         autoClearHistoryOnExit = prefs.getBoolean("auto_clear_history_on_exit", false);
@@ -1590,7 +1641,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         btnTranslate = makeBarButton("Aあ", 11.5f, cPrimary());
         btnTranslate.setOnClickListener(v -> toggleFullPageTranslate());
         btnTranslate.setOnLongClickListener(v -> {
-            toggleTranslateLanguage();
+            showQuickTargetLanguagePicker(true);
             return true;
         });
 
@@ -3996,9 +4047,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 tab.detectedVideos.clear();
                 tab.blockedAds = 0;
                 tab.hudInjectedForLoad = false;
-                if (!safeUrl.contains("translate.google.com/translate") && !safeUrl.contains(".translate.goog")) {
-                    tab.isTranslated = false;
-                }
+                tab.isTranslated = false;
                 if (tab == getCurrentTab()) {
                     if (BUILTIN_HOME_URL.equals(safeUrl)) {
                         hidePageDarkCover(0L);
@@ -4074,20 +4123,11 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     }
                 }
 
-                if (isTranslatedUrl(loadedUrl)) {
-                    tab.isTranslated = true;
-                    if (TextUtils.isEmpty(tab.originalUrlBeforeTranslate)) {
-                        String recovered = getOriginalUrlForTab(tab);
-                        if (!TextUtils.isEmpty(recovered) && !isTranslatedUrl(recovered)) {
-                            tab.originalUrlBeforeTranslate = recovered;
-                        }
-                    }
-                }
                 String host = getEffectiveHostForTab(tab);
                 if (!TextUtils.isEmpty(host) && isSiteAutoTranslate(host)
                         && !tab.isTranslated
-                        && !isTranslatedUrl(loadedUrl)) {
-                    translateTabUrl(tab, loadedUrl);
+                        && !BUILTIN_HOME_URL.equals(safeUrl)) {
+                    translateTabUrl(tab, safeUrl);
                 }
 
                 saveSessionState();
@@ -7725,6 +7765,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             settings.put("popupBlocker", globalPopupBlocker);
             settings.put("backgroundPlay", globalBackgroundPlay);
             settings.put("translateTargetLang", translateTargetLang);
+            settings.put("offerToTranslate", offerToTranslate);
+            backup.put("neverTranslateLangs", new JSONArray(neverTranslateLanguages));
+            backup.put("alwaysTranslateLangs", new JSONArray(alwaysTranslateLanguages));
+            backup.put("neverTranslateSites", new JSONArray(neverTranslateSites));
             settings.put("restoreLastSession", restoreLastSession);
             settings.put("customHomeUrl", customHomeUrl);
             settings.put("autoHideBottomBar", autoHideBottomBar);
@@ -7867,6 +7911,16 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             if (data.has("adblockWhitelist")) {
                 saveAdblockWhitelistArray(data.getJSONArray("adblockWhitelist"));
             }
+            if (data.has("neverTranslateLangs")) {
+                prefs.edit().putString("never_translate_langs_v1", data.getJSONArray("neverTranslateLangs").toString()).apply();
+            }
+            if (data.has("alwaysTranslateLangs")) {
+                prefs.edit().putString("always_translate_langs_v1", data.getJSONArray("alwaysTranslateLangs").toString()).apply();
+            }
+            if (data.has("neverTranslateSites")) {
+                prefs.edit().putString("never_translate_sites_v1", data.getJSONArray("neverTranslateSites").toString()).apply();
+            }
+            loadTranslateListsFromPrefs();
 
             if (data.has("adFiltersEnabled")) {
                 JSONObject fe = data.getJSONObject("adFiltersEnabled");
@@ -7926,6 +7980,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 globalPopupBlocker = st.optBoolean("popupBlocker", globalPopupBlocker);
                 globalBackgroundPlay = st.optBoolean("backgroundPlay", globalBackgroundPlay);
                 translateTargetLang = st.optString("translateTargetLang", translateTargetLang);
+                offerToTranslate = st.optBoolean("offerToTranslate", offerToTranslate);
                 restoreLastSession = st.optBoolean("restoreLastSession", restoreLastSession);
                 customHomeUrl = st.optString("customHomeUrl", customHomeUrl);
                 autoHideBottomBar = st.optBoolean("autoHideBottomBar", autoHideBottomBar);
@@ -7951,6 +8006,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                         .putBoolean("global_popup_blocker", globalPopupBlocker)
                         .putBoolean("global_bg_play", globalBackgroundPlay)
                         .putString("translate_target_lang", translateTargetLang)
+                        .putBoolean("offer_to_translate", offerToTranslate)
                         .putBoolean("startup_restore_session", restoreLastSession)
                         .putString("custom_home_url", customHomeUrl)
                         .putBoolean("auto_hide_bottom_bar", autoHideBottomBar)
@@ -8071,56 +8127,574 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     }
 
     // =========================================================================
-    // GOOGLE TRANSLATE, PDF EXPORT & UPGRADED DOWNLOAD SYSTEM
+    // CHROME IN-PLACE TRANSLATE, PDF EXPORT & UPGRADED DOWNLOAD SYSTEM
     // =========================================================================
+    private String normalizeLangCode(String code) {
+        if (TextUtils.isEmpty(code)) return "";
+        String c = code.trim().replace('_', '-');
+        if (c.equalsIgnoreCase("zh-CN") || c.equalsIgnoreCase("zh-Hans") || c.equalsIgnoreCase("zh")) return "zh-CN";
+        if (c.equalsIgnoreCase("zh-TW") || c.equalsIgnoreCase("zh-Hant")) return "zh-TW";
+        int dash = c.indexOf('-');
+        if (dash > 0) c = c.substring(0, dash);
+        return c.toLowerCase(Locale.ROOT);
+    }
+
+    private String getLanguageDisplayName(String code) {
+        String norm = normalizeLangCode(code);
+        if (TextUtils.isEmpty(norm) || "auto".equals(norm)) return "Detected";
+        for (String[] pair : SUPPORTED_TRANSLATE_LANGS) {
+            if (pair[0].equalsIgnoreCase(norm)) return pair[1];
+        }
+        try {
+            Locale loc = Locale.forLanguageTag(norm);
+            String name = loc.getDisplayLanguage(Locale.ENGLISH);
+            if (!TextUtils.isEmpty(name) && !name.equalsIgnoreCase(norm)) {
+                return name.substring(0, 1).toUpperCase(Locale.ROOT) + name.substring(1);
+            }
+        } catch (Exception ignored) {}
+        return norm.toUpperCase(Locale.ROOT);
+    }
+
+    private String getShortLanguageName(String code) {
+        String full = getLanguageDisplayName(code);
+        int paren = full.indexOf('(');
+        return paren > 0 ? full.substring(0, paren).trim() : full;
+    }
+
+    private void loadTranslateListsFromPrefs() {
+        neverTranslateLanguages.clear();
+        alwaysTranslateLanguages.clear();
+        neverTranslateSites.clear();
+        try {
+            JSONArray nLang = new JSONArray(prefs.getString("never_translate_langs_v1", "[]"));
+            for (int i = 0; i < nLang.length(); i++) {
+                String c = normalizeLangCode(nLang.optString(i, ""));
+                if (!TextUtils.isEmpty(c)) neverTranslateLanguages.add(c);
+            }
+        } catch (Exception ignored) {}
+        try {
+            JSONArray aLang = new JSONArray(prefs.getString("always_translate_langs_v1", "[]"));
+            for (int i = 0; i < aLang.length(); i++) {
+                String c = normalizeLangCode(aLang.optString(i, ""));
+                if (!TextUtils.isEmpty(c)) alwaysTranslateLanguages.add(c);
+            }
+        } catch (Exception ignored) {}
+        try {
+            JSONArray nSites = new JSONArray(prefs.getString("never_translate_sites_v1", "[]"));
+            for (int i = 0; i < nSites.length(); i++) {
+                String s = nSites.optString(i, "").trim().toLowerCase(Locale.ROOT).replaceFirst("^www\.", "");
+                if (!TextUtils.isEmpty(s)) neverTranslateSites.add(s);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void saveTranslateListsToPrefs() {
+        JSONArray nLang = new JSONArray();
+        for (String s : neverTranslateLanguages) nLang.put(s);
+        JSONArray aLang = new JSONArray();
+        for (String s : alwaysTranslateLanguages) aLang.put(s);
+        JSONArray nSites = new JSONArray();
+        for (String s : neverTranslateSites) nSites.put(s);
+        prefs.edit()
+                .putString("never_translate_langs_v1", nLang.toString())
+                .putString("always_translate_langs_v1", aLang.toString())
+                .putString("never_translate_sites_v1", nSites.toString())
+                .apply();
+    }
+
     private void toggleFullPageTranslate() {
         BrowserTab tab = getCurrentTab();
-        if (tab == null || BUILTIN_HOME_URL.equals(tab.url)) {
+        if (tab == null || tab.webView == null || BUILTIN_HOME_URL.equals(tab.url)) {
             Toast.makeText(this, "Open a web page to translate", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (tab.isTranslated && !TextUtils.isEmpty(tab.originalUrlBeforeTranslate)) {
-            String orig = tab.originalUrlBeforeTranslate;
+        if (tab.isTranslated) {
             tab.isTranslated = false;
-            tab.originalUrlBeforeTranslate = null;
-            tab.webView.loadUrl(orig);
-            Toast.makeText(this, "Restored original page", Toast.LENGTH_SHORT).show();
-            return;
+            tab.webView.evaluateJavascript("if(window.__hudRestoreInPlaceTranslation){window.__hudRestoreInPlaceTranslation(false);}", null);
+            updateBottomBarUi();
+        } else {
+            translateTabUrl(tab, tab.url);
         }
-        translateTabUrl(tab, tab.url);
     }
 
     private void translateTabUrl(BrowserTab tab, String targetUrl) {
-        try {
-            String cleanOrig = isTranslatedUrl(targetUrl) ? getOriginalUrlForTab(tab) : targetUrl;
-            if (TextUtils.isEmpty(cleanOrig)) cleanOrig = targetUrl;
-            tab.originalUrlBeforeTranslate = cleanOrig;
-            tab.isTranslated = true;
-            String origHost = extractHost(cleanOrig);
-            if (!TextUtils.isEmpty(origHost)) {
-                String googHost = origHost.replace("-", "--").replace(".", "-") + ".translate.goog";
-                String wwwGoogHost = "www-" + googHost;
-                prefs.edit()
-                        .putString("trans_host_map_" + googHost, origHost)
-                        .putString("trans_url_map_" + googHost, cleanOrig)
-                        .putString("trans_host_map_" + wwwGoogHost, origHost)
-                        .putString("trans_url_map_" + wwwGoogHost, cleanOrig)
-                        .apply();
-            }
-            String encoded = URLEncoder.encode(cleanOrig, "UTF-8");
-            String gtUrl = "https://translate.google.com/translate?sl=auto&tl=" + translateTargetLang + "&u=" + encoded;
-            tab.webView.loadUrl(gtUrl);
-            updateBottomBarUi();
-            Toast.makeText(this, "Translating page (" + translateTargetLang.toUpperCase(Locale.ROOT) + ")...", Toast.LENGTH_SHORT).show();
-        } catch (Exception e) {
-            Toast.makeText(this, "Failed to start translation", Toast.LENGTH_SHORT).show();
-        }
+        if (tab == null || tab.webView == null) return;
+        tab.isTranslated = true;
+        tab.webView.evaluateJavascript(
+                "if(window.__hudStartInPlaceTranslate){window.__hudStartInPlaceTranslate(" + JSONObject.quote(translateTargetLang) + ", true);}",
+                null
+        );
+        updateBottomBarUi();
     }
 
     private void toggleTranslateLanguage() {
-        translateTargetLang = "hr".equals(translateTargetLang) ? "en" : "hr";
-        prefs.edit().putString("translate_target_lang", translateTargetLang).apply();
-        Toast.makeText(this, "Target translation language: " + ("hr".equals(translateTargetLang) ? "Croatian (HR)" : "English (EN)"), Toast.LENGTH_SHORT).show();
+        showQuickTargetLanguagePicker(true);
+    }
+
+    private JSONArray translateBatchStrings(JSONArray texts, String targetLang) {
+        JSONArray out = new JSONArray();
+        if (texts == null || texts.length() == 0) return out;
+        String normTarget = normalizeLangCode(targetLang);
+        if (TextUtils.isEmpty(normTarget)) normTarget = "hr";
+
+        List<Integer> uncachedIndices = new ArrayList<>();
+        List<String> uncachedStrings = new ArrayList<>();
+        String[] resolved = new String[texts.length()];
+
+        for (int i = 0; i < texts.length(); i++) {
+            String orig = texts.optString(i, "");
+            if (TextUtils.isEmpty(orig.trim())) {
+                resolved[i] = orig;
+                continue;
+            }
+            String cacheKey = normTarget + "|" + orig;
+            String cached = pageTranslationCache.get(cacheKey);
+            if (cached != null) {
+                resolved[i] = cached;
+            } else {
+                uncachedIndices.add(i);
+                uncachedStrings.add(orig);
+            }
+        }
+
+        if (!uncachedStrings.isEmpty()) {
+            // Join texts with a rare numeric sentinel so 1 HTTP request translates up to 35 DOM segments at once
+            final String sepToken = " 
+[[[99173]]]
+ ";
+            StringBuilder joined = new StringBuilder();
+            for (int i = 0; i < uncachedStrings.size(); i++) {
+                if (i > 0) joined.append(sepToken);
+                joined.append(uncachedStrings.get(i));
+            }
+            String translatedJoined = fetchGoogleTranslationRaw(joined.toString(), normTarget);
+            if (translatedJoined != null) {
+                String[] parts = translatedJoined.split("\s*\[\[\[\s*99173\s*\]\]\]\s*", -1);
+                if (parts.length == uncachedStrings.size()) {
+                    for (int i = 0; i < uncachedStrings.size(); i++) {
+                        String tr = parts[i].trim();
+                        if (TextUtils.isEmpty(tr)) tr = uncachedStrings.get(i);
+                        int origIdx = uncachedIndices.get(i);
+                        resolved[origIdx] = tr;
+                        pageTranslationCache.put(normTarget + "|" + uncachedStrings.get(i), tr);
+                    }
+                } else {
+                    // Fallback per-item if a site's punctuation altered the sentinel count
+                    for (int i = 0; i < uncachedStrings.size(); i++) {
+                        String singleTr = fetchGoogleTranslationRaw(uncachedStrings.get(i), normTarget);
+                        if (TextUtils.isEmpty(singleTr)) singleTr = uncachedStrings.get(i);
+                        int origIdx = uncachedIndices.get(i);
+                        resolved[origIdx] = singleTr;
+                        pageTranslationCache.put(normTarget + "|" + uncachedStrings.get(i), singleTr);
+                    }
+                }
+            } else {
+                for (int i = 0; i < uncachedStrings.size(); i++) {
+                    resolved[uncachedIndices.get(i)] = uncachedStrings.get(i);
+                }
+            }
+        }
+
+        for (String s : resolved) {
+            out.put(s == null ? "" : s);
+        }
+        return out;
+    }
+
+    private String fetchGoogleTranslationRaw(String text, String targetLang) {
+        HttpURLConnection conn = null;
+        try {
+            String apiUrl = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl="
+                    + URLEncoder.encode(targetLang, "UTF-8") + "&dt=t";
+            byte[] postBytes = ("q=" + URLEncoder.encode(text, "UTF-8")).getBytes(StandardCharsets.UTF_8);
+
+            conn = (HttpURLConnection) new URL(apiUrl).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(10000);
+            conn.setRequestProperty("User-Agent", UA_ANDROID_CHROME);
+            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+            conn.setFixedLengthStreamingMode(postBytes.length);
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(postBytes);
+            }
+
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+            }
+
+            JSONArray root = new JSONArray(sb.toString());
+            JSONArray segments = root.getJSONArray(0);
+            StringBuilder out = new StringBuilder();
+            for (int i = 0; i < segments.length(); i++) {
+                JSONArray seg = segments.optJSONArray(i);
+                if (seg != null && seg.length() > 0 && !seg.isNull(0)) {
+                    out.append(seg.getString(0));
+                }
+            }
+            return out.toString();
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void showQuickTargetLanguagePicker(final boolean translateActiveTabAfter) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        TextView hdr = new TextView(this);
+        hdr.setText("DEFAULT TARGET LANGUAGE");
+        hdr.setTextColor(cPrimary());
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        hdr.setPadding(0, 0, 0, dp(8));
+        box.addView(hdr);
+
+        EditText etSearch = styledDialogInput("Search language (e.g. Croatian, English, Deutsch)...", "", false);
+        box.addView(etSearch, marginBottom(dp(8)));
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        Runnable renderLangs = () -> {
+            list.removeAllViews();
+            String q = etSearch.getText() != null ? etSearch.getText().toString().trim().toLowerCase(Locale.ROOT) : "";
+            for (final String[] pair : SUPPORTED_TRANSLATE_LANGS) {
+                final String code = pair[0];
+                final String label = pair[1];
+                if (!q.isEmpty() && !label.toLowerCase(Locale.ROOT).contains(q) && !code.toLowerCase(Locale.ROOT).contains(q)) {
+                    continue;
+                }
+                boolean selected = normalizeLangCode(translateTargetLang).equalsIgnoreCase(code);
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                row.setBackground(pillBg(selected ? cMintBg() : cBg(), selected ? cMint() : cBorder(), 1, 10));
+
+                TextView tv = new TextView(this);
+                tv.setText(label);
+                tv.setTextColor(selected ? cMint() : cText());
+                if (selected) tv.setTypeface(Typeface.DEFAULT_BOLD);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                if (selected) {
+                    TextView chk = new TextView(this);
+                    chk.setText("✓");
+                    chk.setTextColor(cMint());
+                    chk.setTypeface(Typeface.DEFAULT_BOLD);
+                    row.addView(chk);
+                }
+
+                row.setOnClickListener(v -> {
+                    translateTargetLang = code;
+                    prefs.edit().putString("translate_target_lang", translateTargetLang).apply();
+                    dialog.dismiss();
+                    Toast.makeText(this, "Target language: " + getShortLanguageName(code), Toast.LENGTH_SHORT).show();
+                    if (translateActiveTabAfter) {
+                        BrowserTab cur = getCurrentTab();
+                        if (cur != null && cur.webView != null && !BUILTIN_HOME_URL.equals(cur.url)) {
+                            translateTabUrl(cur, cur.url);
+                        }
+                    }
+                });
+                list.addView(row, marginBottom(dp(5)));
+            }
+        };
+
+        etSearch.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { renderLangs.run(); }
+        });
+
+        renderLangs.run();
+        scroll.addView(list);
+        int listH = (int) (getResources().getDisplayMetrics().heightPixels * 0.46f);
+        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listH));
+
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> dialog.dismiss());
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+        clp.setMargins(0, dp(8), 0, 0);
+        box.addView(btnClose, clp);
+
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
+    private void showMultiLanguageExclusionDialog(final boolean isNeverList, final Runnable onDoneCallback) {
+        final Set<String> targetSet = isNeverList ? neverTranslateLanguages : alwaysTranslateLanguages;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        TextView hdr = new TextView(this);
+        hdr.setText(isNeverList
+                ? ("NEVER TRANSLATE LANGUAGES (" + targetSet.size() + ")")
+                : ("ALWAYS TRANSLATE LANGUAGES (" + targetSet.size() + ")"));
+        hdr.setTextColor(cPrimary());
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        hdr.setPadding(0, 0, 0, dp(4));
+        box.addView(hdr);
+
+        TextView sub = new TextView(this);
+        sub.setText(isNeverList
+                ? "Select multiple languages you already read — translation won't be offered for them."
+                : "Select multiple languages to translate automatically without asking.");
+        sub.setTextColor(cMuted());
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        sub.setPadding(0, 0, 0, dp(8));
+        box.addView(sub);
+
+        EditText etSearch = styledDialogInput("Filter languages...", "", false);
+        box.addView(etSearch, marginBottom(dp(8)));
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        Runnable renderRows = () -> {
+            list.removeAllViews();
+            String q = etSearch.getText() != null ? etSearch.getText().toString().trim().toLowerCase(Locale.ROOT) : "";
+            hdr.setText(isNeverList
+                    ? ("NEVER TRANSLATE LANGUAGES (" + targetSet.size() + ")")
+                    : ("ALWAYS TRANSLATE LANGUAGES (" + targetSet.size() + ")"));
+
+            for (final String[] pair : SUPPORTED_TRANSLATE_LANGS) {
+                final String code = pair[0];
+                final String label = pair[1];
+                if (!q.isEmpty() && !label.toLowerCase(Locale.ROOT).contains(q) && !code.toLowerCase(Locale.ROOT).contains(q)) {
+                    continue;
+                }
+                boolean checked = targetSet.contains(code);
+
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(12), dp(8), dp(8), dp(8));
+                row.setBackground(pillBg(checked ? cMintBg() : cBg(), checked ? cMint() : cBorder(), 1, 10));
+
+                TextView tv = new TextView(this);
+                tv.setText(label);
+                tv.setTextColor(checked ? cMint() : cText());
+                if (checked) tv.setTypeface(Typeface.DEFAULT_BOLD);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                Switch sw = new Switch(this);
+                styleGreenSwitch(sw);
+                sw.setChecked(checked);
+                sw.setOnCheckedChangeListener((b, isOn) -> {
+                    if (isOn) {
+                        targetSet.add(code);
+                        if (isNeverList) alwaysTranslateLanguages.remove(code);
+                        else neverTranslateLanguages.remove(code);
+                    } else {
+                        targetSet.remove(code);
+                    }
+                    saveTranslateListsToPrefs();
+                    hdr.setText(isNeverList
+                            ? ("NEVER TRANSLATE LANGUAGES (" + targetSet.size() + ")")
+                            : ("ALWAYS TRANSLATE LANGUAGES (" + targetSet.size() + ")"));
+                });
+                row.addView(sw);
+
+                row.setOnClickListener(v -> sw.setChecked(!sw.isChecked()));
+                list.addView(row, marginBottom(dp(5)));
+            }
+        };
+
+        etSearch.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { renderRows.run(); }
+        });
+
+        renderRows.run();
+        scroll.addView(list);
+        int listH = (int) (getResources().getDisplayMetrics().heightPixels * 0.48f);
+        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listH));
+
+        Button btnDone = makePillActionButton("Done", cPrimary(), cOnPrimary());
+        btnDone.setOnClickListener(v -> {
+            dialog.dismiss();
+            if (onDoneCallback != null) onDoneCallback.run();
+        });
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+        dLp.setMargins(0, dp(8), 0, 0);
+        box.addView(btnDone, dLp);
+
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
+    private void showNeverTranslateSitesDialog(final Runnable onDoneCallback) {
+        BrowserTab curTab = getCurrentTab();
+        final String curHost = curTab != null ? extractHost(curTab.url) : "";
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        TextView hdr = new TextView(this);
+        hdr.setText("NEVER TRANSLATE SITES (" + neverTranslateSites.size() + ")");
+        hdr.setTextColor(cPrimary());
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        hdr.setPadding(0, 0, 0, dp(8));
+        box.addView(hdr);
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        if (!TextUtils.isEmpty(curHost) && !neverTranslateSites.contains(curHost)) {
+            addMenuActionRow(box, "+ Never translate " + curHost, cMint(), v -> {
+                neverTranslateSites.add(curHost);
+                saveTranslateListsToPrefs();
+                dialog.dismiss();
+                showNeverTranslateSitesDialog(onDoneCallback);
+            });
+        }
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        if (neverTranslateSites.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("No excluded sites.");
+            empty.setTextColor(cMuted());
+            empty.setPadding(dp(4), dp(12), dp(4), dp(12));
+            list.addView(empty);
+        } else {
+            for (final String site : new ArrayList<>(neverTranslateSites)) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(10), dp(8), dp(6), dp(8));
+                row.setBackground(pillBg(cBg(), cBorder(), 1, 10));
+
+                TextView tv = new TextView(this);
+                tv.setText(site);
+                tv.setTextColor(cText());
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView del = makeBarButton("×", 18, cDanger());
+                del.setOnClickListener(v -> {
+                    neverTranslateSites.remove(site);
+                    saveTranslateListsToPrefs();
+                    dialog.dismiss();
+                    showNeverTranslateSitesDialog(onDoneCallback);
+                });
+                row.addView(del, new LinearLayout.LayoutParams(dp(32), dp(32)));
+                list.addView(row, marginBottom(dp(5)));
+            }
+        }
+
+        scroll.addView(list);
+        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
+
+        Button btnClose = makePillActionButton("Done", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> {
+            dialog.dismiss();
+            if (onDoneCallback != null) onDoneCallback.run();
+        });
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+        clp.setMargins(0, dp(8), 0, 0);
+        box.addView(btnClose, clp);
+
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
+    private void showTranslateSettingsDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        TextView hdr = new TextView(this);
+        hdr.setText("GOOGLE TRANSLATE SETTINGS");
+        hdr.setTextColor(cPrimary());
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        hdr.setPadding(0, 0, 0, dp(10));
+        box.addView(hdr);
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        addSwitchRow(box, "Offer to translate pages in other languages", offerToTranslate, checked -> {
+            offerToTranslate = checked;
+            prefs.edit().putBoolean("offer_to_translate", checked).apply();
+        });
+
+        addMenuActionRow(box,
+                "🌐 Default target language:  " + getShortLanguageName(translateTargetLang) + " (" + translateTargetLang.toUpperCase(Locale.ROOT) + ")",
+                cMint(),
+                v -> {
+                    dialog.dismiss();
+                    showQuickTargetLanguagePicker(false);
+                });
+
+        StringBuilder neverSummary = new StringBuilder();
+        int shown = 0;
+        for (String c : neverTranslateLanguages) {
+            if (shown > 0) neverSummary.append(", ");
+            neverSummary.append(getShortLanguageName(c));
+            if (++shown >= 4) break;
+        }
+        if (neverTranslateLanguages.size() > 4) neverSummary.append(" +").append(neverTranslateLanguages.size() - 4);
+        String neverLabel = "⊘ Never translate languages (" + neverTranslateLanguages.size() + ")"
+                + (neverSummary.length() > 0 ? (": " + neverSummary) : "");
+
+        addMenuActionRow(box, neverLabel, cText(), v -> {
+            dialog.dismiss();
+            showMultiLanguageExclusionDialog(true, this::showTranslateSettingsDialog);
+        });
+
+        addMenuActionRow(box,
+                "✓ Always translate languages (" + alwaysTranslateLanguages.size() + ")",
+                cText(),
+                v -> {
+                    dialog.dismiss();
+                    showMultiLanguageExclusionDialog(false, this::showTranslateSettingsDialog);
+                });
+
+        addMenuActionRow(box,
+                "⊘ Never translate sites (" + neverTranslateSites.size() + ")",
+                cText(),
+                v -> {
+                    dialog.dismiss();
+                    showNeverTranslateSitesDialog(this::showTranslateSettingsDialog);
+                });
+
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+        clp.setMargins(0, dp(10), 0, 0);
+        box.addView(btnClose, clp);
+
+        attachReturnToMenuOnCancel(dialog);
+        dialog.show();
+        styleBottomSheetDialog(dialog);
     }
 
     private void exportCurrentPageToPdf() {
@@ -9057,6 +9631,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "site_embeds": return "Site Embeds";
             case "site_js": return "Site JS";
             case "site_autotrans": return "Site Trans";
+            case "offer_translate": return "Offer Trans";
+            case "translate_settings": return "Languages";
             case "site_clear_data": return "Clear Site";
             case "ad_filters": return "Ad Filters";
             case "ad_whitelist": return "Whitelist";
@@ -9117,6 +9693,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "site_embeds": return "⊞";
             case "site_js": return "JS";
             case "site_autotrans": return "Aあ";
+            case "offer_translate": return "🌐";
+            case "translate_settings": return "Aあ";
             case "site_clear_data": return "⌫";
             case "ad_filters": return "≡";
             case "ad_whitelist": return "✓";
@@ -9171,6 +9749,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "site_embeds": return "Block applets on this domain";
             case "site_js": return "JavaScript on this domain";
             case "site_autotrans": return "Auto-translate domain";
+            case "offer_translate": return "Offer to translate pages";
+            case "translate_settings": return "Translate settings (" + getShortLanguageName(translateTargetLang) + ")";
             case "site_clear_data": return "Clear site cookies & cache";
             case "ad_filters": return "Ad filters & updates";
             case "ad_whitelist": return "AdBlock Whitelist";
@@ -10115,20 +10695,33 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                             setSiteAutoTranslate(rawH, next);
                         }
                         if (next) {
-                            if (!tab.isTranslated && !isTranslatedUrl(tab.url)) {
+                            if (!tab.isTranslated) {
                                 translateTabUrl(tab, tab.url);
                             }
                         } else {
-                            String orig = getOriginalUrlForTab(tab);
                             tab.isTranslated = false;
-                            tab.originalUrlBeforeTranslate = null;
-                            if (!TextUtils.isEmpty(orig) && !orig.equals(tab.url)) {
-                                tab.webView.loadUrl(orig);
+                            if (tab.webView != null) {
+                                tab.webView.evaluateJavascript("if(window.__hudRestoreInPlaceTranslation){window.__hudRestoreInPlaceTranslation(true);}", null);
                             }
                             updateBottomBarUi();
                             Toast.makeText(this, "Auto-translate OFF for " + host, Toast.LENGTH_SHORT).show();
                         }
                     }
+                });
+                break;
+            case "offer_translate":
+                addMinimalTopToggle(parent, icon, label, offerToTranslate, v -> {
+                    offerToTranslate = !offerToTranslate;
+                    prefs.edit().putBoolean("offer_to_translate", offerToTranslate).apply();
+                    dialog.dismiss();
+                    Toast.makeText(this, offerToTranslate ? "Offer to translate ON" : "Offer to translate OFF", Toast.LENGTH_SHORT).show();
+                });
+                break;
+            case "translate_settings":
+                addMinimalTopAction(parent, icon, label, v -> {
+                    returnToMenuOnClose = true;
+                    dialog.dismiss();
+                    showTranslateSettingsDialog();
                 });
                 break;
             case "site_clear_data":
@@ -10673,23 +11266,33 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                             setSiteAutoTranslate(rawH, checked);
                         }
                         if (checked) {
-                            if (!tab.isTranslated && !isTranslatedUrl(tab.url)) {
+                            if (!tab.isTranslated) {
                                 dialog.dismiss();
                                 translateTabUrl(tab, tab.url);
                             }
                         } else {
-                            String orig = getOriginalUrlForTab(tab);
                             tab.isTranslated = false;
-                            tab.originalUrlBeforeTranslate = null;
-                            if (!TextUtils.isEmpty(orig) && !orig.equals(tab.url)) {
-                                dialog.dismiss();
-                                tab.webView.loadUrl(orig);
+                            if (tab.webView != null) {
+                                tab.webView.evaluateJavascript("if(window.__hudRestoreInPlaceTranslation){window.__hudRestoreInPlaceTranslation(true);}", null);
                             }
                             updateBottomBarUi();
                             Toast.makeText(this, "Auto-translate OFF for " + host, Toast.LENGTH_SHORT).show();
                         }
                     });
                 }
+                break;
+            case "offer_translate":
+                addMinimalSwitchRow(list, "🌐", lbl, offerToTranslate, checked -> {
+                    offerToTranslate = checked;
+                    prefs.edit().putBoolean("offer_to_translate", checked).apply();
+                });
+                break;
+            case "translate_settings":
+                addMinimalListRow(list, "Aあ", lbl, null, v -> {
+                    returnToMenuOnClose = true;
+                    dialog.dismiss();
+                    showTranslateSettingsDialog();
+                });
                 break;
             case "site_clear_data":
                 if (hasHost) {
@@ -11432,6 +12035,16 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 o.put("blockEmbeds", isSiteBlockEmbeds(eff));
                 o.put("darkenSocialEmbeds", true);
                 o.put("targetLang", translateTargetLang);
+                o.put("targetLangName", getShortLanguageName(translateTargetLang));
+                o.put("offerToTranslate", offerToTranslate);
+                o.put("siteAutoTranslate", isSiteAutoTranslate(eff));
+                o.put("siteNeverTranslate", !TextUtils.isEmpty(eff) && neverTranslateSites.contains(eff));
+                JSONArray nLangArr = new JSONArray();
+                for (String lc : neverTranslateLanguages) nLangArr.put(lc);
+                o.put("neverTranslateLangs", nLangArr);
+                JSONArray aLangArr = new JSONArray();
+                for (String lc : alwaysTranslateLanguages) aLangArr.put(lc);
+                o.put("alwaysTranslateLangs", aLangArr);
                 o.put("blockedSelectors", getSiteBlockedSelectors(eff));
                 o.put("adFilterCss", getCosmeticCssForHost(eff));
                 o.put("stylusCss", getActiveStylusCssForHost(eff));
@@ -11570,6 +12183,87 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                         );
                     }
                 });
+            });
+        }
+
+        @JavascriptInterface
+        public void translatePageBatch(final String textsJson, final String targetLang, final String batchId) {
+            bgExecutor.execute(() -> {
+                JSONArray resultArr = new JSONArray();
+                try {
+                    JSONArray inArr = new JSONArray(textsJson);
+                    resultArr = translateBatchStrings(inArr, targetLang);
+                } catch (Exception ignored) {}
+                final String payload = resultArr.toString();
+                runOnUiThread(() -> {
+                    if (tab.webView != null) {
+                        tab.webView.evaluateJavascript(
+                                "if(window.__hudOnPageBatchTranslated){window.__hudOnPageBatchTranslated("
+                                        + JSONObject.quote(batchId) + "," + payload + ");}",
+                                null
+                        );
+                    }
+                });
+            });
+        }
+
+        @JavascriptInterface
+        public void notifyPageTranslateState(final boolean active) {
+            runOnUiThread(() -> {
+                tab.isTranslated = active;
+                if (tab == getCurrentTab()) updateBottomBarUi();
+            });
+        }
+
+        @JavascriptInterface
+        public void addNeverTranslateLang(final String langCode) {
+            runOnUiThread(() -> {
+                String norm = normalizeLangCode(langCode);
+                if (!TextUtils.isEmpty(norm)) {
+                    neverTranslateLanguages.add(norm);
+                    alwaysTranslateLanguages.remove(norm);
+                    saveTranslateListsToPrefs();
+                    Toast.makeText(MainActivity.this, "Never translate " + getShortLanguageName(norm), Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void addAlwaysTranslateLang(final String langCode) {
+            runOnUiThread(() -> {
+                String norm = normalizeLangCode(langCode);
+                if (!TextUtils.isEmpty(norm)) {
+                    alwaysTranslateLanguages.add(norm);
+                    neverTranslateLanguages.remove(norm);
+                    saveTranslateListsToPrefs();
+                    Toast.makeText(MainActivity.this, "Always translate " + getShortLanguageName(norm), Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void addNeverTranslateSite(final String siteHost) {
+            runOnUiThread(() -> {
+                String clean = resolveEffectiveHost(siteHost);
+                if (!TextUtils.isEmpty(clean)) {
+                    neverTranslateSites.add(clean);
+                    setSiteAutoTranslate(clean, false);
+                    saveTranslateListsToPrefs();
+                    Toast.makeText(MainActivity.this, "Never translate " + clean, Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openTranslateTargetPicker() {
+            runOnUiThread(() -> showQuickTargetLanguagePicker(true));
+        }
+
+        @JavascriptInterface
+        public void openTranslateSettingsFromBar() {
+            runOnUiThread(() -> {
+                returnToMenuOnClose = false;
+                showTranslateSettingsDialog();
             });
         }
 
@@ -14193,38 +14887,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     }
 
     private String fetchGoogleTranslation(String text, String targetLang) {
-        HttpURLConnection conn = null;
-        try {
-            String encoded = URLEncoder.encode(text, "UTF-8");
-            String apiUrl = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl="
-                    + targetLang + "&dt=t&q=" + encoded;
-            conn = (HttpURLConnection) new URL(apiUrl).openConnection();
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(7000);
-            conn.setReadTimeout(7000);
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0");
-
-            StringBuilder sb = new StringBuilder();
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = br.readLine()) != null) sb.append(line);
-            }
-
-            JSONArray root = new JSONArray(sb.toString());
-            JSONArray segments = root.getJSONArray(0);
-            StringBuilder out = new StringBuilder();
-            for (int i = 0; i < segments.length(); i++) {
-                JSONArray seg = segments.optJSONArray(i);
-                if (seg != null && seg.length() > 0 && !seg.isNull(0)) {
-                    out.append(seg.getString(0));
-                }
-            }
-            return out.toString();
-        } catch (Exception e) {
-            return "Translation error (check internet connection).";
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
+        String res = fetchGoogleTranslationRaw(text, targetLang);
+        return res != null ? res : "Translation error (check internet connection).";
     }
 
     private void showDownloadProgressStrip(String text, int progress, boolean indeterminate, boolean showOpenBtn) {
