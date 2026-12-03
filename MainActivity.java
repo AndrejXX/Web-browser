@@ -361,6 +361,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private boolean globalBackgroundPlay = true;
     private String translateTargetLang = "hr";
     private boolean restoreLastSession = true;
+    private boolean saveBrowsingHistory = true;
+    private boolean autoClearHistoryOnExit = false;
     private String customHomeUrl = BUILTIN_HOME_URL;
     private boolean isFullScreenMode = false;
     private boolean isOneHandMode = false;
@@ -673,6 +675,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         globalBackgroundPlay = prefs.getBoolean("global_bg_play", true);
         translateTargetLang = prefs.getString("translate_target_lang", "hr");
         restoreLastSession = prefs.getBoolean("startup_restore_session", true);
+        saveBrowsingHistory = prefs.getBoolean("save_browsing_history", true);
+        autoClearHistoryOnExit = prefs.getBoolean("auto_clear_history_on_exit", false);
         customHomeUrl = prefs.getString("custom_home_url", BUILTIN_HOME_URL);
         autoHideBottomBar = prefs.getBoolean("auto_hide_bottom_bar", false);
         edgeGesturesEnabled = prefs.getBoolean("edge_gestures_enabled", true);
@@ -950,6 +954,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         TimerForegroundService.setUiListener(null);
         if (timerTts != null) {
             try { timerTts.stop(); timerTts.shutdown(); } catch (Exception ignored) {}
+        }
+        if (autoClearHistoryOnExit) {
+            cachedHistoryArray = new JSONArray();
+            prefs.edit().putString("history_v1", "[]").commit();
         }
         saveSessionState();
         bgExecutor.shutdownNow();
@@ -7234,7 +7242,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     }
 
     private void recordHistory(String title, String url) {
-        if (TextUtils.isEmpty(url) || url.startsWith("file://")) return;
+        if (!saveBrowsingHistory || TextUtils.isEmpty(url) || url.startsWith("file://")) return;
         if (dismissedAutocompleteUrls.remove(url)) {
             saveDismissedAutocomplete();
         }
@@ -7255,44 +7263,93 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     }
 
     private void showHistoryDialog() {
-        JSONArray arr = getHistoryArray();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setBackground(bottomSheetBg());
         box.setPadding(dp(14), dp(14), dp(14), dp(14));
 
-        TextView hdr = new TextView(this);
-        hdr.setText("HISTORY (" + arr.length() + ")");
+        final TextView hdr = new TextView(this);
+        hdr.setText("HISTORY (" + getHistoryArray().length() + ")");
         hdr.setTextColor(cPrimary());
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        hdr.setPadding(0, 0, 0, dp(10));
+        hdr.setPadding(0, 0, 0, dp(8));
         box.addView(hdr);
 
-        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+        // Search input row with clear button
+        LinearLayout searchRow = new LinearLayout(this);
+        searchRow.setOrientation(LinearLayout.HORIZONTAL);
+        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        searchRow.setPadding(0, 0, 0, dp(8));
 
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout list = new LinearLayout(this);
+        final EditText etSearch = styledDialogInput("🔍 Search history (title or URL)...", "", false);
+        searchRow.addView(etSearch, new LinearLayout.LayoutParams(0, dp(38), 1f));
+
+        final TextView btnClearSearch = makeBarButton("×", 16f, cMuted());
+        btnClearSearch.setVisibility(View.GONE);
+        btnClearSearch.setOnClickListener(v -> etSearch.setText(""));
+        searchRow.addView(btnClearSearch, new LinearLayout.LayoutParams(dp(32), dp(36)));
+        box.addView(searchRow);
+
+        final AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        final ScrollView scroll = new ScrollView(this);
+        final LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
 
-        if (arr.length() == 0) {
-            TextView empty = new TextView(this);
-            empty.setText("Browsing history is empty.");
-            empty.setTextColor(cMuted());
-            empty.setPadding(dp(6), dp(16), dp(6), dp(16));
-            list.addView(empty);
-        } else {
-            int limit = Math.max(0, arr.length() - 120);
-            for (int i = arr.length() - 1; i >= limit; i--) {
+        final SimpleDateFormat df = new SimpleDateFormat("dd.MM HH:mm", Locale.getDefault());
+        final Runnable[] renderHistoryList = new Runnable[1];
+
+        // History recording & auto-delete switches
+        addSwitchRow(box, "Save browsing history", saveBrowsingHistory, checked -> {
+            saveBrowsingHistory = checked;
+            prefs.edit().putBoolean("save_browsing_history", checked).apply();
+            if (!checked) {
+                saveHistoryArray(new JSONArray());
+                Toast.makeText(this, "History recording OFF & history cleared", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "History recording ON", Toast.LENGTH_SHORT).show();
+            }
+            if (renderHistoryList[0] != null) renderHistoryList[0].run();
+        });
+
+        addSwitchRow(box, "Auto-clear history on exit", autoClearHistoryOnExit, checked -> {
+            autoClearHistoryOnExit = checked;
+            prefs.edit().putBoolean("auto_clear_history_on_exit", checked).apply();
+            Toast.makeText(this, checked ? "History will clear when closing browser" : "Auto-clear on exit OFF", Toast.LENGTH_SHORT).show();
+        });
+
+        renderHistoryList[0] = () -> {
+            JSONArray arr = getHistoryArray();
+            String q = etSearch.getText() != null ? etSearch.getText().toString().trim().toLowerCase(Locale.ROOT) : "";
+            btnClearSearch.setVisibility(q.isEmpty() ? View.GONE : View.VISIBLE);
+            list.removeAllViews();
+
+            int shown = 0;
+            int minIdx = q.isEmpty() ? Math.max(0, arr.length() - 150) : 0;
+            for (int i = arr.length() - 1; i >= minIdx; i--) {
+                final int origIdx = i;
                 JSONObject o = arr.optJSONObject(i);
                 if (o == null) continue;
                 final String t = o.optString("title", "Page");
                 final String u = o.optString("url", "");
+                long ts = o.optLong("visitedAt", 0L);
+
+                if (!q.isEmpty()) {
+                    if (!t.toLowerCase(Locale.ROOT).contains(q) && !u.toLowerCase(Locale.ROOT).contains(q)) {
+                        continue;
+                    }
+                }
+                shown++;
 
                 LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.VERTICAL);
-                row.setPadding(dp(10), dp(8), dp(10), dp(8));
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(10), dp(8), dp(6), dp(8));
                 row.setBackground(pillBg(cBg(), cBorder(), 1, 10));
+
+                LinearLayout infoCol = new LinearLayout(this);
+                infoCol.setOrientation(LinearLayout.VERTICAL);
 
                 TextView tvT = new TextView(this);
                 tvT.setText(t);
@@ -7303,14 +7360,31 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 tvT.setEllipsize(TextUtils.TruncateAt.END);
 
                 TextView tvU = new TextView(this);
-                tvU.setText(u);
+                tvU.setText((ts > 0 ? (df.format(new Date(ts)) + "  •  ") : "") + u);
                 tvU.setTextColor(cMuted());
                 tvU.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
                 tvU.setSingleLine(true);
                 tvU.setEllipsize(TextUtils.TruncateAt.END);
 
-                row.addView(tvT);
-                row.addView(tvU);
+                infoCol.addView(tvT);
+                infoCol.addView(tvU);
+                row.addView(infoCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView delItemBtn = makeBarButton("×", 17f, cDanger());
+                delItemBtn.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
+                delItemBtn.setOnClickListener(v -> {
+                    JSONArray curArr = getHistoryArray();
+                    JSONArray nextArr = new JSONArray();
+                    for (int k = 0; k < curArr.length(); k++) {
+                        if (k != origIdx) nextArr.put(curArr.opt(k));
+                    }
+                    saveHistoryArray(nextArr);
+                    renderHistoryList[0].run();
+                });
+                LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(30), dp(30));
+                dLp.setMargins(dp(8), 0, 0, 0);
+                row.addView(delItemBtn, dLp);
+
                 row.setOnClickListener(v -> {
                     returnToMenuOnClose = false;
                     dialog.dismiss();
@@ -7318,10 +7392,29 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 });
                 list.addView(row, marginBottom(dp(5)));
             }
-        }
 
+            hdr.setText(q.isEmpty() ? ("HISTORY (" + arr.length() + ")") : ("HISTORY (" + shown + " / " + arr.length() + ")"));
+
+            if (shown == 0) {
+                TextView empty = new TextView(this);
+                empty.setText(q.isEmpty() ? "Browsing history is empty." : "No matching history entries.");
+                empty.setTextColor(cMuted());
+                empty.setPadding(dp(6), dp(16), dp(6), dp(16));
+                list.addView(empty);
+            }
+        };
+
+        etSearch.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                renderHistoryList[0].run();
+            }
+        });
+
+        renderHistoryList[0].run();
         scroll.addView(list);
-        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300)));
+        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(250)));
 
         LinearLayout footer = new LinearLayout(this);
         footer.setOrientation(LinearLayout.HORIZONTAL);
@@ -7331,7 +7424,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         btnClear.setOnClickListener(v -> {
             saveHistoryArray(new JSONArray());
             Toast.makeText(this, "History cleared", Toast.LENGTH_SHORT).show();
-            closeSubDialogToMenuIfNeeded(dialog);
+            renderHistoryList[0].run();
         });
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(38), 1f);
         clp.setMargins(0, 0, dp(6), 0);
