@@ -4,12 +4,14 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -155,7 +157,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             "s.id='__hud_pre_dark';" +
             "s.textContent='html{background-color:'+bg+'!important;}body{background-color:'+bg+'!important;opacity:0!important;}';" +
             "(document.head||document.documentElement).appendChild(s);" +
-            "setTimeout(function(){try{if(window.__hudRevealDark){window.__hudRevealDark();}else{var e=document.getElementById('__hud_pre_dark');if(e)e.remove();}}catch(ex){}},260);" +
+            "setTimeout(function(){try{if(window.__hudRevealDark){window.__hudRevealDark();}else{var e=document.getElementById('__hud_pre_dark');if(e)e.remove();}}catch(ex){}},850);" +
             "}" +
             "}catch(e){}" +
             "})();";
@@ -497,6 +499,25 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private String pendingDlReferer = "";
     private String pendingDlMime = "*/*";
     private String pendingDlFileName = "download";
+    private BroadcastReceiver downloadCompleteReceiver;
+    private final Map<Long, String> activeDownloadNames = new ConcurrentHashMap<>();
+    private final Map<Long, String> activeDownloadMimes = new ConcurrentHashMap<>();
+    private LinearLayout downloadProgressBanner;
+    private TextView downloadProgressText;
+    private ProgressBar downloadProgressBar;
+    private TextView downloadOpenBtn;
+    private long lastCompletedDownloadId = -1L;
+    private String lastCompletedDownloadMime = "*/*";
+    private Runnable hideDownloadBannerRunnable;
+    private final Runnable downloadProgressPollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            pollActiveDownloadsProgress();
+            if (!activeDownloadNames.isEmpty() && !isFinishing() && !isDestroyed()) {
+                uiHandler.postDelayed(this, 650L);
+            }
+        }
+    };
 
     private interface OnWebScrollListener {
         void onScrollDelta(int scrollY, int dy);
@@ -539,6 +560,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         String originalUrlBeforeTranslate = null;
         boolean hudInjectedForLoad = false;
         boolean hasDocStartScript = false;
+        boolean isReloading = false;
         String openerTabId = null;
         String lastClearUrlResult = null;
         long lastClearUrlAtMs = 0L;
@@ -687,6 +709,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         // Load precompiled ad-filter cache immediately (<15ms) so first page load has full rules
         loadCompiledAdFilterCacheSync();
         rebuildAdFilterIndexAsync(this::pushCosmeticCssToOpenTabs);
+        registerDownloadCompleteReceiver();
         uiHandler.postDelayed(this::maybeAutoUpdateAdFilters, 9000L);
 
         TimerForegroundService.sAppInForeground = true;
@@ -901,31 +924,21 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             if (audioManager == null) {
                 audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
             }
-            if (audioManager == null) return;
-            audioManager.setMode(AudioManager.MODE_NORMAL);
-            setVolumeControlStream(AudioManager.STREAM_MUSIC);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (mediaAudioFocusRequest == null) {
-                    AudioAttributes attrs = new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                            .build();
-                    mediaAudioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                            .setAudioAttributes(attrs)
-                            .setWillPauseWhenDucked(false)
-                            .setAcceptsDelayedFocusGain(true)
-                            .setOnAudioFocusChangeListener(focusChange -> {})
-                            .build();
-                }
-                audioManager.requestAudioFocus(mediaAudioFocusRequest);
-            } else {
-                audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+            if (audioManager != null) {
+                audioManager.setMode(AudioManager.MODE_NORMAL);
             }
+            setVolumeControlStream(AudioManager.STREAM_MUSIC);
         } catch (Exception ignored) {}
     }
 
     @Override
     protected void onDestroy() {
+        uiHandler.removeCallbacks(downloadProgressPollRunnable);
+        if (hideDownloadBannerRunnable != null) uiHandler.removeCallbacks(hideDownloadBannerRunnable);
+        if (downloadCompleteReceiver != null) {
+            try { unregisterReceiver(downloadCompleteReceiver); } catch (Exception ignored) {}
+            downloadCompleteReceiver = null;
+        }
         releaseVideoPlaybackKeepAlive();
         try {
             if (audioManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && mediaAudioFocusRequest != null) {
@@ -1340,6 +1353,52 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
+        // 2b. Compact Dark Download Progress & Completion Strip above Bottom Address Bar
+        downloadProgressBanner = new LinearLayout(this);
+        downloadProgressBanner.setOrientation(LinearLayout.VERTICAL);
+        downloadProgressBanner.setPadding(dp(12), dp(6), dp(10), dp(6));
+        downloadProgressBanner.setVisibility(View.GONE);
+
+        LinearLayout dlTopRow = new LinearLayout(this);
+        dlTopRow.setOrientation(LinearLayout.HORIZONTAL);
+        dlTopRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        downloadProgressText = new TextView(this);
+        downloadProgressText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        downloadProgressText.setTypeface(Typeface.DEFAULT_BOLD);
+        downloadProgressText.setSingleLine(true);
+        downloadProgressText.setEllipsize(TextUtils.TruncateAt.END);
+        dlTopRow.addView(downloadProgressText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        downloadOpenBtn = makeBarButton("Open", 11.5f, Color.parseColor("#38bdf8"));
+        downloadOpenBtn.setPadding(dp(10), dp(4), dp(10), dp(4));
+        downloadOpenBtn.setVisibility(View.GONE);
+        downloadOpenBtn.setOnClickListener(v -> {
+            if (downloadProgressBanner != null) downloadProgressBanner.setVisibility(View.GONE);
+            openCompletedDownloadById(lastCompletedDownloadId, lastCompletedDownloadMime);
+        });
+        dlTopRow.addView(downloadOpenBtn);
+
+        TextView dlDismissBtn = makeBarButton("×", 16f, cMuted());
+        dlDismissBtn.setPadding(dp(8), dp(2), dp(4), dp(2));
+        dlDismissBtn.setOnClickListener(v -> {
+            if (downloadProgressBanner != null) downloadProgressBanner.setVisibility(View.GONE);
+        });
+        dlTopRow.addView(dlDismissBtn);
+
+        downloadProgressBanner.addView(dlTopRow);
+
+        downloadProgressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        downloadProgressBar.setMax(100);
+        downloadProgressBar.setProgress(0);
+        LinearLayout.LayoutParams dpbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
+        dpbLp.topMargin = dp(4);
+        downloadProgressBanner.addView(downloadProgressBar, dpbLp);
+
+        rootLayout.addView(downloadProgressBanner, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
         // 3. Progress Bar above Bottom Address Bar
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(100);
@@ -1406,7 +1465,11 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         btnRefresh = makeBarButton("↻", 16f, cText());
         btnRefresh.setOnClickListener(v -> {
             BrowserTab t = getCurrentTab();
-            if (t != null && t.webView != null) t.webView.reload();
+            if (t != null && t.webView != null) {
+                t.isReloading = true;
+                if (!TextUtils.isEmpty(t.url) && !BUILTIN_HOME_URL.equals(t.url)) showPageDarkCover(t.url);
+                t.webView.reload();
+            }
         });
 
         btnHome = makeBarButton("⌂", 17, cText());
@@ -3013,6 +3076,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                         if (pullDownOpensRefresh) {
                             BrowserTab tUp = getCurrentTab();
                             if (tUp != null && tUp.webView != null) {
+                                tUp.isReloading = true;
+                                if (!TextUtils.isEmpty(tUp.url) && !BUILTIN_HOME_URL.equals(tUp.url)) showPageDarkCover(tUp.url);
                                 tUp.webView.reload();
                                 Toast.makeText(this, "↻ Refreshing...", Toast.LENGTH_SHORT).show();
                             }
@@ -3423,7 +3488,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         pageCoverView.setBackgroundColor(useStylerCover ? parseHexColorSafe(stylerBg, cBg()) : cBg());
         pageCoverView.setVisibility(View.VISIBLE);
 
-        long maxWaitMs = isSiteJsEnabled(host) ? 240L : 100L;
+        long maxWaitMs = isSiteJsEnabled(host) ? 950L : 260L;
         hideCoverRunnable = () -> {
             if (pageCoverView != null) pageCoverView.setVisibility(View.GONE);
             hideCoverRunnable = null;
@@ -3829,8 +3894,11 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     String activeCss = getActiveStylusCssForHost(finHost);
                     if (!TextUtils.isEmpty(activeCss)) {
                         applyStylusCssToTab(tab, activeCss);
+                    } else if (isSiteJsEnabled(finHost)) {
+                        view.evaluateJavascript("if(window.__hudRefreshDark){window.__hudRefreshDark();}", null);
                     }
-                    if (tab == getCurrentTab()) hidePageDarkCover(0L);
+                    tab.isReloading = false;
+                    if (tab == getCurrentTab()) hidePageDarkCover(48L);
                     if (extIpWhoisEnabled && !TextUtils.isEmpty(finHost) && toolbarOrder.contains("ip_whois")) {
                         lookupServerGeoAsync(finHost);
                     }
@@ -7839,7 +7907,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
         AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
 
-        Button btnDefault = makePillActionButton("↓ Save to Downloads", cPrimary(), cOnPrimary());
+        Button btnDefault = makePillActionButton("↓ Save to Downloads", cSurfaceAlt(), Color.parseColor("#38bdf8"));
+        btnDefault.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 20));
         btnDefault.setOnClickListener(v -> {
             String finalName = etName.getText().toString().trim();
             if (TextUtils.isEmpty(finalName)) finalName = suggestedName;
@@ -7927,8 +7996,13 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
             if (dm != null) {
                 long dmId = dm.enqueue(req);
+                activeDownloadNames.put(dmId, fileName);
+                activeDownloadMimes.put(dmId, TextUtils.isEmpty(mimeType) ? "*/*" : mimeType);
                 recordDownloadEntry(fileName, url, mimeType, dmId, "", "");
+                showDownloadProgressStrip("⬇ " + fileName + "  •  0%", 0, true, false);
                 Toast.makeText(this, "Downloading: " + fileName, Toast.LENGTH_SHORT).show();
+                uiHandler.removeCallbacks(downloadProgressPollRunnable);
+                uiHandler.postDelayed(downloadProgressPollRunnable, 450L);
             }
         } catch (Exception e) {
             Toast.makeText(this, "Download failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
@@ -10847,6 +10921,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 o.put("desktopMode", UA_MODE_DESKTOP.equals(getEffectiveUaMode(eff)));
                 o.put("backgroundPlay", globalBackgroundPlay);
                 o.put("blockEmbeds", isSiteBlockEmbeds(eff));
+                o.put("darkenSocialEmbeds", true);
                 o.put("targetLang", translateTargetLang);
                 o.put("blockedSelectors", getSiteBlockedSelectors(eff));
                 o.put("adFilterCss", getCosmeticCssForHost(eff));
@@ -10867,7 +10942,11 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         public void onDarkReady() {
             runOnUiThread(() -> {
                 if (tab == getCurrentTab()) {
-                    hidePageDarkCover(0L);
+                    boolean stillLoading = tab.isReloading
+                            || (tab.webView != null && tab.webView.getProgress() < 85);
+                    if (!stillLoading) {
+                        hidePageDarkCover(24L);
+                    }
                 }
             });
         }
@@ -13331,4 +13410,145 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             if (conn != null) conn.disconnect();
         }
     }
+
+    private void showDownloadProgressStrip(String text, int progress, boolean indeterminate, boolean showOpenBtn) {
+        if (downloadProgressBanner == null || downloadProgressText == null || downloadProgressBar == null) return;
+        if (hideDownloadBannerRunnable != null) {
+            uiHandler.removeCallbacks(hideDownloadBannerRunnable);
+            hideDownloadBannerRunnable = null;
+        }
+        downloadProgressBanner.setBackgroundColor(cSurface());
+        downloadProgressText.setTextColor(showOpenBtn ? Color.parseColor("#38bdf8") : cText());
+        downloadProgressText.setText(text);
+        downloadProgressBar.setVisibility(showOpenBtn ? View.GONE : View.VISIBLE);
+        downloadProgressBar.setIndeterminate(indeterminate);
+        if (!indeterminate) {
+            downloadProgressBar.setProgress(Math.max(0, Math.min(100, progress)));
+        }
+        if (downloadOpenBtn != null) {
+            downloadOpenBtn.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+            downloadOpenBtn.setVisibility(showOpenBtn ? View.VISIBLE : View.GONE);
+        }
+        downloadProgressBanner.setVisibility(View.VISIBLE);
+    }
+
+    private void openCompletedDownloadById(long dmId, String mime) {
+        if (dmId <= 0) {
+            showDownloadsDialog();
+            return;
+        }
+        try {
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            Uri u = dm != null ? dm.getUriForDownloadedFile(dmId) : null;
+            if (u != null) {
+                Intent viewInt = new Intent(Intent.ACTION_VIEW);
+                viewInt.setDataAndType(u, TextUtils.isEmpty(mime) ? "*/*" : mime);
+                viewInt.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(viewInt, "Open file..."));
+                return;
+            }
+        } catch (Exception ignored) {}
+        showDownloadsDialog();
+    }
+
+    private void registerDownloadCompleteReceiver() {
+        if (downloadCompleteReceiver != null) return;
+        downloadCompleteReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null || !DownloadManager.ACTION_DOWNLOAD_COMPLETE.equals(intent.getAction())) return;
+                long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L);
+                if (id <= 0) return;
+                String fname = activeDownloadNames.remove(id);
+                String mime = activeDownloadMimes.remove(id);
+                if (TextUtils.isEmpty(fname)) fname = "File";
+                if (TextUtils.isEmpty(mime)) mime = "*/*";
+                boolean ok = true;
+                DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                if (dm != null) {
+                    try (Cursor c = dm.query(new DownloadManager.Query().setFilterById(id))) {
+                        if (c != null && c.moveToFirst()) {
+                            int stIdx = c.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                            if (stIdx >= 0 && c.getInt(stIdx) == DownloadManager.STATUS_FAILED) {
+                                ok = false;
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
+                if (ok) {
+                    lastCompletedDownloadId = id;
+                    lastCompletedDownloadMime = mime;
+                    showDownloadProgressStrip("✓ Download completed: " + fname, 100, false, true);
+                    Toast.makeText(MainActivity.this, "✓ Download completed: " + fname, Toast.LENGTH_LONG).show();
+                    hideDownloadBannerRunnable = () -> {
+                        if (downloadProgressBanner != null && activeDownloadNames.isEmpty()) {
+                            downloadProgressBanner.setVisibility(View.GONE);
+                        }
+                    };
+                    uiHandler.postDelayed(hideDownloadBannerRunnable, 8000L);
+                } else {
+                    if (downloadProgressBanner != null && activeDownloadNames.isEmpty()) {
+                        downloadProgressBanner.setVisibility(View.GONE);
+                    }
+                    Toast.makeText(MainActivity.this, "✕ Download failed: " + fname, Toast.LENGTH_LONG).show();
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(downloadCompleteReceiver, filter, Context.RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(downloadCompleteReceiver, filter);
+        }
+    }
+
+    private void pollActiveDownloadsProgress() {
+        if (activeDownloadNames.isEmpty()) return;
+        DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+        if (dm == null) return;
+        for (Map.Entry<Long, String> entry : activeDownloadNames.entrySet()) {
+            long id = entry.getKey();
+            String fname = entry.getValue();
+            String mime = activeDownloadMimes.get(id);
+            try (Cursor c = dm.query(new DownloadManager.Query().setFilterById(id))) {
+                if (c != null && c.moveToFirst()) {
+                    int stIdx = c.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                    int soFarIdx = c.getColumnIndex(DownloadManager.COLUMN_BYTES_SO_FAR);
+                    int totalIdx = c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES);
+                    int status = stIdx >= 0 ? c.getInt(stIdx) : -1;
+                    long soFar = soFarIdx >= 0 ? c.getLong(soFarIdx) : 0L;
+                    long total = totalIdx >= 0 ? c.getLong(totalIdx) : -1L;
+                    int pct = total > 0 ? (int) Math.min(100, (soFar * 100L) / total) : 0;
+
+                    if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                        activeDownloadNames.remove(id);
+                        activeDownloadMimes.remove(id);
+                        lastCompletedDownloadId = id;
+                        lastCompletedDownloadMime = TextUtils.isEmpty(mime) ? "*/*" : mime;
+                        showDownloadProgressStrip("✓ Download completed: " + fname, 100, false, true);
+                        Toast.makeText(MainActivity.this, "✓ Download completed: " + fname, Toast.LENGTH_LONG).show();
+                        hideDownloadBannerRunnable = () -> {
+                            if (downloadProgressBanner != null && activeDownloadNames.isEmpty()) {
+                                downloadProgressBanner.setVisibility(View.GONE);
+                            }
+                        };
+                        uiHandler.postDelayed(hideDownloadBannerRunnable, 8000L);
+                    } else if (status == DownloadManager.STATUS_FAILED) {
+                        activeDownloadNames.remove(id);
+                        activeDownloadMimes.remove(id);
+                        if (downloadProgressBanner != null && activeDownloadNames.isEmpty()) {
+                            downloadProgressBanner.setVisibility(View.GONE);
+                        }
+                        Toast.makeText(MainActivity.this, "✕ Download failed: " + fname, Toast.LENGTH_LONG).show();
+                    } else {
+                        String szInfo = total > 0
+                                ? (pct + "%  (" + formatBytesReadable(soFar) + " / " + formatBytesReadable(total) + ")")
+                                : formatBytesReadable(soFar);
+                        showDownloadProgressStrip("⬇ " + fname + "  •  " + szInfo, pct, total <= 0, false);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
 }

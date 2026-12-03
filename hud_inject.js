@@ -16,6 +16,20 @@
     try { return window.self !== window.top; } catch (e) { return true; }
   })();
 
+  if (isSubFrame && typeof document.open === 'function' && !document.open.__hudWrapped) {
+    const origDocOpen = document.open;
+    document.open = function() {
+      const res = origDocOpen.apply(this, arguments);
+      setTimeout(function() {
+        try {
+          if (typeof window.__hudRefreshDark === 'function') window.__hudRefreshDark();
+        } catch (e) {}
+      }, 20);
+      return res;
+    };
+    document.open.__hudWrapped = true;
+  }
+
   // Track Web Audio API contexts so players routing audio via AudioContext never stay suspended
   const __hudAudioContexts = [];
   try {
@@ -729,6 +743,9 @@
             harvestVideoElementSources(video);
             unmuteVideoIfNotUserMuted(video);
           }, true);
+          video.addEventListener('canplay', function() {
+            unmuteVideoIfNotUserMuted(video);
+          }, true);
           video.addEventListener('volumechange', function() {
             if (video.dataset && video.dataset.hudSettingAudio === '1') return;
             if (video.dataset && video.dataset.hudUserMuted === '1') return;
@@ -1341,6 +1358,7 @@
       try {
         const idoc = el.contentDocument;
         if (idoc && idoc.body) {
+          el.setAttribute('data-hud-same-origin-frame', '1');
           ensureBaseDarkStyleInDoc(idoc);
           const ipre = idoc.getElementById('__hud_pre_dark');
           if (ipre) ipre.remove();
@@ -1804,8 +1822,39 @@
     }
   };
 
-  if (cfg.forceDark && !isInternal) {
-    window.__hudSetForceDark(true, cfg.forceDarkSmart !== false);
+  const isSocialOrPollHost = /(^|\.)(twitter\.com|x\.com|twimg\.com|instagram\.com|cdninstagram\.com|anketa|poll)$/i.test(host)
+    || /anketa|poll/i.test(location.pathname || '');
+  const shouldForceDarkHere = (cfg.forceDark || (isSubFrame && isSocialOrPollHost && cfg.darkenSocialEmbeds !== false)) && !isInternal;
+
+  if (!isInternal && !isSubFrame && cfg.forceDark && cfg.darkenSocialEmbeds !== false) {
+    const embedDarkCss = document.createElement('style');
+    embedDarkCss.id = '__hud_social_embed_dark';
+    embedDarkCss.textContent = [
+      'iframe[src*="twitter.com"]:not([data-hud-same-origin-frame="1"])',
+      'iframe[src*="x.com"]:not([data-hud-same-origin-frame="1"])',
+      'iframe[src*="instagram.com"]:not([data-hud-same-origin-frame="1"])',
+      'iframe[src*="anketa" i]:not([data-hud-same-origin-frame="1"])',
+      'iframe[src*="poll" i]:not([data-hud-same-origin-frame="1"])',
+      'iframe[id*="anketa" i]:not([data-hud-same-origin-frame="1"])',
+      'iframe[class*="anketa" i]:not([data-hud-same-origin-frame="1"])',
+      'iframe[id*="poll" i]:not([data-hud-same-origin-frame="1"])',
+      'iframe[class*="poll" i]:not([data-hud-same-origin-frame="1"])'
+    ].join(', ') + ' { color-scheme: dark !important; background-color: #16181c !important; filter: invert(0.91) hue-rotate(180deg) contrast(0.95) !important; }\n' +
+    [
+      'blockquote.twitter-tweet',
+      'blockquote.instagram-media',
+      '.twitter-tweet-rendered',
+      '.instagram-media-rendered',
+      '[id*="anketa" i]',
+      '[class*="anketa" i]',
+      '[id*="poll" i]',
+      '[class*="poll" i]'
+    ].join(', ') + ' { color-scheme: dark !important; background-color: #16181c !important; color: #dde1e6 !important; border-color: #2c313a !important; }';
+    (document.head || document.documentElement).appendChild(embedDarkCss);
+  }
+
+  if (shouldForceDarkHere) {
+    window.__hudSetForceDark(true, isSocialOrPollHost ? false : (cfg.forceDarkSmart !== false));
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', function() {
         if (hudBlockEmbeds && document.body) {
@@ -1822,6 +1871,10 @@
         if (hudBlockEmbeds && document.body) sweepBlockedEmbeds(document.body);
         if (hudDarkApplied && document.body) bumpDarkGenAndRescan(14, true);
       }, 650);
+      if (isSubFrame || isSocialOrPollHost) {
+        setTimeout(function() { if (hudDarkApplied && document.body) bumpDarkGenAndRescan(20, true); }, 1400);
+        setTimeout(function() { if (hudDarkApplied && document.body) bumpDarkGenAndRescan(20, true); }, 3000);
+      }
     }, { once: true });
   } else {
     removePreDarkShield();
@@ -2379,13 +2432,13 @@
   let pickerActive = false;
   let pickedEl = null;
   let pickerHistoryStack = [];
+  let pickerShield = null;
   let pickerBox = null;
   let pickerBar = null;
   let pickerCss = null;
   let pickerTouchX = 0;
   let pickerTouchY = 0;
   let pickerTouchMoved = false;
-  let pickerHandledTouchAt = 0;
 
   function updatePickerHighlight() {
     if (!pickerBox) return;
@@ -2440,8 +2493,10 @@
   function pickElementAt(clientX, clientY) {
     if (!pickerActive) return;
     pickerHistoryStack = [];
+    if (pickerShield) pickerShield.style.display = 'none';
     const appletHit = findAppletAtPoint(clientX, clientY);
     if (appletHit) {
+      if (pickerShield) pickerShield.style.display = 'block';
       pickedEl = appletHit;
       updatePickerHighlight();
       return;
@@ -2450,58 +2505,11 @@
     try {
       hit = document.elementFromPoint(clientX, clientY);
     } catch (e) {}
+    if (pickerShield) pickerShield.style.display = 'block';
     if (hit && !isHudOwnEl(hit) && hit !== document.body && hit !== document.documentElement) {
       pickedEl = hit;
       updatePickerHighlight();
     }
-  }
-
-  function isInsidePickerBar(target) {
-    return Boolean(pickerBar && target && (target === pickerBar || pickerBar.contains(target)));
-  }
-
-  function onPickerTouchStart(e) {
-    if (!pickerActive || isInsidePickerBar(e.target)) return;
-    if (e.touches && e.touches.length === 1) {
-      pickerTouchX = e.touches[0].clientX;
-      pickerTouchY = e.touches[0].clientY;
-      pickerTouchMoved = false;
-    }
-  }
-
-  function onPickerTouchMove(e) {
-    if (!pickerActive || !e.touches || e.touches.length !== 1) return;
-    const dx = Math.abs(e.touches[0].clientX - pickerTouchX);
-    const dy = Math.abs(e.touches[0].clientY - pickerTouchY);
-    if (dx > 12 || dy > 12) pickerTouchMoved = true;
-  }
-
-  function onPickerTouchEnd(e) {
-    if (!pickerActive || isInsidePickerBar(e.target)) return;
-    if (pickerTouchMoved) return;
-    if (e.changedTouches && e.changedTouches.length > 0) {
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-      pickerHandledTouchAt = Date.now();
-      pickElementAt(e.changedTouches[0].clientX, e.changedTouches[0].clientY);
-    }
-  }
-
-  function onPickerBlockSyntheticEvent(e) {
-    if (!pickerActive || isInsidePickerBar(e.target)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.stopImmediatePropagation();
-  }
-
-  function onPickerClick(e) {
-    if (!pickerActive || isInsidePickerBar(e.target)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.stopImmediatePropagation();
-    if (Date.now() - pickerHandledTouchAt < 500) return;
-    pickElementAt(e.clientX, e.clientY);
   }
 
   function onPickerScroll() {
@@ -2512,16 +2520,9 @@
     pickerActive = false;
     pickedEl = null;
     pickerHistoryStack = [];
-    window.removeEventListener('touchstart', onPickerTouchStart, true);
-    window.removeEventListener('touchmove', onPickerTouchMove, true);
-    window.removeEventListener('touchend', onPickerTouchEnd, true);
-    window.removeEventListener('pointerdown', onPickerBlockSyntheticEvent, true);
-    window.removeEventListener('pointerup', onPickerBlockSyntheticEvent, true);
-    window.removeEventListener('mousedown', onPickerBlockSyntheticEvent, true);
-    window.removeEventListener('mouseup', onPickerBlockSyntheticEvent, true);
-    window.removeEventListener('click', onPickerClick, true);
     window.removeEventListener('scroll', onPickerScroll, true);
     if (pickerCss) { pickerCss.remove(); pickerCss = null; }
+    if (pickerShield) { pickerShield.remove(); pickerShield = null; }
     if (pickerBox) { pickerBox.remove(); pickerBox = null; }
     if (pickerBar) { pickerBar.remove(); pickerBar = null; }
   };
@@ -2537,16 +2538,48 @@
     pickerCss.id = '__hud_picker_css';
     pickerCss.textContent =
       'iframe, embed, object, applet, video, canvas {' +
-      ' pointer-events: none !important;' +
       ' outline: 1px dashed rgba(239, 68, 68, 0.55) !important;' +
       '}';
     (document.head || document.documentElement).appendChild(pickerCss);
+
+    pickerShield = document.createElement('div');
+    pickerShield.id = '__hud_picker_shield';
+    pickerShield.style.cssText =
+      'position:fixed;inset:0;z-index:2147483645;background:transparent;touch-action:pan-y;';
+    pickerShield.addEventListener('touchstart', function(e) {
+      if (e.touches && e.touches.length === 1) {
+        pickerTouchX = e.touches[0].clientX;
+        pickerTouchY = e.touches[0].clientY;
+        pickerTouchMoved = false;
+      }
+    }, { passive: true });
+    pickerShield.addEventListener('touchmove', function(e) {
+      if (e.touches && e.touches.length === 1) {
+        if (Math.abs(e.touches[0].clientX - pickerTouchX) > 12 || Math.abs(e.touches[0].clientY - pickerTouchY) > 12) {
+          pickerTouchMoved = true;
+        }
+      }
+    }, { passive: true });
+    pickerShield.addEventListener('touchend', function(e) {
+      if (pickerTouchMoved) return;
+      if (e.changedTouches && e.changedTouches.length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        pickElementAt(e.changedTouches[0].clientX, e.changedTouches[0].clientY);
+      }
+    }, { passive: false });
+    pickerShield.addEventListener('click', function(e) {
+      e.preventDefault();
+      e.stopPropagation();
+      pickElementAt(e.clientX, e.clientY);
+    }, true);
+    document.documentElement.appendChild(pickerShield);
 
     pickerBox = document.createElement('div');
     pickerBox.id = '__hud_picker_box';
     pickerBox.style.cssText =
       'position:fixed;z-index:2147483646;pointer-events:none;display:none;' +
-      'border:2px solid #ef4444;background:rgba(239,68,68,0.22);border-radius:4px;box-sizing:border-box;';
+      'border:2.5px solid #ef4444;background:rgba(239,68,68,0.24);border-radius:4px;box-sizing:border-box;';
     document.documentElement.appendChild(pickerBox);
 
     pickerBar = document.createElement('div');
@@ -2631,14 +2664,6 @@
       window.__hudStopPicker();
     }, true);
 
-    window.addEventListener('touchstart', onPickerTouchStart, { capture: true, passive: true });
-    window.addEventListener('touchmove', onPickerTouchMove, { capture: true, passive: true });
-    window.addEventListener('touchend', onPickerTouchEnd, { capture: true, passive: false });
-    window.addEventListener('pointerdown', onPickerBlockSyntheticEvent, true);
-    window.addEventListener('pointerup', onPickerBlockSyntheticEvent, true);
-    window.addEventListener('mousedown', onPickerBlockSyntheticEvent, true);
-    window.addEventListener('mouseup', onPickerBlockSyntheticEvent, true);
-    window.addEventListener('click', onPickerClick, true);
     window.addEventListener('scroll', onPickerScroll, { capture: true, passive: true });
   };
 
