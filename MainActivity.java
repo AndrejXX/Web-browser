@@ -66,6 +66,7 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
+import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
@@ -185,7 +186,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             "bookmarks", "downloads", "offline_pages", "passwords", "reopen_tab",
             "force_dark", "auto_hide_bar", "edge_gestures", "pull_down_settings", "pull_down_refresh", "hide_google_ai", "font_size", "grid_icon_size", "block_embeds", "js_enabled",
             "save_offline", "download_video", "reader_mode", "export_pdf", "blocked_elements", "add_speed_dial",
-            "site_dark", "site_adblock", "site_embeds", "site_js", "site_autotrans",
+            "site_dark", "site_adblock", "site_embeds", "site_js", "site_autotrans", "site_clear_data",
             "ad_filters", "ad_whitelist", "bottom_bar_icons", "home_page",
             "restore_session", "dark_ui_theme", "cookie_killer", "popup_blocker",
             "bg_play", "ext_timer", "ext_ip_whois", "ext_clear_urls",
@@ -4750,6 +4751,87 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show();
     }
 
+    private void clearSiteCookiesAndCache(BrowserTab tab, String host) {
+        if (TextUtils.isEmpty(host)) {
+            Toast.makeText(this, "Open a website first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String cleanHost = host.toLowerCase(Locale.ROOT).replaceFirst("^www\\.", "");
+        List<String> origins = new ArrayList<>();
+        origins.add("https://" + cleanHost);
+        origins.add("https://www." + cleanHost);
+        origins.add("http://" + cleanHost);
+        origins.add("http://www." + cleanHost);
+        if (tab != null && !TextUtils.isEmpty(tab.url) && tab.url.startsWith("http")) {
+            try {
+                Uri u = Uri.parse(tab.url);
+                if (!TextUtils.isEmpty(u.getScheme()) && !TextUtils.isEmpty(u.getAuthority())) {
+                    String exactOrigin = u.getScheme() + "://" + u.getAuthority();
+                    if (!origins.contains(exactOrigin)) origins.add(exactOrigin);
+                }
+            } catch (Exception ignored) {}
+        }
+
+        // 1. Expire all cookies for this domain and its subdomains
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            Set<String> cookieNames = new HashSet<>();
+            for (String origin : origins) {
+                String rawCookies = cm.getCookie(origin);
+                if (!TextUtils.isEmpty(rawCookies)) {
+                    String[] parts = rawCookies.split(";");
+                    for (String part : parts) {
+                        int eq = part.indexOf('=');
+                        if (eq > 0) {
+                            String name = part.substring(0, eq).trim();
+                            if (!TextUtils.isEmpty(name)) cookieNames.add(name);
+                        }
+                    }
+                }
+            }
+            String[] domainAttrs = new String[]{ "", "; Domain=" + cleanHost, "; Domain=." + cleanHost, "; Domain=www." + cleanHost };
+            for (String origin : origins) {
+                for (String name : cookieNames) {
+                    for (String dAttr : domainAttrs) {
+                        cm.setCookie(origin, name + "=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/" + dAttr);
+                    }
+                }
+            }
+            cm.flush();
+        } catch (Exception ignored) {}
+
+        // 2. Delete WebStorage (localStorage / IndexedDB / WebSQL) for this domain's origins
+        try {
+            WebStorage ws = WebStorage.getInstance();
+            for (String origin : origins) {
+                ws.deleteOrigin(origin);
+                ws.deleteOrigin(origin + "/");
+            }
+        } catch (Exception ignored) {}
+
+        // 3. Clear site-level JS storage & WebView cache, then reload current site
+        if (tab != null && tab.webView != null) {
+            try {
+                tab.webView.clearCache(true);
+            } catch (Exception ignored) {}
+            String clearJs =
+                    "(function(){try{localStorage.clear();}catch(e){}" +
+                    "try{sessionStorage.clear();}catch(e){}" +
+                    "try{if(window.caches&&caches.keys){caches.keys().then(function(ks){ks.forEach(function(k){caches.delete(k);});});}}catch(e){}" +
+                    "try{if(window.indexedDB&&indexedDB.databases){indexedDB.databases().then(function(dbs){dbs.forEach(function(d){if(d&&d.name)indexedDB.deleteDatabase(d.name);});});}}catch(e){}" +
+                    "})();";
+            tab.webView.evaluateJavascript(clearJs, val -> {
+                if (tab.webView != null) {
+                    tab.isReloading = true;
+                    showPageDarkCover(tab.url);
+                    tab.webView.reload();
+                }
+            });
+        }
+
+        Toast.makeText(this, "✓ Cleared cookies & cache for " + cleanHost, Toast.LENGTH_SHORT).show();
+    }
+
     private void showBlockedElementsDialog(BrowserTab tab, String host) {
         JSONArray arr = getSiteBlockedSelectors(host);
         LinearLayout box = new LinearLayout(this);
@@ -4788,7 +4870,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 row.setBackground(pillBg(cBg(), cBorder(), 1, 10));
 
                 TextView tvSel = new TextView(this);
-                tvSel.setText((i + 1) + ". " + selector);
+                tvSel.setText((arr.length() - i) + ". " + selector);
                 tvSel.setTextColor(cText());
                 tvSel.setTypeface(Typeface.MONOSPACE);
                 tvSel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
@@ -8657,6 +8739,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "site_embeds": return "Site Embeds";
             case "site_js": return "Site JS";
             case "site_autotrans": return "Site Trans";
+            case "site_clear_data": return "Clear Site";
             case "ad_filters": return "Ad Filters";
             case "ad_whitelist": return "Whitelist";
             case "bottom_bar_icons": return "Bar Icons";
@@ -8715,6 +8798,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "site_embeds": return "⊞";
             case "site_js": return "JS";
             case "site_autotrans": return "Aあ";
+            case "site_clear_data": return "⌫";
             case "ad_filters": return "≡";
             case "ad_whitelist": return "✓";
             case "bottom_bar_icons": return "⚙\uFE0E";
@@ -8767,6 +8851,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "site_embeds": return "Block applets on this domain";
             case "site_js": return "JavaScript on this domain";
             case "site_autotrans": return "Auto-translate domain";
+            case "site_clear_data": return "Clear site cookies & cache";
             case "ad_filters": return "Ad filters & updates";
             case "ad_whitelist": return "AdBlock Whitelist";
             case "bottom_bar_icons": return "Bottom bar icons";
@@ -9717,6 +9802,16 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     }
                 });
                 break;
+            case "site_clear_data":
+                addMinimalTopAction(parent, icon, label, v -> {
+                    dialog.dismiss();
+                    if (hasHost) {
+                        clearSiteCookiesAndCache(tab, host);
+                    } else {
+                        Toast.makeText(this, "Open a website first", Toast.LENGTH_SHORT).show();
+                    }
+                });
+                break;
             case "ad_filters":
                 addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); returnToMenuOnClose = true; showAdFilterManagerDialog(); });
                 break;
@@ -10257,6 +10352,14 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                             updateBottomBarUi();
                             Toast.makeText(this, "Auto-translate OFF for " + host, Toast.LENGTH_SHORT).show();
                         }
+                    });
+                }
+                break;
+            case "site_clear_data":
+                if (hasHost) {
+                    addMinimalListRow(list, "⌫", lbl, null, v -> {
+                        dialog.dismiss();
+                        clearSiteCookiesAndCache(tab, host);
                     });
                 }
                 break;
