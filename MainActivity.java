@@ -8955,6 +8955,12 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         final LinearLayout scrollContent = new LinearLayout(this);
         scrollContent.setOrientation(LinearLayout.VERTICAL);
 
+        final LinearLayout editColorsHost = new LinearLayout(this);
+        editColorsHost.setOrientation(LinearLayout.VERTICAL);
+        editColorsHost.setPadding(dp(14), dp(4), dp(14), dp(6));
+        editColorsHost.setVisibility(View.GONE);
+        scrollContent.addView(editColorsHost);
+
         final LinearLayout topGridHost = new LinearLayout(this);
         topGridHost.setOrientation(LinearLayout.VERTICAL);
         scrollContent.addView(topGridHost);
@@ -8972,11 +8978,34 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         wrapper.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         final boolean[] reorderMode = { startInEditMode };
+        final String[] menuEditSchemeId = { browserSchemeId };
+        final String[] menuEditSchemeName = { "Dark Grey" };
+        final String[] menuEditBg = { toHexColor(browserBgColor) };
+        final String[] menuEditCard = { toHexColor(browserCardColor) };
+        final String[] menuEditText = { toHexColor(browserTextColor) };
+        final String[] menuEditAccent = { toHexColor(browserAccentColor) };
+        final String[] menuEditBtn = { toHexColor(browserBtnColor) };
+        {
+            JSONArray initArr = getStylerSchemes(true);
+            for (int ii = 0; ii < initArr.length(); ii++) {
+                JSONObject io = initArr.optJSONObject(ii);
+                if (io != null && browserSchemeId.equals(io.optString("id"))) {
+                    menuEditSchemeName[0] = io.optString("name", "Theme");
+                    break;
+                }
+            }
+        }
         final Runnable[] renderMenu = new Runnable[1];
 
         renderMenu[0] = () -> {
             final int savedScrollY = scroll.getScrollY();
             final boolean isEditing = reorderMode[0];
+
+            wrapper.setBackgroundColor(cSurface());
+            headerStrip.setBackgroundColor(cSurface());
+            btnCloseFullMenu.setTextColor(cText());
+            btnCloseFullMenu.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
+            topListDivider.setBackgroundColor(cHairline());
 
             final String activeUa = getEffectiveUaMode(host);
             final String origUrl = getOriginalUrlForTab(tab);
@@ -8986,8 +9015,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             final boolean googlebotActive = UA_MODE_GOOGLEBOT.equals(activeUa);
             final int customBlockedCount = hasHost ? getSiteBlockedSelectors(host).length() : 0;
 
+            editColorsHost.removeAllViews();
             if (isEditing) {
-                hdrTitle.setText("REORDER, RENAME & HIDE");
+                hdrTitle.setText("POSTAVKE LAYOUT & CSS BOJE");
                 hdrTitle.setTextColor(cMint());
                 btnResetOrder.setVisibility(View.VISIBLE);
                 btnToggleReorder.setText("Done");
@@ -8997,6 +9027,19 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 gridSizeBar.setVisibility(View.VISIBLE);
                 gsVal.setText(gridIconScalePercent + "%");
                 gsVal.setTextColor(gridIconScalePercent == 100 ? cMuted() : cMint());
+                editColorsHost.setVisibility(View.VISIBLE);
+
+                renderPostavkeLayoutColorsSection(
+                        editColorsHost,
+                        menuEditSchemeId,
+                        menuEditSchemeName,
+                        menuEditBg,
+                        menuEditCard,
+                        menuEditText,
+                        menuEditAccent,
+                        menuEditBtn,
+                        renderMenu[0]
+                );
             } else {
                 if (hasHost) {
                     String uaTag = googlebotActive ? "  •  Googlebot" : (desktopActive ? "  •  Desktop" : "");
@@ -9011,6 +9054,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 btnToggleReorder.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
                 reorderHint.setVisibility(View.GONE);
                 gridSizeBar.setVisibility(View.GONE);
+                editColorsHost.setVisibility(View.GONE);
             }
 
             topGridHost.removeAllViews();
@@ -12115,21 +12159,25 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         return box;
     }
 
-    private void renderPostavkeLayoutEditorInStyler(
+    private void renderPostavkeLayoutColorsSection(
             LinearLayout content,
-            final ScrollView scroll,
-            final int savedScrollY,
+            final String[] editingSchemeId,
+            final String[] editingSchemeName,
+            final String[] curBg,
+            final String[] curCard,
+            final String[] curText,
+            final String[] curAccent,
+            final String[] curBtn,
             final Runnable onRefresh
     ) {
-        // Section A: Browser & Settings UI CSS Colors (directly inside Postavke layout)
-        addMinimalSectionLabel(content, "POSTAVKE & BROWSER CSS BOJE");
+        addMinimalSectionLabel(content, "POSTAVKE & BROWSER CSS PRESETI");
 
         final JSONArray uiSchemes = getStylerSchemes(true);
         int sCols = 3;
         for (int rStart = 0; rStart < uiSchemes.length(); rStart += sCols) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setPadding(0, dp(2), 0, dp(3));
+            row.setPadding(0, dp(3), 0, dp(3));
             for (int c = 0; c < sCols; c++) {
                 int idx = rStart + c;
                 if (idx >= uiSchemes.length()) {
@@ -12142,40 +12190,94 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 final JSONObject sc = uiSchemes.optJSONObject(idx);
                 if (sc == null) continue;
                 final String scId = sc.optString("id", "");
-                final String scName = sc.optString("name", "Theme");
+                final String scName = sc.optString("name", "Preset");
                 final String sBg = sc.optString("bg", "#16181c");
                 final String sCard = sc.optString("card", "#1f2228");
                 final String sText = sc.optString("text", "#d4d8dc");
                 final String sAcc = sc.optString("accent", "#34d399");
                 final String sBtn = sc.optString("btn", "#282c34");
-                boolean isSel = scId.equals(browserSchemeId);
+                boolean isSel = scId.equals(editingSchemeId[0]) || scId.equals(browserSchemeId);
 
                 LinearLayout tile = new LinearLayout(this);
-                tile.setOrientation(LinearLayout.HORIZONTAL);
-                tile.setGravity(Gravity.CENTER_VERTICAL);
-                tile.setPadding(dp(7), dp(6), dp(7), dp(6));
-                tile.setBackground(pillBg(isSel ? cSurfaceAlt() : cBg(), isSel ? cMint() : cBorder(), 1, 10));
+                tile.setOrientation(LinearLayout.VERTICAL);
+                tile.setGravity(Gravity.CENTER_HORIZONTAL);
+                tile.setPadding(dp(5), dp(6), dp(5), dp(6));
+                tile.setBackground(pillBg(cBg(), isSel ? cMint() : cBorder(), 1, 12));
                 tile.setClickable(true);
                 tile.setFocusable(true);
 
-                View dot = new View(this);
-                dot.setBackground(pillBg(parseHexColorSafe(sBg, Color.BLACK), parseHexColorSafe(sAcc, cMint()), 1, 6));
-                LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(14), dp(14));
-                dLp.setMargins(0, 0, dp(6), 0);
-                tile.addView(dot, dLp);
+                LinearLayout cardTop = new LinearLayout(this);
+                cardTop.setOrientation(LinearLayout.HORIZONTAL);
+                cardTop.setGravity(Gravity.CENTER_VERTICAL);
+
+                TextView btnRenameSc = makeBarButton("✎", 10f, cMint());
+                btnRenameSc.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 6));
+                btnRenameSc.setOnClickListener(v -> showRenameStylerSchemeDialog(true, scId, scName, newName -> {
+                    if (scId.equals(editingSchemeId[0])) {
+                        editingSchemeName[0] = newName;
+                    }
+                    onRefresh.run();
+                }));
+                cardTop.addView(btnRenameSc, new LinearLayout.LayoutParams(dp(20), dp(20)));
+
+                LinearLayout swatchHolder = new LinearLayout(this);
+                swatchHolder.setGravity(Gravity.CENTER);
+                View swatch = makeSplitSwatchView(
+                        parseHexColorSafe(sBg, Color.BLACK),
+                        parseHexColorSafe(sCard, Color.DKGRAY),
+                        parseHexColorSafe(sAcc, cMint()),
+                        isSel
+                );
+                swatchHolder.addView(swatch, new LinearLayout.LayoutParams(dp(36), dp(28)));
+                cardTop.addView(swatchHolder, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView btnDelSc = makeBarButton("×", 12f, cDanger());
+                btnDelSc.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 6));
+                btnDelSc.setOnClickListener(v -> {
+                    deleteCustomStylerScheme(true, scId);
+                    if (scId.equals(editingSchemeId[0])) {
+                        JSONArray rem = getStylerSchemes(true);
+                        if (rem.length() > 0 && rem.optJSONObject(0) != null) {
+                            JSONObject first = rem.optJSONObject(0);
+                            editingSchemeId[0] = first.optString("id", "custom");
+                            editingSchemeName[0] = first.optString("name", "Custom");
+                            curBg[0] = first.optString("bg", "#16181c");
+                            curCard[0] = first.optString("card", "#1f2228");
+                            curText[0] = first.optString("text", "#d4d8dc");
+                            curAccent[0] = first.optString("accent", "#34d399");
+                            curBtn[0] = first.optString("btn", "#282c34");
+                        } else {
+                            editingSchemeId[0] = "custom_" + System.currentTimeMillis();
+                            editingSchemeName[0] = "Custom";
+                        }
+                    }
+                    Toast.makeText(this, "Obrisan preset: " + scName, Toast.LENGTH_SHORT).show();
+                    onRefresh.run();
+                });
+                cardTop.addView(btnDelSc, new LinearLayout.LayoutParams(dp(20), dp(20)));
+                tile.addView(cardTop, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
                 TextView tvNm = new TextView(this);
                 tvNm.setText(scName);
                 tvNm.setTextColor(isSel ? cMint() : cText());
                 tvNm.setTypeface(isSel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
                 tvNm.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                tvNm.setGravity(Gravity.CENTER);
                 tvNm.setSingleLine(true);
                 tvNm.setEllipsize(TextUtils.TruncateAt.END);
-                tile.addView(tvNm, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                tvNm.setPadding(0, dp(4), 0, 0);
+                tile.addView(tvNm, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
                 tile.setOnClickListener(v -> {
+                    editingSchemeId[0] = scId;
+                    editingSchemeName[0] = scName;
+                    curBg[0] = sBg;
+                    curCard[0] = sCard;
+                    curText[0] = sText;
+                    curAccent[0] = sAcc;
+                    curBtn[0] = sBtn;
                     applyBrowserUiColors(scId, sBg, sCard, sText, sAcc, sBtn);
-                    Toast.makeText(this, "✓ Boja sučelja: " + scName, Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "✓ Preset: " + scName, Toast.LENGTH_SHORT).show();
                     onRefresh.run();
                 });
 
@@ -12186,298 +12288,142 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             content.addView(row);
         }
 
-        final String[] uiBgHolder = { toHexColor(browserBgColor) };
-        final String[] uiCardHolder = { toHexColor(browserCardColor) };
-        final String[] uiTextHolder = { toHexColor(browserTextColor) };
-        final String[] uiAccentHolder = { toHexColor(browserAccentColor) };
-        final String[] uiBtnHolder = { toHexColor(browserBtnColor) };
+        // Rename / New / Defaults row
+        LinearLayout nameRow = new LinearLayout(this);
+        nameRow.setOrientation(LinearLayout.HORIZONTAL);
+        nameRow.setGravity(Gravity.CENTER_VERTICAL);
+        nameRow.setPadding(0, dp(6), 0, dp(6));
 
-        final Runnable applyLiveUiColors = () -> {
-            int pBg = parseHexColorSafe(uiBgHolder[0], Color.TRANSPARENT);
-            int pCard = parseHexColorSafe(uiCardHolder[0], Color.TRANSPARENT);
-            int pText = parseHexColorSafe(uiTextHolder[0], Color.TRANSPARENT);
-            int pAcc = parseHexColorSafe(uiAccentHolder[0], Color.TRANSPARENT);
-            int pBtn = parseHexColorSafe(uiBtnHolder[0], Color.TRANSPARENT);
+        final EditText etPresetName = styledDialogInput("Naziv preseta", editingSchemeName[0], false);
+        etPresetName.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                editingSchemeName[0] = s != null ? s.toString().trim() : "";
+            }
+        });
+        nameRow.addView(etPresetName, new LinearLayout.LayoutParams(0, dp(38), 1f));
+
+        Button btnNewPreset = makePillActionButton("+ New", cSurfaceAlt(), cMint());
+        btnNewPreset.setOnClickListener(v -> {
+            editingSchemeId[0] = "custom_" + System.currentTimeMillis();
+            editingSchemeName[0] = "Novi Preset";
+            onRefresh.run();
+        });
+        LinearLayout.LayoutParams npLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+        npLp.setMargins(dp(5), 0, 0, 0);
+        nameRow.addView(btnNewPreset, npLp);
+
+        Button btnRestorePresets = makePillActionButton("↺ Defaults", cSurfaceAlt(), cSecondary());
+        btnRestorePresets.setOnClickListener(v -> {
+            saveStylerSchemes(true, buildDefaultColorSchemesArray());
+            Toast.makeText(this, "↺ Vraćeni tvornički preseti", Toast.LENGTH_SHORT).show();
+            onRefresh.run();
+        });
+        LinearLayout.LayoutParams rpLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+        rpLp.setMargins(dp(5), 0, 0, 0);
+        nameRow.addView(btnRestorePresets, rpLp);
+
+        content.addView(nameRow);
+
+        final Runnable applyLiveMenuColors = () -> {
+            int pBg = parseHexColorSafe(curBg[0], Color.TRANSPARENT);
+            int pCard = parseHexColorSafe(curCard[0], Color.TRANSPARENT);
+            int pText = parseHexColorSafe(curText[0], Color.TRANSPARENT);
+            int pAcc = parseHexColorSafe(curAccent[0], Color.TRANSPARENT);
+            int pBtn = parseHexColorSafe(curBtn[0], Color.TRANSPARENT);
             if (pBg != Color.TRANSPARENT && pCard != Color.TRANSPARENT && pText != Color.TRANSPARENT
                     && pAcc != Color.TRANSPARENT && pBtn != Color.TRANSPARENT) {
-                applyBrowserUiColors("custom", uiBgHolder[0], uiCardHolder[0], uiTextHolder[0], uiAccentHolder[0], uiBtnHolder[0]);
+                applyBrowserUiColors(editingSchemeId[0], curBg[0], curCard[0], curText[0], curAccent[0], curBtn[0]);
             }
         };
 
-        addColorWithCubeRow(content, "Background (Pozadina)", uiBgHolder, applyLiveUiColors);
-        addColorWithCubeRow(content, "Cards / Bars (Kartice)", uiCardHolder, applyLiveUiColors);
-        addColorWithCubeRow(content, "Text (Tekst)", uiTextHolder, applyLiveUiColors);
-        addColorWithCubeRow(content, "Links / Accent (Naglasak)", uiAccentHolder, applyLiveUiColors);
-        addColorWithCubeRow(content, "Buttons (Gumbi)", uiBtnHolder, applyLiveUiColors);
+        addColorWithCubeRow(content, "Background (Pozadina)", curBg, applyLiveMenuColors);
+        addColorWithCubeRow(content, "Cards / Bars (Kartice)", curCard, applyLiveMenuColors);
+        addColorWithCubeRow(content, "Text (Tekst)", curText, applyLiveMenuColors);
+        addColorWithCubeRow(content, "Links / Accent (Naglasak)", curAccent, applyLiveMenuColors);
+        addColorWithCubeRow(content, "Buttons (Gumbi)", curBtn, applyLiveMenuColors);
 
-        LinearLayout colorFooter = new LinearLayout(this);
-        colorFooter.setOrientation(LinearLayout.HORIZONTAL);
-        colorFooter.setPadding(0, dp(4), 0, dp(8));
+        // Preset Action Row: [ Delete ] [ Save Preset ] [ ✓ Apply ]
+        LinearLayout presetBtns = new LinearLayout(this);
+        presetBtns.setOrientation(LinearLayout.HORIZONTAL);
+        presetBtns.setPadding(0, dp(4), 0, dp(8));
 
-        Button btnRefreshPaletteUi = makePillActionButton("✓ Primijeni na cijeli prozor", cSurfaceAlt(), cMint());
-        btnRefreshPaletteUi.setOnClickListener(v -> {
-            applyLiveUiColors.run();
+        Button btnDelPreset = makePillActionButton("Delete", cDanger(), Color.WHITE);
+        btnDelPreset.setOnClickListener(v -> {
+            String delNm = editingSchemeName[0];
+            deleteCustomStylerScheme(true, editingSchemeId[0]);
+            JSONArray rem = getStylerSchemes(true);
+            if (rem.length() > 0 && rem.optJSONObject(0) != null) {
+                JSONObject first = rem.optJSONObject(0);
+                editingSchemeId[0] = first.optString("id", "custom");
+                editingSchemeName[0] = first.optString("name", "Custom");
+                curBg[0] = first.optString("bg", "#16181c");
+                curCard[0] = first.optString("card", "#1f2228");
+                curText[0] = first.optString("text", "#d4d8dc");
+                curAccent[0] = first.optString("accent", "#34d399");
+                curBtn[0] = first.optString("btn", "#282c34");
+            } else {
+                editingSchemeId[0] = "custom_" + System.currentTimeMillis();
+                editingSchemeName[0] = "Custom";
+            }
+            Toast.makeText(this, "Obrisan preset: " + delNm, Toast.LENGTH_SHORT).show();
             onRefresh.run();
         });
-        colorFooter.addView(btnRefreshPaletteUi, new LinearLayout.LayoutParams(0, dp(34), 1f));
-        content.addView(colorFooter);
+        LinearLayout.LayoutParams dpLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        dpLp.setMargins(0, 0, dp(6), 0);
+        presetBtns.addView(btnDelPreset, dpLp);
 
-        // Section B: Layout & Icon Order Controls
-        addMinimalSectionLabel(content, "RASPORED IKONA I STAVKI");
-
-        LinearLayout topCtrl = new LinearLayout(this);
-        topCtrl.setOrientation(LinearLayout.HORIZONTAL);
-        topCtrl.setGravity(Gravity.CENTER_VERTICAL);
-        topCtrl.setPadding(0, dp(2), 0, dp(8));
-
-        TextView gsLbl = new TextView(this);
-        gsLbl.setText("Grid icon size:");
-        gsLbl.setTextColor(cText());
-        gsLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        gsLbl.setPadding(0, 0, dp(8), 0);
-        topCtrl.addView(gsLbl);
-
-        TextView gsMinus = makeBarButton("−", 15f, cText());
-        gsMinus.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
-        gsMinus.setOnClickListener(v -> {
-            gridIconScalePercent = Math.max(70, gridIconScalePercent - 10);
-            prefs.edit().putInt("grid_icon_scale_percent", gridIconScalePercent).apply();
+        Button btnSavePreset = makePillActionButton("Save Preset", cSurfaceAlt(), cText());
+        btnSavePreset.setOnClickListener(v -> {
+            String nm = TextUtils.isEmpty(editingSchemeName[0]) ? "Custom Preset" : editingSchemeName[0];
+            JSONArray listArr = getStylerSchemes(true);
+            JSONArray nextArr = new JSONArray();
+            boolean replaced = false;
+            for (int k = 0; k < listArr.length(); k++) {
+                JSONObject item = listArr.optJSONObject(k);
+                if (item == null) continue;
+                if (editingSchemeId[0].equals(item.optString("id"))) {
+                    try {
+                        item.put("name", nm);
+                        item.put("bg", curBg[0]);
+                        item.put("card", curCard[0]);
+                        item.put("text", curText[0]);
+                        item.put("accent", curAccent[0]);
+                        item.put("btn", curBtn[0]);
+                        nextArr.put(item);
+                        replaced = true;
+                    } catch (Exception ignored) {}
+                } else {
+                    nextArr.put(item);
+                }
+            }
+            if (!replaced) {
+                try {
+                    String newId = TextUtils.isEmpty(editingSchemeId[0]) ? ("custom_" + System.currentTimeMillis()) : editingSchemeId[0];
+                    editingSchemeId[0] = newId;
+                    nextArr.put(makeSchemeJson(newId, nm, curBg[0], curCard[0], curText[0], curAccent[0], curBtn[0], false));
+                } catch (Exception ignored) {}
+            }
+            saveStylerSchemes(true, nextArr);
+            applyBrowserUiColors(editingSchemeId[0], curBg[0], curCard[0], curText[0], curAccent[0], curBtn[0]);
+            Toast.makeText(this, "✓ Spremljen preset: " + nm, Toast.LENGTH_SHORT).show();
             onRefresh.run();
         });
-        topCtrl.addView(gsMinus, new LinearLayout.LayoutParams(dp(32), dp(28)));
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+        spLp.setMargins(0, 0, dp(6), 0);
+        presetBtns.addView(btnSavePreset, spLp);
 
-        TextView gsVal = new TextView(this);
-        gsVal.setText(gridIconScalePercent + "%");
-        gsVal.setTextColor(gridIconScalePercent == 100 ? cMuted() : cMint());
-        gsVal.setTypeface(Typeface.DEFAULT_BOLD);
-        gsVal.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        gsVal.setGravity(Gravity.CENTER);
-        gsVal.setPadding(dp(8), 0, dp(8), 0);
-        gsVal.setOnClickListener(v -> {
-            gridIconScalePercent = 100;
-            prefs.edit().putInt("grid_icon_scale_percent", 100).apply();
+        Button btnApplyColors = makePillActionButton("✓ Primijeni boje", cMint(), Color.BLACK);
+        btnApplyColors.setOnClickListener(v -> {
+            applyLiveMenuColors.run();
+            Toast.makeText(this, "✓ Boje primijenjene", Toast.LENGTH_SHORT).show();
             onRefresh.run();
         });
-        topCtrl.addView(gsVal);
-
-        TextView gsPlus = makeBarButton("+", 15f, cText());
-        gsPlus.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 8));
-        gsPlus.setOnClickListener(v -> {
-            gridIconScalePercent = Math.min(150, gridIconScalePercent + 10);
-            prefs.edit().putInt("grid_icon_scale_percent", gridIconScalePercent).apply();
-            onRefresh.run();
-        });
-        topCtrl.addView(gsPlus, new LinearLayout.LayoutParams(dp(32), dp(28)));
-
-        View sp = new View(this);
-        topCtrl.addView(sp, new LinearLayout.LayoutParams(0, dp(1), 1f));
-
-        Button btnResetAll = makePillActionButton("↺ Reset layout", cSurfaceAlt(), cSecondary());
-        btnResetAll.setOnClickListener(v -> {
-            menuTopOrder = new ArrayList<>(DEFAULT_MENU_TOP_ORDER);
-            menuListOrder = new ArrayList<>(DEFAULT_MENU_LIST_ORDER);
-            hiddenMenuItems.clear();
-            customMenuLabels.clear();
-            saveMenuOrder();
-            Toast.makeText(this, "↺ Postavke layout reset", Toast.LENGTH_SHORT).show();
-            onRefresh.run();
-        });
-        topCtrl.addView(btnResetAll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)));
-        content.addView(topCtrl);
-
-        TextView hint = new TextView(this);
-        hint.setText("◀/▶ or ↑/↓ to reorder  •  ✎ to rename  •  ⊘ to hide");
-        hint.setTextColor(cMuted());
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        hint.setPadding(0, 0, 0, dp(6));
-        content.addView(hint);
+        presetBtns.addView(btnApplyColors, new LinearLayout.LayoutParams(0, dp(36), 1f));
+        content.addView(presetBtns);
 
         addMinimalSectionLabel(content, "TOP ICON GRID");
-        List<String> visibleTopIds = new ArrayList<>();
-        for (String tid : menuTopOrder) {
-            if (!hiddenMenuItems.contains(tid)) visibleTopIds.add(tid);
-        }
-
-        int cols = 5;
-        int totalTop = visibleTopIds.size();
-        for (int rStart = 0; rStart < totalTop; rStart += cols) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setPadding(0, dp(3), 0, dp(3));
-            int rowCnt = Math.min(cols, totalTop - rStart);
-            for (int c = 0; c < rowCnt; c++) {
-                final int visIdx = rStart + c;
-                final String id = visibleTopIds.get(visIdx);
-                final int realIdx = menuTopOrder.indexOf(id);
-                final String prevId = visIdx > 0 ? visibleTopIds.get(visIdx - 1) : null;
-                final String nextId = visIdx < totalTop - 1 ? visibleTopIds.get(visIdx + 1) : null;
-                final String curLbl = menuTopLabelFor(id, false);
-                addReorderableTopTile(row, menuTopIconFor(id, false), curLbl,
-                        prevId != null, nextId != null,
-                        v -> {
-                            if (prevId != null) {
-                                int pIdx = menuTopOrder.indexOf(prevId);
-                                if (realIdx >= 0 && pIdx >= 0) {
-                                    Collections.swap(menuTopOrder, realIdx, pIdx);
-                                    saveMenuOrder();
-                                    onRefresh.run();
-                                }
-                            }
-                        },
-                        v -> {
-                            if (nextId != null) {
-                                int nIdx = menuTopOrder.indexOf(nextId);
-                                if (realIdx >= 0 && nIdx >= 0) {
-                                    Collections.swap(menuTopOrder, realIdx, nIdx);
-                                    saveMenuOrder();
-                                    onRefresh.run();
-                                }
-                            }
-                        },
-                        v -> {
-                            if (realIdx >= 0 && realIdx < menuTopOrder.size()) {
-                                String removed = menuTopOrder.remove(realIdx);
-                                if (removed != null && !menuListOrder.contains(removed)) {
-                                    menuListOrder.add(0, removed);
-                                }
-                                saveMenuOrder();
-                                onRefresh.run();
-                            }
-                        },
-                        v -> showRenameMenuItemDialog(id, curLbl, onRefresh),
-                        v -> {
-                            hiddenMenuItems.add(id);
-                            saveMenuOrder();
-                            onRefresh.run();
-                        });
-            }
-            for (int pad = rowCnt; pad < cols; pad++) {
-                View spacer = new View(this);
-                LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, dp(1), 1f);
-                sLp.setMargins(dp(2), 0, dp(2), 0);
-                row.addView(spacer, sLp);
-            }
-            content.addView(row);
-        }
-
-        addMinimalSectionLabel(content, "SETTINGS LIST ITEMS");
-        List<String> visibleListIds = new ArrayList<>();
-        for (String lid : menuListOrder) {
-            if (!hiddenMenuItems.contains(lid)) visibleListIds.add(lid);
-        }
-
-        for (int i = 0; i < visibleListIds.size(); i++) {
-            final int visIdx = i;
-            final String id = visibleListIds.get(i);
-            final int realIdx = menuListOrder.indexOf(id);
-            final String prevId = visIdx > 0 ? visibleListIds.get(visIdx - 1) : null;
-            final String nextId = visIdx < visibleListIds.size() - 1 ? visibleListIds.get(visIdx + 1) : null;
-            final String curListLbl = menuListLabelFor(id);
-
-            addReorderableListRow(content, visIdx, menuListIconFor(id), curListLbl,
-                    prevId != null, nextId != null, true,
-                    v -> {
-                        if (prevId != null) {
-                            int pIdx = menuListOrder.indexOf(prevId);
-                            if (realIdx >= 0 && pIdx >= 0) {
-                                Collections.swap(menuListOrder, realIdx, pIdx);
-                                saveMenuOrder();
-                                onRefresh.run();
-                            }
-                        }
-                    },
-                    v -> {
-                        if (nextId != null) {
-                            int nIdx = menuListOrder.indexOf(nextId);
-                            if (realIdx >= 0 && nIdx >= 0) {
-                                Collections.swap(menuListOrder, realIdx, nIdx);
-                                saveMenuOrder();
-                                onRefresh.run();
-                            }
-                        }
-                    },
-                    v -> {
-                        if (realIdx > 0) {
-                            String moved = menuListOrder.remove(realIdx);
-                            menuListOrder.add(0, moved);
-                            saveMenuOrder();
-                            onRefresh.run();
-                        }
-                        return true;
-                    },
-                    v -> {
-                        if (realIdx >= 0 && realIdx < menuListOrder.size() - 1) {
-                            String moved = menuListOrder.remove(realIdx);
-                            menuListOrder.add(moved);
-                            saveMenuOrder();
-                            onRefresh.run();
-                        }
-                        return true;
-                    },
-                    v -> showRenameMenuItemDialog(id, curListLbl, onRefresh),
-                    v -> {
-                        hiddenMenuItems.add(id);
-                        saveMenuOrder();
-                        onRefresh.run();
-                    },
-                    () -> {
-                        if (realIdx >= 0 && realIdx < menuListOrder.size()) {
-                            String itemId = menuListOrder.remove(realIdx);
-                            if (!menuTopOrder.contains(itemId)) {
-                                menuTopOrder.add(itemId);
-                            }
-                            saveMenuOrder();
-                            onRefresh.run();
-                        }
-                    });
-        }
-
-        if (!hiddenMenuItems.isEmpty()) {
-            addMinimalSectionLabel(content, "HIDDEN ITEMS (" + hiddenMenuItems.size() + ") — TAP TO RESTORE");
-            List<String> allOrdered = new ArrayList<>(menuTopOrder);
-            for (String s : menuListOrder) {
-                if (!allOrdered.contains(s)) allOrdered.add(s);
-            }
-            for (final String hid : allOrdered) {
-                if (!hiddenMenuItems.contains(hid)) continue;
-                LinearLayout hRow = new LinearLayout(this);
-                hRow.setOrientation(LinearLayout.HORIZONTAL);
-                hRow.setGravity(Gravity.CENTER_VERTICAL);
-                hRow.setPadding(dp(10), dp(7), dp(8), dp(7));
-                hRow.setBackground(pillBg(cSurface(), cHairline(), 1, 10));
-
-                TextView tvIcon = new TextView(this);
-                tvIcon.setText(menuListIconFor(hid));
-                tvIcon.setTextColor(cMuted());
-                tvIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-                tvIcon.setGravity(Gravity.CENTER);
-                LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(26), ViewGroup.LayoutParams.WRAP_CONTENT);
-                iLp.setMargins(0, 0, dp(6), 0);
-                hRow.addView(tvIcon, iLp);
-
-                TextView tvLabel = new TextView(this);
-                tvLabel.setText(menuListLabelFor(hid));
-                tvLabel.setTextColor(cMuted());
-                tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-                tvLabel.setSingleLine(true);
-                tvLabel.setEllipsize(TextUtils.TruncateAt.END);
-                hRow.addView(tvLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-                TextView btnShow = makeBarButton("+ Show", 11f, cMint());
-                btnShow.setPadding(dp(10), dp(4), dp(10), dp(4));
-                btnShow.setBackground(pillBg(cSurfaceAlt(), cMint(), 1, 8));
-                btnShow.setOnClickListener(v -> {
-                    hiddenMenuItems.remove(hid);
-                    saveMenuOrder();
-                    onRefresh.run();
-                });
-                hRow.addView(btnShow);
-
-                content.addView(hRow, marginBottom(dp(5)));
-            }
-        }
-
-        scroll.post(() -> scroll.scrollTo(0, savedScrollY));
     }
 
     private void showStylerDialog() {
@@ -12514,37 +12460,28 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         topBar.addView(btnCloseX, new LinearLayout.LayoutParams(dp(32), dp(30)));
         sheet.addView(topBar);
 
-        // Mode Switcher Tabs: [ Site CSS ]  |  [ Browser UI ]  |  [ ⚙ Postavke layout ]
+        // Mode Switcher Tabs: [ Site CSS (domain) ]  |  [ Browser UI ]
         LinearLayout modeRow = new LinearLayout(this);
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
         modeRow.setPadding(0, 0, 0, dp(8));
 
-        final TextView tabSiteBtn = makeBarButton("Site CSS" + (hasInitialHost ? (" (" + initialHost + ")") : ""), 11.5f, cText());
+        final TextView tabSiteBtn = makeBarButton("Site CSS" + (hasInitialHost ? (" (" + initialHost + ")") : ""), 12f, cText());
         tabSiteBtn.setSingleLine(true);
         tabSiteBtn.setEllipsize(TextUtils.TruncateAt.END);
         tabSiteBtn.setFocusable(false);
 
-        final TextView tabBrowserBtn = makeBarButton("Browser UI", 11.5f, cMuted());
+        final TextView tabBrowserBtn = makeBarButton("Browser UI", 12f, cMuted());
         tabBrowserBtn.setSingleLine(true);
         tabBrowserBtn.setEllipsize(TextUtils.TruncateAt.END);
         tabBrowserBtn.setFocusable(false);
 
-        final TextView tabSettingsLayoutBtn = makeBarButton("⚙ Postavke layout", 11.5f, cMuted());
-        tabSettingsLayoutBtn.setSingleLine(true);
-        tabSettingsLayoutBtn.setEllipsize(TextUtils.TruncateAt.END);
-        tabSettingsLayoutBtn.setFocusable(false);
-
         LinearLayout.LayoutParams m1Lp = new LinearLayout.LayoutParams(0, dp(38), 1f);
-        m1Lp.setMargins(0, 0, dp(5), 0);
+        m1Lp.setMargins(0, 0, dp(6), 0);
         modeRow.addView(tabSiteBtn, m1Lp);
-        LinearLayout.LayoutParams m2Lp = new LinearLayout.LayoutParams(0, dp(38), 0.9f);
-        m2Lp.setMargins(0, 0, dp(5), 0);
-        modeRow.addView(tabBrowserBtn, m2Lp);
-        modeRow.addView(tabSettingsLayoutBtn, new LinearLayout.LayoutParams(0, dp(38), 1.05f));
+        modeRow.addView(tabBrowserBtn, new LinearLayout.LayoutParams(0, dp(38), 1f));
         sheet.addView(modeRow);
 
-        // Mutable editor state: stylerTabIndex: 0 = Site CSS, 1 = Browser UI, 2 = Postavke layout
-        final int[] stylerTabIndex = { hasInitialHost ? 0 : 1 };
+        // Mutable editor state
         final boolean[] isBrowserMode = { !hasInitialHost };
         final String[] targetDomain = { initialHost };
         final String[] editingSchemeId = { "dark_grey" };
@@ -12702,32 +12639,21 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
         rebuildContent[0] = () -> {
             final int savedScrollY = scroll.getScrollY();
-            isBrowserMode[0] = (stylerTabIndex[0] == 1);
             sheet.setBackgroundColor(cSurface());
             title.setTextColor(cText());
             btnCloseX.setTextColor(cText());
             btnCloseX.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 10));
 
             tabSiteBtn.setText("Site CSS" + (!TextUtils.isEmpty(targetDomain[0]) ? (" (" + targetDomain[0] + ")") : ""));
-            tabSiteBtn.setTextColor(stylerTabIndex[0] == 0 ? cMint() : cMuted());
-            tabSiteBtn.setBackground(pillBg(cSurfaceAlt(), stylerTabIndex[0] == 0 ? cMint() : cBorder(), 1, 10));
+            tabSiteBtn.setTextColor(!isBrowserMode[0] ? cMint() : cMuted());
+            tabSiteBtn.setBackground(pillBg(cSurfaceAlt(), !isBrowserMode[0] ? cMint() : cBorder(), 1, 10));
 
-            tabBrowserBtn.setTextColor(stylerTabIndex[0] == 1 ? cMint() : cMuted());
-            tabBrowserBtn.setBackground(pillBg(cSurfaceAlt(), stylerTabIndex[0] == 1 ? cMint() : cBorder(), 1, 10));
+            tabBrowserBtn.setTextColor(isBrowserMode[0] ? cMint() : cMuted());
+            tabBrowserBtn.setBackground(pillBg(cSurfaceAlt(), isBrowserMode[0] ? cMint() : cBorder(), 1, 10));
 
-            tabSettingsLayoutBtn.setTextColor(stylerTabIndex[0] == 2 ? cMint() : cMuted());
-            tabSettingsLayoutBtn.setBackground(pillBg(cSurfaceAlt(), stylerTabIndex[0] == 2 ? cMint() : cBorder(), 1, 10));
-
-            previewFrame.setVisibility(stylerTabIndex[0] == 2 ? View.GONE : View.VISIBLE);
-            if (stylerTabIndex[0] != 2) {
-                updateMiniVisual.run();
-            }
+            previewFrame.setVisibility(View.VISIBLE);
+            updateMiniVisual.run();
             content.removeAllViews();
-
-            if (stylerTabIndex[0] == 2) {
-                renderPostavkeLayoutEditorInStyler(content, scroll, savedScrollY, rebuildContent[0]);
-                return;
-            }
 
             // Target domain input in Site CSS mode when on Home or wanting to pick domain
             if (!isBrowserMode[0]) {
@@ -12909,19 +12835,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 });
                 origCssRow.addView(btnLoadOrigCss, new LinearLayout.LayoutParams(0, dp(38), 1f));
                 content.addView(origCssRow);
-            } else {
-                LinearLayout settingsEditRow = new LinearLayout(this);
-                settingsEditRow.setOrientation(LinearLayout.HORIZONTAL);
-                settingsEditRow.setPadding(0, dp(4), 0, dp(6));
-
-                Button btnEditSettingsUi = makePillActionButton("⚙ Postavke layout (Uredi raspored izbornika)", cSurfaceAlt(), Color.parseColor("#38bdf8"));
-                btnEditSettingsUi.setOnClickListener(v -> {
-                    stylerTabIndex[0] = 2;
-                    isBrowserMode[0] = false;
-                    rebuildContent[0].run();
-                });
-                settingsEditRow.addView(btnEditSettingsUi, new LinearLayout.LayoutParams(0, dp(38), 1f));
-                content.addView(settingsEditRow);
             }
 
             // Section 2: Edit / Rename Scheme & Custom Colors with Live Color Cubes ("kockice")
@@ -13225,7 +13138,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     sRow.addView(delBtn, new LinearLayout.LayoutParams(dp(30), dp(30)));
 
                     sRow.setOnClickListener(v -> {
-                        stylerTabIndex[0] = 0;
                         isBrowserMode[0] = false;
                         targetDomain[0] = dHost;
                         editingSchemeId[0] = stObj.optString("schemeId", "custom");
@@ -13248,8 +13160,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         };
 
         tabSiteBtn.setOnClickListener(v -> {
-            if (stylerTabIndex[0] == 0) return;
-            stylerTabIndex[0] = 0;
+            if (!isBrowserMode[0]) return;
             isBrowserMode[0] = false;
             JSONObject existing = findStylerEntryForHost(targetDomain[0]);
             if (existing != null) {
@@ -13266,8 +13177,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         });
 
         tabBrowserBtn.setOnClickListener(v -> {
-            if (stylerTabIndex[0] == 1) return;
-            stylerTabIndex[0] = 1;
+            if (isBrowserMode[0]) return;
             isBrowserMode[0] = true;
             editingSchemeId[0] = browserSchemeId;
             editingSchemeName[0] = "Browser Theme";
@@ -13284,13 +13194,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             curText[0] = toHexColor(browserTextColor);
             curAccent[0] = toHexColor(browserAccentColor);
             curBtn[0] = toHexColor(browserBtnColor);
-            rebuildContent[0].run();
-        });
-
-        tabSettingsLayoutBtn.setOnClickListener(v -> {
-            if (stylerTabIndex[0] == 2) return;
-            stylerTabIndex[0] = 2;
-            isBrowserMode[0] = false;
             rebuildContent[0].run();
         });
 
