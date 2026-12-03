@@ -2862,6 +2862,9 @@
     document.removeEventListener('mouseup', onPickerDocSuppress, true);
     document.removeEventListener('click', onPickerDocClick, true);
     window.removeEventListener('scroll', onPickerScroll, true);
+    if (pickerBar && typeof pickerBar.__hudCleanupDrag === 'function') {
+      try { pickerBar.__hudCleanupDrag(); } catch (e) {}
+    }
     if (pickerCss) { pickerCss.remove(); pickerCss = null; }
     if (pickerBar) { pickerBar.remove(); pickerBar = null; }
   };
@@ -2890,14 +2893,16 @@
     pickerBar = document.createElement('div');
     pickerBar.id = '__hud_picker_bar';
     pickerBar.style.cssText =
-      'position:fixed;top:8px;left:8px;right:8px;z-index:2147483647;' +
-      'background:#0a0a0a;border:1px solid #ef4444;border-radius:14px;padding:10px;' +
+      'position:fixed;top:8px;left:8px;width:calc(100vw - 16px);max-width:540px;z-index:2147483647;' +
+      'background:#0a0a0a;border:1px solid #ef4444;border-radius:14px;padding:10px;box-sizing:border-box;' +
+      'touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;' +
       'font-family:-apple-system,Roboto,sans-serif;color:#c8ccd0;box-shadow:0 10px 30px rgba(0,0,0,0.92);';
 
     pickerBar.innerHTML =
-      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">' +
-        '<span style="font-size:11.5px;font-weight:900;color:#ef4444;letter-spacing:0.08em;">ELEMENT BLOCKER</span>' +
-        '<span id="__hud_picker_info" style="font-size:10px;color:#a3a8b0;font-family:monospace;">Tap element to highlight red</span>' +
+      '<div id="__hp_drag_handle" style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;cursor:grab;">' +
+        '<span style="font-size:11.5px;font-weight:900;color:#ef4444;letter-spacing:0.06em;white-space:nowrap;">⋮⋮ ELEMENT BLOCKER</span>' +
+        '<span id="__hud_picker_info" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;font-size:10px;color:#a3a8b0;font-family:monospace;">Drag bar or tap element</span>' +
+        '<button id="__hp_dock_toggle" type="button" title="Move Top / Bottom" style="flex:0 0 auto;height:22px;padding:0 7px;border-radius:999px;border:1px solid #4a4e56;background:#161618;color:#c8ccd0;font-size:10px;font-weight:800;">↕</button>' +
       '</div>' +
       '<div style="display:grid;grid-template-columns:1fr 1fr 1.2fr 0.9fr 0.9fr;gap:5px;">' +
         '<button id="__hp_parent" type="button" style="height:33px;border-radius:999px;border:1px solid #4a4e56;background:#161618;color:#c8ccd0;font-size:10.5px;font-weight:800;">Broader ↑</button>' +
@@ -2908,6 +2913,107 @@
       '</div>';
 
     document.documentElement.appendChild(pickerBar);
+
+    (function setupPickerBarDrag(bar) {
+      let dragging = false;
+      let startClientX = 0;
+      let startClientY = 0;
+      let startLeft = 8;
+      let startTop = 8;
+
+      function clampBarPosition(nextLeft, nextTop) {
+        const rect = bar.getBoundingClientRect();
+        const vw = Math.max(240, window.innerWidth || document.documentElement.clientWidth || 360);
+        const vh = Math.max(240, window.innerHeight || document.documentElement.clientHeight || 640);
+        const maxLeft = Math.max(4, vw - rect.width - 4);
+        const maxTop = Math.max(4, vh - rect.height - 4);
+        const clampedLeft = Math.min(maxLeft, Math.max(4, nextLeft));
+        const clampedTop = Math.min(maxTop, Math.max(4, nextTop));
+        bar.style.left = clampedLeft + 'px';
+        bar.style.top = clampedTop + 'px';
+        bar.style.right = 'auto';
+        bar.style.bottom = 'auto';
+      }
+
+      function beginDrag(clientX, clientY, target) {
+        if (target && target.closest && target.closest('button')) return false;
+        const rect = bar.getBoundingClientRect();
+        dragging = true;
+        startClientX = clientX;
+        startClientY = clientY;
+        startLeft = rect.left;
+        startTop = rect.top;
+        bar.style.cursor = 'grabbing';
+        return true;
+      }
+
+      function moveDrag(clientX, clientY) {
+        if (!dragging) return;
+        clampBarPosition(startLeft + (clientX - startClientX), startTop + (clientY - startClientY));
+      }
+
+      function endDrag() {
+        if (!dragging) return;
+        dragging = false;
+        bar.style.cursor = 'grab';
+      }
+
+      bar.addEventListener('touchstart', function(ev) {
+        if (!ev.touches || ev.touches.length !== 1) return;
+        const t = ev.touches[0];
+        if (beginDrag(t.clientX, t.clientY, ev.target)) {
+          ev.stopPropagation();
+        }
+      }, { capture: true, passive: true });
+
+      bar.addEventListener('touchmove', function(ev) {
+        if (!dragging || !ev.touches || ev.touches.length !== 1) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const t = ev.touches[0];
+        moveDrag(t.clientX, t.clientY);
+      }, { capture: true, passive: false });
+
+      bar.addEventListener('touchend', function(ev) {
+        if (!dragging) return;
+        ev.stopPropagation();
+        endDrag();
+      }, { capture: true, passive: true });
+
+      bar.addEventListener('touchcancel', endDrag, { capture: true, passive: true });
+
+      bar.addEventListener('mousedown', function(ev) {
+        if (ev.button !== 0) return;
+        if (beginDrag(ev.clientX, ev.clientY, ev.target)) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+      }, true);
+
+      const onWinMouseMove = function(ev) {
+        if (!dragging) return;
+        moveDrag(ev.clientX, ev.clientY);
+      };
+      window.addEventListener('mousemove', onWinMouseMove, true);
+      window.addEventListener('mouseup', endDrag, true);
+      bar.__hudCleanupDrag = function() {
+        window.removeEventListener('mousemove', onWinMouseMove, true);
+        window.removeEventListener('mouseup', endDrag, true);
+      };
+
+      const dockBtn = document.getElementById('__hp_dock_toggle');
+      if (dockBtn) {
+        dockBtn.addEventListener('click', function(ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const rect = bar.getBoundingClientRect();
+          const vh = Math.max(240, window.innerHeight || document.documentElement.clientHeight || 640);
+          const isUpperHalf = (rect.top + rect.height / 2) < (vh / 2);
+          const targetTop = isUpperHalf ? (vh - rect.height - 12) : 8;
+          clampBarPosition(rect.left, targetTop);
+        }, true);
+      }
+    })(pickerBar);
 
     document.getElementById('__hp_parent').addEventListener('click', function(ev) {
       ev.preventDefault();
