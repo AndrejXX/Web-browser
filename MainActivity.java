@@ -184,7 +184,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private static final List<String> DEFAULT_MENU_LIST_ORDER = Arrays.asList(
             "bookmarks", "downloads", "offline_pages", "passwords", "reopen_tab",
-            "force_dark", "auto_hide_bar", "edge_gestures", "pull_down_settings", "pull_down_refresh", "hide_google_ai", "font_size", "grid_icon_size", "block_embeds", "js_enabled",
+            "force_dark", "auto_hide_bar", "edge_gestures", "pull_down_settings", "pull_down_refresh", "hide_google_ai", "pinch_zoom", "font_size", "grid_icon_size", "block_embeds", "js_enabled",
             "save_offline", "download_video", "reader_mode", "export_pdf", "blocked_elements", "add_speed_dial",
             "site_dark", "site_adblock", "site_embeds", "site_js", "site_autotrans", "site_clear_data",
             "ad_filters", "ad_whitelist", "bottom_bar_icons", "home_page",
@@ -372,6 +372,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private boolean pullDownOpensSettings = true;
     private boolean pullDownOpensRefresh = false;
     private boolean globalHideGoogleAi = true;
+    private boolean globalPinchZoom = true;
     private AudioManager audioManager;
     private AudioFocusRequest mediaAudioFocusRequest;
     private PowerManager.WakeLock mediaWakeLock;
@@ -685,6 +686,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         pullDownOpensRefresh = prefs.getBoolean("pull_down_opens_refresh", false);
         if (pullDownOpensRefresh) pullDownOpensSettings = false;
         globalHideGoogleAi = prefs.getBoolean("global_hide_google_ai", true);
+        globalPinchZoom = prefs.getBoolean("global_pinch_zoom", true);
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         uiHandler.postDelayed(this::cleanupStaleTempFilesAsync, 5000L);
@@ -3757,7 +3759,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         s.setDatabaseEnabled(!incognito);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
-        s.setBuiltInZoomControls(true);
+        s.setSupportZoom(globalPinchZoom);
+        s.setBuiltInZoomControls(globalPinchZoom);
         s.setDisplayZoomControls(false);
         s.setSupportMultipleWindows(true);
         s.setJavaScriptCanOpenWindowsAutomatically(false);
@@ -6619,6 +6622,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         if (tab == null || tab.webView == null) return;
         try {
             WebSettings s = tab.webView.getSettings();
+            s.setSupportZoom(globalPinchZoom);
+            s.setBuiltInZoomControls(globalPinchZoom);
+            s.setDisplayZoomControls(false);
             boolean isInternalHome = TextUtils.isEmpty(host) || BUILTIN_HOME_URL.equals(tab.url);
             boolean jsEnabled = isInternalHome || isSiteJsEnabled(host);
             if (s.getJavaScriptEnabled() != jsEnabled) {
@@ -7726,6 +7732,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             settings.put("pullDownOpensSettings", pullDownOpensSettings);
             settings.put("pullDownOpensRefresh", pullDownOpensRefresh);
             settings.put("hideGoogleAi", globalHideGoogleAi);
+            settings.put("pinchZoomEnabled", globalPinchZoom);
             settings.put("darkBgStyle", darkBgStyle);
             settings.put("textZoomPercent", textZoomPercent);
             settings.put("gridIconScalePercent", gridIconScalePercent);
@@ -7926,6 +7933,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 pullDownOpensSettings = st.optBoolean("pullDownOpensSettings", pullDownOpensSettings);
                 pullDownOpensRefresh = st.optBoolean("pullDownOpensRefresh", pullDownOpensRefresh);
                 globalHideGoogleAi = st.optBoolean("hideGoogleAi", globalHideGoogleAi);
+                globalPinchZoom = st.optBoolean("pinchZoomEnabled", globalPinchZoom);
                 if (pullDownOpensRefresh) pullDownOpensSettings = false;
                 darkBgStyle = st.optString("darkBgStyle", darkBgStyle);
                 textZoomPercent = Math.max(70, Math.min(160, st.optInt("textZoomPercent", textZoomPercent)));
@@ -7950,6 +7958,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                         .putBoolean("pull_down_opens_settings", pullDownOpensSettings)
                         .putBoolean("pull_down_opens_refresh", pullDownOpensRefresh)
                         .putBoolean("global_hide_google_ai", globalHideGoogleAi)
+                        .putBoolean("global_pinch_zoom", globalPinchZoom)
                         .putString("dark_bg_style", darkBgStyle)
                         .putInt("text_zoom_percent", textZoomPercent)
                         .putInt("grid_icon_scale_percent", gridIconScalePercent)
@@ -9032,6 +9041,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "pull_down_settings": return "Pull Menu";
             case "pull_down_refresh": return "Pull Refresh";
             case "hide_google_ai": return "Hide AI";
+            case "pinch_zoom": return "Pinch Zoom";
             case "download_video": return "Get Video";
             case "font_size": return "Font " + textZoomPercent + "%";
             case "grid_icon_size": return "Grid " + gridIconScalePercent + "%";
@@ -9091,6 +9101,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "pull_down_settings": return "↓";
             case "pull_down_refresh": return "↻\uFE0E";
             case "hide_google_ai": return "✦";
+            case "pinch_zoom": return "⤢";
             case "download_video": return "⬇";
             case "font_size": return "Aa";
             case "grid_icon_size": return "⊞";
@@ -9144,6 +9155,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "pull_down_settings": return "Pull-down gesture opens Settings";
             case "pull_down_refresh": return "Pull-down gesture opens refresh";
             case "hide_google_ai": return "Hide Google AI in search results";
+            case "pinch_zoom": return "Allow pinch-to-zoom on websites";
             case "download_video": return "Download video";
             case "font_size": return "Font size";
             case "grid_icon_size": return "Grid icon size";
@@ -9976,6 +9988,15 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     Toast.makeText(this, globalHideGoogleAi ? "Hide Google AI ON" : "Hide Google AI OFF", Toast.LENGTH_SHORT).show();
                 });
                 break;
+            case "pinch_zoom":
+                addMinimalTopToggle(parent, icon, label, globalPinchZoom, v -> {
+                    globalPinchZoom = !globalPinchZoom;
+                    prefs.edit().putBoolean("global_pinch_zoom", globalPinchZoom).apply();
+                    applyPinchZoomToAllTabs();
+                    dialog.dismiss();
+                    Toast.makeText(this, globalPinchZoom ? "Pinch-to-zoom ON" : "Pinch-to-zoom OFF", Toast.LENGTH_SHORT).show();
+                });
+                break;
             case "download_video":
                 addMinimalTopAction(parent, icon, label, v -> {
                     dialog.dismiss();
@@ -10521,6 +10542,13 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     applyHideGoogleAiToAllTabs();
                 });
                 break;
+            case "pinch_zoom":
+                addMinimalSwitchRow(list, "⤢", lbl, globalPinchZoom, checked -> {
+                    globalPinchZoom = checked;
+                    prefs.edit().putBoolean("global_pinch_zoom", checked).apply();
+                    applyPinchZoomToAllTabs();
+                });
+                break;
             case "font_size":
                 addFontSizeSliderRow(list, lbl, onRefreshMenu);
                 break;
@@ -11014,6 +11042,22 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         }
     }
 
+    private void applyPinchZoomToAllTabs() {
+        for (BrowserTab t : tabs) {
+            if (t.webView != null) {
+                try {
+                    WebSettings ws = t.webView.getSettings();
+                    ws.setSupportZoom(globalPinchZoom);
+                    ws.setBuiltInZoomControls(globalPinchZoom);
+                    ws.setDisplayZoomControls(false);
+                } catch (Exception ignored) {}
+                if (!BUILTIN_HOME_URL.equals(t.url)) {
+                    t.webView.evaluateJavascript("if(window.__hudSetPinchZoom){window.__hudSetPinchZoom(" + globalPinchZoom + ");}", null);
+                }
+            }
+        }
+    }
+
     private void addFontSizeSliderRow(LinearLayout parent, String label, final Runnable onRefresh) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -11397,6 +11441,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 o.put("adblockEnabled", globalAdblockEnabled && isSiteAdblockEnabled(eff) && !isHostWhitelisted(eff));
                 o.put("youtubeAdSkipEnabled", globalAdblockEnabled);
                 o.put("hideGoogleAi", globalHideGoogleAi);
+                o.put("pinchZoomEnabled", globalPinchZoom);
                 return o.toString();
             } catch (Exception e) {
                 return "{}";

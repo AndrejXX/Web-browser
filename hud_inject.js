@@ -148,7 +148,8 @@
       consentMaticMode: 'reject',
       adblockEnabled: true,
       youtubeAdSkipEnabled: true,
-      hideGoogleAi: true
+      hideGoogleAi: true,
+      pinchZoomEnabled: true
     };
   }
 
@@ -193,6 +194,76 @@
     enforceDesktopViewport();
     document.addEventListener('DOMContentLoaded', enforceDesktopViewport, { once: true });
     setTimeout(enforceDesktopViewport, 400);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 1c. GLOBAL PINCH-TO-ZOOM UNLOCKER (OVERRIDES user-scalable=no / maximum-scale=1)
+  // ---------------------------------------------------------------------------
+  let hudPinchZoomEnabled = (cfg.pinchZoomEnabled !== false) && !isInternal && !isSubFrame;
+  let viewportZoomObserver = null;
+
+  function unlockViewportPinchZoom() {
+    if (!hudPinchZoomEnabled || cfg.desktopMode || isInternal || isSubFrame) return;
+    try {
+      const metas = document.querySelectorAll('meta[name="viewport"]');
+      metas.forEach(function(m) {
+        const cur = m.getAttribute('content') || '';
+        if (!m.hasAttribute('data-hud-orig-vp')) {
+          m.setAttribute('data-hud-orig-vp', cur);
+        }
+        let next = cur
+          .replace(/user-scalable\s*=\s*(no|0|false)/gi, 'user-scalable=yes')
+          .replace(/maximum-scale\s*=\s*[0-9.]+/gi, 'maximum-scale=5.0');
+        if (!/user-scalable/i.test(next)) {
+          next = next ? (next + ', user-scalable=yes') : 'width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes';
+        }
+        if (!/maximum-scale/i.test(next)) {
+          next += ', maximum-scale=5.0';
+        }
+        if (next !== cur) {
+          m.setAttribute('content', next);
+        }
+      });
+    } catch (e) {}
+  }
+
+  function restoreViewportPinchZoom() {
+    try {
+      document.querySelectorAll('meta[name="viewport"][data-hud-orig-vp]').forEach(function(m) {
+        const orig = m.getAttribute('data-hud-orig-vp');
+        if (orig !== null) m.setAttribute('content', orig);
+        m.removeAttribute('data-hud-orig-vp');
+      });
+    } catch (e) {}
+  }
+
+  window.__hudSetPinchZoom = function(enabled) {
+    hudPinchZoomEnabled = Boolean(enabled) && !isInternal && !isSubFrame;
+    if (hudPinchZoomEnabled) {
+      unlockViewportPinchZoom();
+      if (!viewportZoomObserver && document.head) {
+        viewportZoomObserver = new MutationObserver(unlockViewportPinchZoom);
+        viewportZoomObserver.observe(document.head, { childList: true, subtree: true, attributes: true, attributeFilter: ['content'] });
+      }
+    } else {
+      if (viewportZoomObserver) {
+        viewportZoomObserver.disconnect();
+        viewportZoomObserver = null;
+      }
+      restoreViewportPinchZoom();
+    }
+  };
+
+  if (hudPinchZoomEnabled && !cfg.desktopMode) {
+    unlockViewportPinchZoom();
+    document.addEventListener('DOMContentLoaded', function() {
+      unlockViewportPinchZoom();
+      if (!viewportZoomObserver && document.head) {
+        viewportZoomObserver = new MutationObserver(unlockViewportPinchZoom);
+        viewportZoomObserver.observe(document.head, { childList: true, subtree: true, attributes: true, attributeFilter: ['content'] });
+      }
+    }, { once: true });
+    window.addEventListener('load', unlockViewportPinchZoom, { once: true });
   }
 
   // ---------------------------------------------------------------------------
@@ -1174,8 +1245,18 @@
 
   function getBaseDarkCss() {
     const bgHex = hudDarkBgStyle === 'gray' ? '#16181c' : '#000000';
+    const cardHex = hudDarkBgStyle === 'gray' ? '#1c1f24' : '#0e1013';
     const inpBg = hudDarkBgStyle === 'gray' ? '#23272e' : '#141619';
     return 'html, body { background-color: ' + bgHex + ' !important; color: #dde1e6; color-scheme: dark !important; }' +
+      '#coral_thread, [id^="coral_thread"], [class*="coral-talk"], #disqus_thread, .fb-comments {' +
+      ' background-color: ' + cardHex + ' !important; color: #dde1e6 !important; color-scheme: dark !important;' +
+      ' --palette-background-body: ' + cardHex + ' !important;' +
+      ' --palette-background-input: ' + inpBg + ' !important;' +
+      ' --palette-text-primary: #dde1e6 !important;' +
+      ' --palette-text-secondary: #a8aeb6 !important;' +
+      ' --coral-palette-background-body: ' + cardHex + ' !important;' +
+      ' --coral-palette-text-primary: #dde1e6 !important;' +
+      '}' +
       'input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select { background-color: ' + inpBg + ' !important; color: #dde1e6 !important; border-color: #3a3f49 !important; }' +
       '::placeholder { color: #828891 !important; }';
   }
@@ -1495,18 +1576,65 @@
     });
   }
 
+  const observedShadowRoots = new WeakSet();
+
+  function styleAndObserveShadowRoot(sr) {
+    if (!sr || !hudDarkApplied) return;
+    const bgHex = hudDarkBgStyle === 'gray' ? '#16181c' : '#000000';
+    const inpBg = hudDarkBgStyle === 'gray' ? '#23272e' : '#141619';
+    try {
+      let sst = sr.querySelector('#__hud_shadow_dark');
+      if (!sst) {
+        sst = document.createElement('style');
+        sst.id = '__hud_shadow_dark';
+        sr.appendChild(sst);
+      }
+      sst.textContent =
+        ':host { color-scheme: dark !important; background-color: ' + bgHex + ' !important; color: #dde1e6 !important;' +
+        ' --palette-background-body: ' + bgHex + ' !important; --palette-background-input: ' + inpBg + ' !important;' +
+        ' --palette-text-primary: #dde1e6 !important; --palette-text-secondary: #a8aeb6 !important; }' +
+        'input:not([type="checkbox"]):not([type="radio"]), textarea, select { background-color: ' + inpBg + ' !important; color: #dde1e6 !important; border-color: #3a3f49 !important; }';
+    } catch (e) {}
+    if (!observedShadowRoots.has(sr)) {
+      observedShadowRoots.add(sr);
+      try {
+        let srRescanTimer = null;
+        const sObs = new MutationObserver(function(muts) {
+          if (!hudDarkApplied) return;
+          let needsRescan = false;
+          for (let i = 0; i < muts.length; i++) {
+            const added = muts[i].addedNodes;
+            for (let j = 0; j < added.length; j++) {
+              const n = added[j];
+              if (n.nodeType !== 1) continue;
+              if (n.tagName === 'STYLE' || n.tagName === 'LINK') {
+                needsRescan = true;
+              } else if (!SKIP_TAGS.has(n.tagName)) {
+                enqueueDarkSubtree(n, false);
+              }
+            }
+          }
+          if (needsRescan && !srRescanTimer) {
+            srRescanTimer = setTimeout(function() {
+              srRescanTimer = null;
+              if (!hudDarkApplied || !sr.children) return;
+              currentDarkGen++;
+              for (let k = 0; k < sr.children.length; k++) {
+                enqueueDarkSubtree(sr.children[k], false);
+              }
+            }, 40);
+          }
+        });
+        sObs.observe(sr, { childList: true, subtree: true });
+      } catch (e) {}
+    }
+  }
+
   function pushElementChildren(el, isColored, targetList) {
-    // Open & Captured Shadow DOM support (custom web components / poll applets)
+    // Open & Captured Shadow DOM support (Coral Talk comments / custom web components / poll applets)
     const sr = el.shadowRoot || __hudShadowRoots.get(el);
     if (sr) {
-      try {
-        if (!sr.querySelector('#__hud_shadow_dark')) {
-          const sst = document.createElement('style');
-          sst.id = '__hud_shadow_dark';
-          sst.textContent = ':host { color-scheme: dark !important; background-color: #16181c !important; color: #dde1e6 !important; }';
-          sr.appendChild(sst);
-        }
-      } catch (e) {}
+      styleAndObserveShadowRoot(sr);
       if (sr.children && sr.children.length > 0) {
         const sChildren = sr.children;
         for (let i = 0; i < sChildren.length; i++) {
@@ -1683,17 +1811,12 @@
   }
 
   window.__hudEnqueueShadow = function(sr) {
-    if (!hudDarkApplied || !sr || !sr.children) return;
-    try {
-      if (!sr.querySelector('#__hud_shadow_dark')) {
-        const sst = document.createElement('style');
-        sst.id = '__hud_shadow_dark';
-        sst.textContent = ':host { color-scheme: dark !important; background-color: #16181c !important; color: #dde1e6 !important; }';
-        sr.appendChild(sst);
+    if (!hudDarkApplied || !sr) return;
+    styleAndObserveShadowRoot(sr);
+    if (sr.children) {
+      for (let i = 0; i < sr.children.length; i++) {
+        enqueueDarkSubtree(sr.children[i], false);
       }
-    } catch (e) {}
-    for (let i = 0; i < sr.children.length; i++) {
-      enqueueDarkSubtree(sr.children[i], false);
     }
   };
 
@@ -1788,7 +1911,7 @@
 
   function scheduleStyleRescan() {
     if (!hudDarkDesired || isInternal) return;
-    if (styleRescanCount >= 8 || fullRescanTimer) return;
+    if (styleRescanCount >= 16 || fullRescanTimer) return;
     styleRescanCount++;
     fullRescanTimer = setTimeout(function() {
       fullRescanTimer = null;
@@ -1849,7 +1972,7 @@
     }
     if (!headObserver && document.head) {
       headObserver = new MutationObserver(function(mutations) {
-        if (!hudDarkDesired || styleRescanCount >= 5) return;
+        if (!hudDarkDesired || styleRescanCount >= 14) return;
         for (let i = 0; i < mutations.length; i++) {
           const added = mutations[i].addedNodes;
           for (let j = 0; j < added.length; j++) {
