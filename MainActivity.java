@@ -968,6 +968,13 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         GradientDrawable d = new GradientDrawable();
         d.setColor(fillColor);
         d.setCornerRadius(dp(radiusDp));
+        return d;
+    }
+
+    private GradientDrawable urlPillBg(int fillColor, int strokeColor, int strokeDp, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fillColor);
+        d.setCornerRadius(dp(radiusDp));
         if (strokeDp > 0) d.setStroke(dp(strokeDp), strokeColor);
         return d;
     }
@@ -1004,7 +1011,6 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         d.setColor(cSurface());
         float r = dp(18);
         d.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
-        d.setStroke(dp(1), cBorder());
         return d;
     }
 
@@ -4270,7 +4276,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         btnTabsBadge.setBackground(pillBg(cSurfaceAlt(), tab.incognito ? cIncognito() : cBorder(), 1, 9));
 
         if (urlBarWrapper != null) {
-            urlBarWrapper.setBackground(pillBg(cBg(), tab.incognito ? cIncognito() : cBorder(), 1, 20));
+            urlBarWrapper.setBackground(urlPillBg(cBg(), tab.incognito ? cIncognito() : cBorder(), 1, 20));
         }
         if (btnIncognitoIndicator != null) {
             btnIncognitoIndicator.setVisibility(tab.incognito ? View.VISIBLE : View.GONE);
@@ -8441,7 +8447,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setPadding(0, dp(10), 0, 0);
 
-        Button btnNew = makePillActionButton("+ New Tab", cPrimary(), cOnPrimary());
+        Button btnNew = makePillActionButton("+ New Tab", cSurfaceAlt(), cMint());
         btnNew.setOnClickListener(v -> {
             dialog.dismiss();
             createNewTab(getEffectiveHomeUrl(), false, true);

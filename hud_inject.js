@@ -1822,23 +1822,39 @@
     }
   };
 
-  const isSocialOrPollHost = /(^|\.)(twitter\.com|x\.com|twimg\.com|instagram\.com|cdninstagram\.com|anketa|poll)$/i.test(host)
-    || /anketa|poll/i.test(location.pathname || '');
-  const shouldForceDarkHere = (cfg.forceDark || (isSubFrame && isSocialOrPollHost && cfg.darkenSocialEmbeds !== false)) && !isInternal;
+  const isVideoHost = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be|vimeo\.com|dailymotion\.com|twitch\.tv|brid\.tv|jwplayer\.com|jwpcdn\.com|cloudflarestream\.com|videodelivery\.net)$/i.test(host);
+  const isSocialOrPollHost = /(^|\.)(twitter\.com|x\.com|twimg\.com|instagram\.com|cdninstagram\.com|strawpoll\.com|apester\.com|datawrapper\.dwcdn\.net|flourish\.studio|typeform\.com|riddle\.com|opinionstage\.com|anketa|poll)$/i.test(host)
+    || /anketa|poll|widget|embed/i.test(location.pathname || '');
+  const shouldForceDarkHere = (cfg.forceDark || (isSubFrame && !isVideoHost && cfg.darkenSocialEmbeds !== false)) && !isInternal;
 
   if (!isInternal && !isSubFrame && cfg.forceDark && cfg.darkenSocialEmbeds !== false) {
+    const notVideoIframe = ':not([data-hud-same-origin-frame="1"]):not([src*="youtube"]):not([src*="youtu.be"]):not([src*="vimeo"]):not([src*="dailymotion"]):not([src*="twitch"]):not([src*="brid.tv"]):not([src*="jwplayer"]):not([src*="cloudflarestream"]):not([src*="videodelivery"]):not([src*="video"])';
     const embedDarkCss = document.createElement('style');
     embedDarkCss.id = '__hud_social_embed_dark';
     embedDarkCss.textContent = [
-      'iframe[src*="twitter.com"]:not([data-hud-same-origin-frame="1"])',
-      'iframe[src*="x.com"]:not([data-hud-same-origin-frame="1"])',
-      'iframe[src*="instagram.com"]:not([data-hud-same-origin-frame="1"])',
-      'iframe[src*="anketa" i]:not([data-hud-same-origin-frame="1"])',
-      'iframe[src*="poll" i]:not([data-hud-same-origin-frame="1"])',
-      'iframe[id*="anketa" i]:not([data-hud-same-origin-frame="1"])',
-      'iframe[class*="anketa" i]:not([data-hud-same-origin-frame="1"])',
-      'iframe[id*="poll" i]:not([data-hud-same-origin-frame="1"])',
-      'iframe[class*="poll" i]:not([data-hud-same-origin-frame="1"])'
+      'iframe[src*="twitter.com"]' + notVideoIframe,
+      'iframe[src*="x.com"]' + notVideoIframe,
+      'iframe[src*="instagram.com"]' + notVideoIframe,
+      'iframe[src*="anketa" i]' + notVideoIframe,
+      'iframe[src*="poll" i]' + notVideoIframe,
+      'iframe[src*="strawpoll"]' + notVideoIframe,
+      'iframe[src*="apester"]' + notVideoIframe,
+      'iframe[src*="datawrapper"]' + notVideoIframe,
+      'iframe[src*="flourish"]' + notVideoIframe,
+      'iframe[src*="typeform"]' + notVideoIframe,
+      'iframe[src*="riddle"]' + notVideoIframe,
+      'iframe[src*="opinionstage"]' + notVideoIframe,
+      'iframe[id*="anketa" i]' + notVideoIframe,
+      'iframe[class*="anketa" i]' + notVideoIframe,
+      'iframe[id*="poll" i]' + notVideoIframe,
+      'iframe[class*="poll" i]' + notVideoIframe,
+      'article iframe' + notVideoIframe,
+      '.article-text iframe' + notVideoIframe,
+      '.text iframe' + notVideoIframe,
+      '[class*="article"] iframe' + notVideoIframe,
+      '[class*="embed"] iframe' + notVideoIframe,
+      '[class*="poll" i] iframe' + notVideoIframe,
+      '[class*="anketa" i] iframe' + notVideoIframe
     ].join(', ') + ' { color-scheme: dark !important; background-color: #16181c !important; filter: invert(0.91) hue-rotate(180deg) contrast(0.95) !important; }\n' +
     [
       'blockquote.twitter-tweet',
@@ -1853,8 +1869,87 @@
     (document.head || document.documentElement).appendChild(embedDarkCss);
   }
 
+  // Add clickable dark link pills to embedded Twitter/X and Instagram posts
+  function extractSocialPostUrl(el) {
+    if (!el) return '';
+    try {
+      const instaPerm = el.getAttribute('data-instgrm-permalink');
+      if (instaPerm && /^https?:\/\//i.test(instaPerm)) return instaPerm.split('?')[0];
+      if (el.tagName === 'BLOCKQUOTE') {
+        const links = el.querySelectorAll('a[href]');
+        for (let i = links.length - 1; i >= 0; i--) {
+          const h = links[i].href || '';
+          if (/^https?:\/\/(www\.)?(twitter\.com|x\.com)\/[^/]+\/status\/\d+/i.test(h)) return h.split('?')[0];
+          if (/^https?:\/\/(www\.)?instagram\.com\/(p|reel|tv)\/[^/?#]+/i.test(h)) return h.split('?')[0];
+        }
+        if (links.length > 0 && /^https?:\/\//i.test(links[links.length - 1].href)) {
+          return links[links.length - 1].href;
+        }
+      }
+      if (el.tagName === 'IFRAME') {
+        const src = el.getAttribute('src') || el.src || '';
+        if (!src) return '';
+        const u = new URL(src, location.href);
+        if (/(twitter\.com|x\.com)$/i.test(u.hostname)) {
+          const tweetId = u.searchParams.get('id') || (u.pathname.match(/\/status\/(\d+)/) || [])[1];
+          const screenName = u.searchParams.get('screen_name') || 'i';
+          if (tweetId) return 'https://x.com/' + screenName + '/status/' + tweetId;
+          const rawU = u.searchParams.get('url');
+          if (rawU && /^https?:\/\//i.test(rawU)) return rawU;
+          return 'https://x.com';
+        }
+        if (/instagram\.com$/i.test(u.hostname)) {
+          const m = u.pathname.match(/\/(p|reel|tv)\/([^/?#]+)/i);
+          if (m) return 'https://www.instagram.com/' + m[1] + '/' + m[2] + '/';
+          return 'https://www.instagram.com';
+        }
+      }
+    } catch (e) {}
+    return '';
+  }
+
+  function enhanceSocialEmbedsWithClickableLinks() {
+    if (isInternal || isSubFrame || !document.body) return;
+    try {
+      const nodes = document.querySelectorAll(
+        'blockquote.twitter-tweet, blockquote.instagram-media, iframe[src*="twitter.com"], iframe[src*="x.com"], iframe[src*="instagram.com"]'
+      );
+      for (let i = 0; i < nodes.length; i++) {
+        const el = nodes[i];
+        if (!el || el.getAttribute('data-hud-social-linked') === '1') continue;
+        const postUrl = extractSocialPostUrl(el);
+        if (!postUrl) continue;
+        el.setAttribute('data-hud-social-linked', '1');
+        const isInsta = /instagram\.com/i.test(postUrl);
+        const pill = document.createElement('a');
+        pill.id = '__hud_social_link_' + i;
+        pill.href = postUrl;
+        pill.target = '_blank';
+        pill.rel = 'noopener noreferrer';
+        pill.textContent = (isInsta ? '↗ Otvori objavu na Instagramu: ' : '↗ Otvori objavu na X / Twitter: ')
+          + postUrl.replace(/^https?:\/\/(www\.)?/, '').slice(0, 46);
+        pill.style.cssText =
+          'display:inline-flex;align-items:center;gap:6px;margin:6px 0 4px 0;padding:7px 12px;' +
+          'border-radius:999px;background:#1f2228;color:#38bdf8;font-family:-apple-system,Roboto,sans-serif;' +
+          'font-size:12px;font-weight:700;text-decoration:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        if (el.parentNode) {
+          el.parentNode.insertBefore(pill, el);
+        }
+      }
+    } catch (e) {}
+  }
+
+  if (!isInternal && !isSubFrame) {
+    document.addEventListener('DOMContentLoaded', enhanceSocialEmbedsWithClickableLinks, { once: true });
+    window.addEventListener('load', function() {
+      enhanceSocialEmbedsWithClickableLinks();
+      setTimeout(enhanceSocialEmbedsWithClickableLinks, 1200);
+      setTimeout(enhanceSocialEmbedsWithClickableLinks, 2800);
+    }, { once: true });
+  }
+
   if (shouldForceDarkHere) {
-    window.__hudSetForceDark(true, isSocialOrPollHost ? false : (cfg.forceDarkSmart !== false));
+    window.__hudSetForceDark(true, (isSubFrame || isSocialOrPollHost) ? false : (cfg.forceDarkSmart !== false));
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', function() {
         if (hudBlockEmbeds && document.body) {
@@ -2432,13 +2527,13 @@
   let pickerActive = false;
   let pickedEl = null;
   let pickerHistoryStack = [];
-  let pickerShield = null;
   let pickerBox = null;
   let pickerBar = null;
   let pickerCss = null;
   let pickerTouchX = 0;
   let pickerTouchY = 0;
   let pickerTouchMoved = false;
+  let pickerLastTouchTs = 0;
 
   function updatePickerHighlight() {
     if (!pickerBox) return;
@@ -2493,10 +2588,8 @@
   function pickElementAt(clientX, clientY) {
     if (!pickerActive) return;
     pickerHistoryStack = [];
-    if (pickerShield) pickerShield.style.display = 'none';
     const appletHit = findAppletAtPoint(clientX, clientY);
     if (appletHit) {
-      if (pickerShield) pickerShield.style.display = 'block';
       pickedEl = appletHit;
       updatePickerHighlight();
       return;
@@ -2505,11 +2598,58 @@
     try {
       hit = document.elementFromPoint(clientX, clientY);
     } catch (e) {}
-    if (pickerShield) pickerShield.style.display = 'block';
     if (hit && !isHudOwnEl(hit) && hit !== document.body && hit !== document.documentElement) {
       pickedEl = hit;
       updatePickerHighlight();
     }
+  }
+
+  function isPickerBarTarget(target) {
+    return Boolean(pickerBar && target && (target === pickerBar || pickerBar.contains(target)));
+  }
+
+  function onPickerDocTouchStart(e) {
+    if (!pickerActive || isPickerBarTarget(e.target)) return;
+    if (e.touches && e.touches.length === 1) {
+      pickerTouchX = e.touches[0].clientX;
+      pickerTouchY = e.touches[0].clientY;
+      pickerTouchMoved = false;
+    }
+  }
+
+  function onPickerDocTouchMove(e) {
+    if (!pickerActive || !e.touches || e.touches.length !== 1) return;
+    if (Math.abs(e.touches[0].clientX - pickerTouchX) > 12 || Math.abs(e.touches[0].clientY - pickerTouchY) > 12) {
+      pickerTouchMoved = true;
+    }
+  }
+
+  function onPickerDocTouchEnd(e) {
+    if (!pickerActive || isPickerBarTarget(e.target)) return;
+    if (pickerTouchMoved) return;
+    if (e.changedTouches && e.changedTouches.length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      pickerLastTouchTs = Date.now();
+      pickElementAt(e.changedTouches[0].clientX, e.changedTouches[0].clientY);
+    }
+  }
+
+  function onPickerDocSuppress(e) {
+    if (!pickerActive || isPickerBarTarget(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+  }
+
+  function onPickerDocClick(e) {
+    if (!pickerActive || isPickerBarTarget(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    if (Date.now() - pickerLastTouchTs < 600) return;
+    pickElementAt(e.clientX, e.clientY);
   }
 
   function onPickerScroll() {
@@ -2520,9 +2660,16 @@
     pickerActive = false;
     pickedEl = null;
     pickerHistoryStack = [];
+    document.removeEventListener('touchstart', onPickerDocTouchStart, true);
+    document.removeEventListener('touchmove', onPickerDocTouchMove, true);
+    document.removeEventListener('touchend', onPickerDocTouchEnd, true);
+    document.removeEventListener('pointerdown', onPickerDocSuppress, true);
+    document.removeEventListener('pointerup', onPickerDocSuppress, true);
+    document.removeEventListener('mousedown', onPickerDocSuppress, true);
+    document.removeEventListener('mouseup', onPickerDocSuppress, true);
+    document.removeEventListener('click', onPickerDocClick, true);
     window.removeEventListener('scroll', onPickerScroll, true);
     if (pickerCss) { pickerCss.remove(); pickerCss = null; }
-    if (pickerShield) { pickerShield.remove(); pickerShield = null; }
     if (pickerBox) { pickerBox.remove(); pickerBox = null; }
     if (pickerBar) { pickerBar.remove(); pickerBar = null; }
   };
@@ -2538,42 +2685,10 @@
     pickerCss.id = '__hud_picker_css';
     pickerCss.textContent =
       'iframe, embed, object, applet, video, canvas {' +
+      ' pointer-events: none !important;' +
       ' outline: 1px dashed rgba(239, 68, 68, 0.55) !important;' +
       '}';
     (document.head || document.documentElement).appendChild(pickerCss);
-
-    pickerShield = document.createElement('div');
-    pickerShield.id = '__hud_picker_shield';
-    pickerShield.style.cssText =
-      'position:fixed;inset:0;z-index:2147483645;background:transparent;touch-action:pan-y;';
-    pickerShield.addEventListener('touchstart', function(e) {
-      if (e.touches && e.touches.length === 1) {
-        pickerTouchX = e.touches[0].clientX;
-        pickerTouchY = e.touches[0].clientY;
-        pickerTouchMoved = false;
-      }
-    }, { passive: true });
-    pickerShield.addEventListener('touchmove', function(e) {
-      if (e.touches && e.touches.length === 1) {
-        if (Math.abs(e.touches[0].clientX - pickerTouchX) > 12 || Math.abs(e.touches[0].clientY - pickerTouchY) > 12) {
-          pickerTouchMoved = true;
-        }
-      }
-    }, { passive: true });
-    pickerShield.addEventListener('touchend', function(e) {
-      if (pickerTouchMoved) return;
-      if (e.changedTouches && e.changedTouches.length > 0) {
-        e.preventDefault();
-        e.stopPropagation();
-        pickElementAt(e.changedTouches[0].clientX, e.changedTouches[0].clientY);
-      }
-    }, { passive: false });
-    pickerShield.addEventListener('click', function(e) {
-      e.preventDefault();
-      e.stopPropagation();
-      pickElementAt(e.clientX, e.clientY);
-    }, true);
-    document.documentElement.appendChild(pickerShield);
 
     pickerBox = document.createElement('div');
     pickerBox.id = '__hud_picker_box';
@@ -2664,6 +2779,14 @@
       window.__hudStopPicker();
     }, true);
 
+    document.addEventListener('touchstart', onPickerDocTouchStart, { capture: true, passive: true });
+    document.addEventListener('touchmove', onPickerDocTouchMove, { capture: true, passive: true });
+    document.addEventListener('touchend', onPickerDocTouchEnd, { capture: true, passive: false });
+    document.addEventListener('pointerdown', onPickerDocSuppress, true);
+    document.addEventListener('pointerup', onPickerDocSuppress, true);
+    document.addEventListener('mousedown', onPickerDocSuppress, true);
+    document.addEventListener('mouseup', onPickerDocSuppress, true);
+    document.addEventListener('click', onPickerDocClick, true);
     window.addEventListener('scroll', onPickerScroll, { capture: true, passive: true });
   };
 
