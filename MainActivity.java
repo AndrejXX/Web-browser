@@ -1441,9 +1441,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 return handleBottomBarGesture(ev);
             }
         };
-        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
+        bottomBar.setOrientation(LinearLayout.VERTICAL);
         bottomBar.setGravity(Gravity.CENTER_VERTICAL);
-        bottomBar.setPadding(dp(6), dp(7), dp(6), dp(7));
+        bottomBar.setPadding(dp(6), dp(5), dp(6), dp(5));
         bottomBar.setOnLongClickListener(v -> {
             showMainMenuDialog();
             return true;
@@ -1453,7 +1453,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         rebuildBottomBarOrder();
 
         rootLayout.addView(bottomBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(56)
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
         outerRoot.addView(rootLayout);
@@ -1723,117 +1723,239 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         btnMenu.setOnClickListener(v -> showMainMenuDialog());
     }
 
+    private boolean isToolbarLayoutToken(String id) {
+        return id != null && (id.startsWith("spacer_") || id.startsWith("flex_spacer_") || id.startsWith("new_row_"));
+    }
+
+    private int toolbarItemFootprintDp(String id) {
+        if ("url".equals(id)) return 156;
+        if (id.startsWith("flex_spacer_")) return 28;
+        if (id.startsWith("spacer_")) return 34;
+        if ("ip_whois".equals(id) || "translate".equals(id)) return 39;
+        return 35;
+    }
+
+    private void detachFromParentSafe(View v) {
+        if (v != null && v.getParent() instanceof ViewGroup) {
+            ((ViewGroup) v.getParent()).removeView(v);
+        }
+    }
+
+    private LinearLayout createBottomBarRowContainer(boolean isSecondRow) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(44)
+        );
+        if (isSecondRow) {
+            rLp.topMargin = dp(4);
+        }
+        bottomBar.addView(row, rLp);
+        return row;
+    }
+
+    private void addSingleWidgetToBottomRow(LinearLayout targetRow, String id) {
+        if ("back".equals(id)) {
+            detachFromParentSafe(btnBack);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(38));
+            lp.setMargins(dp(1), 0, dp(2), 0);
+            targetRow.addView(btnBack, lp);
+        } else if ("refresh".equals(id)) {
+            detachFromParentSafe(btnRefresh);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(btnRefresh, lp);
+        } else if ("home".equals(id)) {
+            detachFromParentSafe(btnHome);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(btnHome, lp);
+        } else if ("bookmarks".equals(id)) {
+            detachFromParentSafe(btnBookmarks);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(btnBookmarks, lp);
+        } else if ("history".equals(id)) {
+            detachFromParentSafe(btnHistory);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(btnHistory, lp);
+        } else if ("downloads".equals(id)) {
+            detachFromParentSafe(btnDownloads);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(btnDownloads, lp);
+        } else if ("offline".equals(id)) {
+            detachFromParentSafe(btnOffline);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(btnOffline, lp);
+        } else if ("find".equals(id)) {
+            detachFromParentSafe(btnFind);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(btnFind, lp);
+        } else if ("url".equals(id)) {
+            detachFromParentSafe(urlBarWrapper);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+            lp.setMargins(dp(3), 0, dp(4), 0);
+            targetRow.addView(urlBarWrapper, lp);
+        } else if ("translate".equals(id)) {
+            detachFromParentSafe(btnTranslate);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(34));
+            lp.setMargins(dp(2), 0, dp(3), 0);
+            targetRow.addView(btnTranslate, lp);
+        } else if ("embeds".equals(id)) {
+            detachFromParentSafe(btnEmbeds);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(btnEmbeds, lp);
+        } else if ("js".equals(id)) {
+            detachFromParentSafe(btnJs);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(btnJs, lp);
+        } else if ("adblock".equals(id)) {
+            detachFromParentSafe(btnAdblock);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
+            lp.setMargins(dp(2), 0, dp(3), 0);
+            targetRow.addView(btnAdblock, lp);
+        } else if ("darken".equals(id)) {
+            detachFromParentSafe(btnDarken);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
+            lp.setMargins(dp(2), 0, dp(3), 0);
+            targetRow.addView(btnDarken, lp);
+        } else if ("googlebot".equals(id)) {
+            detachFromParentSafe(btnGooglebot);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
+            lp.setMargins(dp(2), 0, dp(3), 0);
+            targetRow.addView(btnGooglebot, lp);
+        } else if ("fullscreen".equals(id)) {
+            detachFromParentSafe(btnFullScreen);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
+            lp.setMargins(dp(2), 0, dp(3), 0);
+            targetRow.addView(btnFullScreen, lp);
+        } else if ("onehand".equals(id)) {
+            detachFromParentSafe(btnOneHand);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
+            lp.setMargins(dp(2), 0, dp(3), 0);
+            targetRow.addView(btnOneHand, lp);
+        } else if ("timer".equals(id)) {
+            detachFromParentSafe(btnTimer);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(btnTimer, lp);
+        } else if ("ip_whois".equals(id)) {
+            detachFromParentSafe(btnIpWhois);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(34));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(btnIpWhois, lp);
+        } else if ("clear_urls".equals(id)) {
+            detachFromParentSafe(btnClearUrls);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(btnClearUrls, lp);
+        } else if ("site_notes".equals(id)) {
+            detachFromParentSafe(btnSiteNotes);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(btnSiteNotes, lp);
+        } else if ("consent_matic".equals(id)) {
+            detachFromParentSafe(btnConsentMatic);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(btnConsentMatic, lp);
+        } else if ("single_file".equals(id)) {
+            detachFromParentSafe(btnSingleFile);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(btnSingleFile, lp);
+        } else if ("stylus".equals(id)) {
+            detachFromParentSafe(btnStylus);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(btnStylus, lp);
+        } else if ("tabs".equals(id)) {
+            detachFromParentSafe(btnTabsBadge);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(32));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(btnTabsBadge, lp);
+        } else if ("menu".equals(id)) {
+            detachFromParentSafe(btnMenu);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(38));
+            lp.setMargins(dp(1), 0, dp(1), 0);
+            targetRow.addView(btnMenu, lp);
+        } else if (id.startsWith("spacer_")) {
+            View fixedSpacer = new View(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(32));
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            targetRow.addView(fixedSpacer, lp);
+        } else if (id.startsWith("flex_spacer_")) {
+            View flexSpacer = new View(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(32), 1f);
+            targetRow.addView(flexSpacer, lp);
+        }
+    }
+
     private void rebuildBottomBarOrder() {
         if (bottomBar == null) return;
         bottomBar.removeAllViews();
 
+        float density = getResources().getDisplayMetrics().density;
+        int screenWidthDp = Math.max(320, (int) (getResources().getDisplayMetrics().widthPixels / Math.max(1f, density)));
+        int availableRowWidthDp = screenWidthDp - 14;
+
+        List<List<String>> rows = new ArrayList<>();
+        List<String> currentRow = new ArrayList<>();
+        int usedWidthDp = 0;
+
         for (String id : toolbarOrder) {
-            if ("back".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(38));
-                lp.setMargins(dp(1), 0, dp(2), 0);
-                bottomBar.addView(btnBack, lp);
-            } else if ("refresh".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnRefresh, lp);
-            } else if ("home".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnHome, lp);
-            } else if ("bookmarks".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnBookmarks, lp);
-            } else if ("history".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnHistory, lp);
-            } else if ("downloads".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnDownloads, lp);
-            } else if ("offline".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnOffline, lp);
-            } else if ("find".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(36));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnFind, lp);
-            } else if ("url".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1f);
-                lp.setMargins(dp(3), 0, dp(4), 0);
-                bottomBar.addView(urlBarWrapper, lp);
-            } else if ("translate".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(34));
-                lp.setMargins(dp(2), 0, dp(3), 0);
-                bottomBar.addView(btnTranslate, lp);
-            } else if ("embeds".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnEmbeds, lp);
-            } else if ("js".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnJs, lp);
-            } else if ("adblock".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
-                lp.setMargins(dp(2), 0, dp(3), 0);
-                bottomBar.addView(btnAdblock, lp);
-            } else if ("darken".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
-                lp.setMargins(dp(2), 0, dp(3), 0);
-                bottomBar.addView(btnDarken, lp);
-            } else if ("googlebot".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
-                lp.setMargins(dp(2), 0, dp(3), 0);
-                bottomBar.addView(btnGooglebot, lp);
-            } else if ("fullscreen".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
-                lp.setMargins(dp(2), 0, dp(3), 0);
-                bottomBar.addView(btnFullScreen, lp);
-            } else if ("onehand".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
-                lp.setMargins(dp(2), 0, dp(3), 0);
-                bottomBar.addView(btnOneHand, lp);
-            } else if ("timer".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnTimer, lp);
-            } else if ("ip_whois".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(34));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnIpWhois, lp);
-            } else if ("clear_urls".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnClearUrls, lp);
-            } else if ("site_notes".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnSiteNotes, lp);
-            } else if ("consent_matic".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnConsentMatic, lp);
-            } else if ("single_file".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnSingleFile, lp);
-            } else if ("stylus".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnStylus, lp);
-            } else if ("tabs".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(32));
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                bottomBar.addView(btnTabsBadge, lp);
-            } else if ("menu".equals(id)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(38));
-                lp.setMargins(dp(1), 0, dp(1), 0);
-                bottomBar.addView(btnMenu, lp);
+            if (id.startsWith("new_row_")) {
+                if (!currentRow.isEmpty() && rows.size() < 2) {
+                    rows.add(currentRow);
+                    currentRow = new ArrayList<>();
+                    usedWidthDp = 0;
+                }
+                continue;
+            }
+            int itemDp = toolbarItemFootprintDp(id);
+            if (!currentRow.isEmpty() && (usedWidthDp + itemDp > availableRowWidthDp) && rows.size() < 2) {
+                rows.add(currentRow);
+                currentRow = new ArrayList<>();
+                usedWidthDp = 0;
+            }
+            currentRow.add(id);
+            usedWidthDp += itemDp;
+        }
+        if (!currentRow.isEmpty()) {
+            rows.add(currentRow);
+        }
+        // Merge any overflow beyond row 2 into row 2 so at most 2 clean rows exist
+        while (rows.size() > 2) {
+            List<String> extra = rows.remove(rows.size() - 1);
+            rows.get(1).addAll(extra);
+        }
+
+        for (int rIdx = 0; rIdx < rows.size(); rIdx++) {
+            List<String> rowItems = rows.get(rIdx);
+            if (rowItems.isEmpty()) continue;
+            LinearLayout rowView = createBottomBarRowContainer(rIdx > 0);
+            boolean rowHasFlexible = false;
+            for (String itemId : rowItems) {
+                if ("url".equals(itemId) || itemId.startsWith("flex_spacer_")) {
+                    rowHasFlexible = true;
+                    break;
+                }
+            }
+            if (!rowHasFlexible) {
+                rowView.setGravity(Gravity.CENTER_VERTICAL | Gravity.CENTER_HORIZONTAL);
+            }
+            for (String itemId : rowItems) {
+                addSingleWidgetToBottomRow(rowView, itemId);
             }
         }
+
         syncBottomBarVisibility();
         updateBottomBarUi();
     }
@@ -6535,6 +6657,11 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     }
 
     private String toolbarLabelFor(String id) {
+        if (id != null) {
+            if (id.startsWith("spacer_")) return "⬚ Spacer (fixed)";
+            if (id.startsWith("flex_spacer_")) return "↔ Flex Spacer (auto)";
+            if (id.startsWith("new_row_")) return "↵ New Row (2nd line)";
+        }
         switch (id) {
             case "back": return "‹ Back / Forward";
             case "refresh": return "↻ Refresh";
@@ -6566,6 +6693,15 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         }
     }
 
+    private void insertToolbarLayoutToken(String prefix) {
+        String token = prefix + System.currentTimeMillis() + "_" + (int) (Math.random() * 1000);
+        int menuPos = toolbarOrder.indexOf("menu");
+        if (menuPos >= 0) toolbarOrder.add(menuPos, token);
+        else toolbarOrder.add(token);
+        saveToolbarOrder();
+        rebuildBottomBarOrder();
+    }
+
     private void showToolbarCustomizerDialog() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -6573,7 +6709,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         box.setPadding(dp(14), dp(14), dp(14), dp(14));
 
         TextView hdr = new TextView(this);
-        hdr.setText("BOTTOM BAR ICONS (ORDER & VISIBILITY)");
+        hdr.setText("BOTTOM BAR ICONS & 2-ROW LAYOUT");
         hdr.setTextColor(cPrimary());
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
@@ -6581,7 +6717,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         box.addView(hdr);
 
         TextView sub = new TextView(this);
-        sub.setText("Toggle any icon on/off or reorder using the arrows.");
+        sub.setText("Wraps automatically into 2 rows when full, or add Spacers / New Row.");
         sub.setTextColor(cMuted());
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         sub.setPadding(0, 0, 0, dp(8));
@@ -6595,27 +6731,61 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         list.setOrientation(LinearLayout.VERTICAL);
 
         Runnable[] refreshHolder = new Runnable[1];
+
+        // Quick-add layout element buttons: + Spacer, + Flex Spacer, + New Row
+        LinearLayout addLayoutRow = new LinearLayout(this);
+        addLayoutRow.setOrientation(LinearLayout.HORIZONTAL);
+        addLayoutRow.setPadding(0, 0, 0, dp(8));
+
+        Button btnAddSpacer = makePillActionButton("+ Spacer", cSurfaceAlt(), cMint());
+        btnAddSpacer.setOnClickListener(v -> {
+            insertToolbarLayoutToken("spacer_");
+            refreshHolder[0].run();
+        });
+        LinearLayout.LayoutParams sp1Lp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        sp1Lp.setMargins(0, 0, dp(4), 0);
+        addLayoutRow.addView(btnAddSpacer, sp1Lp);
+
+        Button btnAddFlexSpacer = makePillActionButton("+ Flex Spacer", cSurfaceAlt(), cMint());
+        btnAddFlexSpacer.setOnClickListener(v -> {
+            insertToolbarLayoutToken("flex_spacer_");
+            refreshHolder[0].run();
+        });
+        LinearLayout.LayoutParams sp2Lp = new LinearLayout.LayoutParams(0, dp(34), 1.15f);
+        sp2Lp.setMargins(0, 0, dp(4), 0);
+        addLayoutRow.addView(btnAddFlexSpacer, sp2Lp);
+
+        Button btnAddNewRow = makePillActionButton("+ New Row", cSurfaceAlt(), Color.parseColor("#38bdf8"));
+        btnAddNewRow.setOnClickListener(v -> {
+            insertToolbarLayoutToken("new_row_");
+            refreshHolder[0].run();
+        });
+        addLayoutRow.addView(btnAddNewRow, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        box.addView(addLayoutRow);
+
         refreshHolder[0] = () -> {
             final int savedScrollY = scroll.getScrollY();
             list.removeAllViews();
 
-            // 1. Active icons (with ↑ / ↓ reorder buttons AND ON/OFF Switch in the exact same row!)
+            // 1. Active icons & layout elements (with ↑ / ↓ reorder buttons AND Switch / × remove button!)
             if (!toolbarOrder.isEmpty()) {
-                addSectionDivider(list, "ACTIVE ICONS (" + toolbarOrder.size() + ")");
+                addSectionDivider(list, "ACTIVE ITEMS (" + toolbarOrder.size() + ")");
             }
             for (int i = 0; i < toolbarOrder.size(); i++) {
                 final int idx = i;
                 final String id = toolbarOrder.get(i);
+                final boolean isToken = isToolbarLayoutToken(id);
 
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 row.setPadding(dp(10), dp(6), dp(6), dp(6));
-                row.setBackground(pillBg(cBg(), cBorder(), 1, 10));
+                row.setBackground(pillBg(isToken ? cSurfaceAlt() : cBg(), isToken ? cMint() : cBorder(), 1, 10));
 
                 TextView tv = new TextView(this);
                 tv.setText((i + 1) + ". " + toolbarLabelFor(id));
-                tv.setTextColor(cText());
+                tv.setTextColor(isToken ? cMint() : cText());
+                if (isToken) tv.setTypeface(Typeface.DEFAULT_BOLD);
                 tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
                 tv.setSingleLine(true);
                 tv.setEllipsize(TextUtils.TruncateAt.END);
@@ -6653,18 +6823,30 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 dLp.setMargins(0, 0, dp(6), 0);
                 row.addView(btnDown, dLp);
 
-                Switch sw = new Switch(this);
-                styleGreenSwitch(sw);
-                sw.setChecked(true);
-                sw.setOnCheckedChangeListener((b, isChecked) -> {
-                    if (!isChecked) {
-                        toolbarOrder.remove(id);
+                if (isToken) {
+                    TextView btnDelToken = makeBarButton("×", 17f, cDanger());
+                    btnDelToken.setBackground(pillBg(cBg(), cBorder(), 1, 8));
+                    btnDelToken.setOnClickListener(v -> {
+                        toolbarOrder.remove(idx);
                         saveToolbarOrder();
                         rebuildBottomBarOrder();
                         refreshHolder[0].run();
-                    }
-                });
-                row.addView(sw);
+                    });
+                    row.addView(btnDelToken, new LinearLayout.LayoutParams(dp(34), dp(28)));
+                } else {
+                    Switch sw = new Switch(this);
+                    styleGreenSwitch(sw);
+                    sw.setChecked(true);
+                    sw.setOnCheckedChangeListener((b, isChecked) -> {
+                        if (!isChecked) {
+                            toolbarOrder.remove(id);
+                            saveToolbarOrder();
+                            rebuildBottomBarOrder();
+                            refreshHolder[0].run();
+                        }
+                    });
+                    row.addView(sw);
+                }
 
                 list.addView(row, marginBottom(dp(5)));
             }
