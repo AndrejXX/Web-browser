@@ -331,6 +331,141 @@
   if (!isInternal && !isSubFrame && cfg.stylusCss) {
     applyStylusCss(cfg.stylusCss);
   }
+  function rgbStringToHex(str, fallback) {
+    if (!str || str === 'transparent') return fallback;
+    const m = str.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) return fallback;
+    const a = m[4] !== undefined ? parseFloat(m[4]) : 1;
+    if (!isNaN(a) && a < 0.12) return fallback;
+    const toHex = function(v) {
+      const n = Math.max(0, Math.min(255, Math.round(parseFloat(v) || 0)));
+      return n.toString(16).padStart(2, '0');
+    };
+    return '#' + toHex(m[1]) + toHex(m[2]) + toHex(m[3]);
+  }
+
+  window.__hudExtractPageCss = function() {
+    const pre = document.getElementById('__hud_pre_dark');
+    const fd = document.getElementById('__hud_force_dark');
+    const et = document.getElementById('__hud_early_text');
+    const st = document.getElementById('__hud_stylus_css');
+    const soc = document.getElementById('__hud_social_embed_dark');
+    const disabledList = [];
+    [pre, fd, et, st, soc].forEach(function(el) {
+      if (el && !el.disabled) {
+        el.disabled = true;
+        disabledList.push(el);
+      }
+    });
+
+    const tempHidden = [];
+    document.querySelectorAll('[data-hud-obg], [data-hud-ofg], [data-hud-obd]').forEach(function(el) {
+      tempHidden.push({
+        el: el,
+        bg: el.style.getPropertyValue('background-color'),
+        bgPrio: el.style.getPropertyPriority('background-color'),
+        fg: el.style.getPropertyValue('color'),
+        fgPrio: el.style.getPropertyPriority('color'),
+        bd: el.style.getPropertyValue('border-color'),
+        bdPrio: el.style.getPropertyPriority('border-color')
+      });
+      if (el.hasAttribute('data-hud-obg')) {
+        const obg = el.getAttribute('data-hud-obg');
+        if (obg) el.style.setProperty('background-color', obg);
+        else el.style.removeProperty('background-color');
+      }
+      if (el.hasAttribute('data-hud-ofg')) {
+        const ofg = el.getAttribute('data-hud-ofg');
+        if (ofg) el.style.setProperty('color', ofg);
+        else el.style.removeProperty('color');
+      }
+      if (el.hasAttribute('data-hud-obd')) {
+        const obd = el.getAttribute('data-hud-obd');
+        if (obd) el.style.setProperty('border-color', obd);
+        else el.style.removeProperty('border-color');
+      }
+    });
+
+    let bg = '#ffffff', card = '#f4f5f7', text = '#111827', accent = '#2563eb', btn = '#e5e7eb';
+    try {
+      const bodyCs = document.body ? getComputedStyle(document.body) : null;
+      const htmlCs = document.documentElement ? getComputedStyle(document.documentElement) : null;
+      bg = rgbStringToHex(bodyCs && bodyCs.backgroundColor, rgbStringToHex(htmlCs && htmlCs.backgroundColor, '#ffffff'));
+      text = rgbStringToHex(bodyCs && bodyCs.color, '#111827');
+
+      const cardEl = document.querySelector('article, main, section, header, [class*="card"], [class*="box"], [class*="container"]');
+      if (cardEl) {
+        card = rgbStringToHex(getComputedStyle(cardEl).backgroundColor, bg);
+      } else {
+        card = bg;
+      }
+
+      const linkEl = document.querySelector('a[href]');
+      if (linkEl) {
+        accent = rgbStringToHex(getComputedStyle(linkEl).color, '#2563eb');
+      }
+
+      const btnEl = document.querySelector('button, [role="button"], input[type="submit"], nav');
+      if (btnEl) {
+        btn = rgbStringToHex(getComputedStyle(btnEl).backgroundColor, card);
+      } else {
+        btn = card;
+      }
+    } catch (e) {}
+
+    const cssChunks = [];
+    let totalLen = 0;
+    try {
+      const sheets = document.styleSheets || [];
+      for (let i = 0; i < sheets.length && totalLen < 5500; i++) {
+        const sheet = sheets[i];
+        const owner = sheet.ownerNode;
+        if (owner && owner.id && owner.id.startsWith('__hud_')) continue;
+        try {
+          const rules = sheet.cssRules || sheet.rules;
+          if (!rules) continue;
+          for (let r = 0; r < rules.length && totalLen < 5500; r++) {
+            const ruleTxt = rules[r].cssText;
+            if (ruleTxt && ruleTxt.length < 600) {
+              cssChunks.push(ruleTxt);
+              totalLen += ruleTxt.length + 1;
+            }
+          }
+        } catch (secErr) {
+          if (sheet.href) {
+            const imp = '@import url("' + sheet.href + '");';
+            cssChunks.push(imp);
+            totalLen += imp.length + 1;
+          }
+        }
+      }
+    } catch (e) {}
+
+    tempHidden.forEach(function(item) {
+      if (item.bg) item.el.style.setProperty('background-color', item.bg, item.bgPrio);
+      else item.el.style.removeProperty('background-color');
+      if (item.fg) item.el.style.setProperty('color', item.fg, item.fgPrio);
+      else item.el.style.removeProperty('color');
+      if (item.bd) item.el.style.setProperty('border-color', item.bd, item.bdPrio);
+      else item.el.style.removeProperty('border-color');
+    });
+    disabledList.forEach(function(el) { el.disabled = false; });
+
+    const headerComment = '/* Original site palette: bg=' + bg + ', card=' + card + ', text=' + text + ', accent=' + accent + ', btn=' + btn + ' */\n';
+    const rawCss = headerComment + (cssChunks.length > 0
+      ? cssChunks.join('\n')
+      : ('html, body { background-color: ' + bg + ' !important; color: ' + text + ' !important; }\na { color: ' + accent + ' !important; }'));
+
+    return JSON.stringify({
+      bg: bg,
+      card: card,
+      text: text,
+      accent: accent,
+      btn: btn,
+      rawCss: rawCss
+    });
+  };
+
   window.__hudApplySelectors = applyBlockedSelectors;
   window.__hudApplyAdFilterCss = applyAdFilterCss;
   window.__hudApplyStylusCss = applyStylusCss;
