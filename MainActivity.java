@@ -62,7 +62,9 @@ import android.webkit.RenderProcessGoneDetail;
 import android.webkit.MimeTypeMap;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
+import android.webkit.WebBackForwardList;
 import android.webkit.WebChromeClient;
+import android.webkit.WebHistoryItem;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -169,7 +171,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
     private static final List<String> ALL_TOOLBAR_IDS = Arrays.asList(
             "back", "refresh", "home", "url", "embeds", "js", "bookmarks", "history", "downloads",
-            "offline", "find", "translate", "adblock", "darken", "googlebot",
+            "offline", "find", "translate", "tts_reader", "adblock", "darken", "googlebot",
             "fullscreen", "onehand", "picker", "timer", "ip_whois", "clear_urls", "site_notes",
             "consent_matic", "single_file", "stylus", "tabs", "menu"
     );
@@ -185,7 +187,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private static final List<String> DEFAULT_MENU_LIST_ORDER = Arrays.asList(
             "bookmarks", "downloads", "offline_pages", "passwords", "reopen_tab",
             "force_dark", "auto_hide_bar", "edge_gestures", "pull_down_settings", "pull_down_refresh", "hide_google_ai", "pinch_zoom", "font_size", "grid_icon_size", "block_embeds", "js_enabled",
-            "save_offline", "download_video", "reader_mode", "export_pdf", "blocked_elements", "add_speed_dial",
+            "save_offline", "download_video", "reader_mode", "tts_reader", "news_feed", "export_pdf", "blocked_elements", "add_speed_dial",
             "site_dark", "site_adblock", "site_embeds", "site_js", "site_autotrans", "offer_translate", "translate_settings", "site_clear_data",
             "ad_filters", "ad_whitelist", "bottom_bar_icons", "home_page",
             "restore_session", "dark_ui_theme", "cookie_killer", "popup_blocker",
@@ -308,6 +310,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private TextView btnOffline;
     private TextView btnFind;
     private TextView btnTranslate;
+    private TextView btnTtsReader;
     private TextView btnEmbeds;
     private TextView btnJs;
     private TextView btnAdblock;
@@ -362,6 +365,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private boolean globalBackgroundPlay = true;
     private String translateTargetLang = "hr";
     private boolean offerToTranslate = true;
+    private boolean showHomeNewsFeed = true;
+    private volatile boolean isFetchingNews = false;
+    private String activeTtsUtterancePrefix = "";
+    private volatile boolean isArticleTtsSpeaking = false;
     private final Set<String> neverTranslateLanguages = new HashSet<>();
     private final Set<String> alwaysTranslateLanguages = new HashSet<>();
     private final Set<String> neverTranslateSites = new HashSet<>();
@@ -726,6 +733,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         globalBackgroundPlay = prefs.getBoolean("global_bg_play", true);
         translateTargetLang = prefs.getString("translate_target_lang", "hr");
         offerToTranslate = prefs.getBoolean("offer_to_translate", true);
+        showHomeNewsFeed = prefs.getBoolean("show_home_news_feed", true);
         loadTranslateListsFromPrefs();
         restoreLastSession = prefs.getBoolean("startup_restore_session", true);
         saveBrowsingHistory = prefs.getBoolean("save_browsing_history", true);
@@ -939,10 +947,38 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     timerTts.setAudioAttributes(TimerForegroundService.buildSpeechAudioAttributes());
                 } catch (Exception ignored) {}
                 timerTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                    @Override public void onStart(String utteranceId) { pushTimerTtsStateToTabs(true); }
-                    @Override public void onDone(String utteranceId) { pushTimerTtsStateToTabs(false); }
-                    @Override public void onError(String utteranceId) { pushTimerTtsStateToTabs(false); }
-                    @Override public void onError(String utteranceId, int errorCode) { pushTimerTtsStateToTabs(false); }
+                    @Override public void onStart(String utteranceId) {
+                        if (utteranceId != null && utteranceId.startsWith("article_tts_")) {
+                            isArticleTtsSpeaking = true;
+                            notifyArticleTtsEvent(utteranceId, "start");
+                        } else {
+                            pushTimerTtsStateToTabs(true);
+                        }
+                    }
+                    @Override public void onDone(String utteranceId) {
+                        if (utteranceId != null && utteranceId.startsWith("article_tts_")) {
+                            isArticleTtsSpeaking = false;
+                            notifyArticleTtsEvent(utteranceId, "done");
+                        } else {
+                            pushTimerTtsStateToTabs(false);
+                        }
+                    }
+                    @Override public void onError(String utteranceId) {
+                        if (utteranceId != null && utteranceId.startsWith("article_tts_")) {
+                            isArticleTtsSpeaking = false;
+                            notifyArticleTtsEvent(utteranceId, "error");
+                        } else {
+                            pushTimerTtsStateToTabs(false);
+                        }
+                    }
+                    @Override public void onError(String utteranceId, int errorCode) {
+                        if (utteranceId != null && utteranceId.startsWith("article_tts_")) {
+                            isArticleTtsSpeaking = false;
+                            notifyArticleTtsEvent(utteranceId, "error");
+                        } else {
+                            pushTimerTtsStateToTabs(false);
+                        }
+                    }
                 });
             }
         });
@@ -1527,7 +1563,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         btnBack = makeBarButton("‹", 22, cText());
         btnBack.setOnClickListener(v -> triggerBackAction());
         btnBack.setOnLongClickListener(v -> {
-            triggerForwardAction();
+            showTabBackForwardHistoryDialog();
             return true;
         });
 
@@ -1644,6 +1680,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             showQuickTargetLanguagePicker(true);
             return true;
         });
+
+        btnTtsReader = makeBarButton("🔊", 14.5f, cPrimary());
+        btnTtsReader.setOnClickListener(v -> togglePageTtsReader());
 
         btnEmbeds = makeBarButton("⊞", 14.5f, cMuted());
         btnEmbeds.setOnClickListener(v -> {
@@ -1881,6 +1920,11 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(34));
             lp.setMargins(dp(2), 0, dp(3), 0);
             targetRow.addView(btnTranslate, lp);
+        } else if ("tts_reader".equals(id)) {
+            detachFromParentSafe(btnTtsReader);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
+            lp.setMargins(dp(2), 0, dp(3), 0);
+            targetRow.addView(btnTtsReader, lp);
         } else if ("embeds".equals(id)) {
             detachFromParentSafe(btnEmbeds);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
@@ -3353,6 +3397,129 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         }
     }
 
+    private void showTabBackForwardHistoryDialog() {
+        BrowserTab t = getCurrentTab();
+        if (t == null || t.webView == null) return;
+
+        WebBackForwardList bfList = t.webView.copyBackForwardList();
+        int totalSize = bfList != null ? bfList.getSize() : 0;
+        int curIdx = bfList != null ? bfList.getCurrentIndex() : -1;
+
+        if (totalSize <= 1 && !t.webView.canGoForward()) {
+            Toast.makeText(this, "No tab history yet", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        LinearLayout hdrRow = new LinearLayout(this);
+        hdrRow.setOrientation(LinearLayout.HORIZONTAL);
+        hdrRow.setGravity(Gravity.CENTER_VERTICAL);
+        hdrRow.setPadding(0, 0, 0, dp(8));
+
+        TextView hdr = new TextView(this);
+        hdr.setText("TAB NAVIGATION HISTORY (" + totalSize + ")");
+        hdr.setTextColor(cPrimary());
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        hdrRow.addView(hdr, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        if (t.webView.canGoForward()) {
+            TextView btnFwdQuick = makeBarButton("Forward ›", 11.5f, cMint());
+            btnFwdQuick.setPadding(dp(10), dp(5), dp(10), dp(5));
+            btnFwdQuick.setBackground(pillBg(cSurfaceAlt(), cMint(), 1, 10));
+            btnFwdQuick.setOnClickListener(v -> {
+                dialog.dismiss();
+                triggerForwardAction();
+            });
+            hdrRow.addView(btnFwdQuick);
+        }
+        box.addView(hdrRow);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        for (int i = totalSize - 1; i >= 0; i--) {
+            WebHistoryItem item = bfList.getItemAtIndex(i);
+            if (item == null) continue;
+            final int steps = i - curIdx;
+            final boolean isCurrent = (steps == 0);
+            String title = item.getTitle();
+            String url = item.getUrl();
+            String host = extractHost(url);
+            if (BUILTIN_HOME_URL.equals(url)) {
+                title = "Home (Speed Dial)";
+                host = "home.html";
+            } else if (TextUtils.isEmpty(title)) {
+                title = !TextUtils.isEmpty(host) ? host : url;
+            }
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(10), dp(9), dp(10), dp(9));
+            row.setBackground(pillBg(isCurrent ? cMintBg() : cBg(), isCurrent ? cMint() : cBorder(), 1, 10));
+
+            TextView dirBadge = new TextView(this);
+            String badgeTxt = isCurrent ? "●" : (steps > 0 ? ("+" + steps + " ›") : ("‹ " + steps));
+            dirBadge.setText(badgeTxt);
+            dirBadge.setTextColor(isCurrent ? cMint() : (steps > 0 ? Color.parseColor("#38bdf8") : cSecondary()));
+            dirBadge.setTypeface(Typeface.DEFAULT_BOLD);
+            dirBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            dirBadge.setGravity(Gravity.CENTER);
+            row.addView(dirBadge, new LinearLayout.LayoutParams(dp(42), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            LinearLayout infoCol = new LinearLayout(this);
+            infoCol.setOrientation(LinearLayout.VERTICAL);
+
+            TextView tvTitle = new TextView(this);
+            tvTitle.setText(title);
+            tvTitle.setTextColor(isCurrent ? cMint() : cText());
+            if (isCurrent) tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            tvTitle.setSingleLine(true);
+            tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+
+            TextView tvSub = new TextView(this);
+            tvSub.setText(TextUtils.isEmpty(host) ? url : host);
+            tvSub.setTextColor(cMuted());
+            tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            tvSub.setSingleLine(true);
+            tvSub.setEllipsize(TextUtils.TruncateAt.END);
+
+            infoCol.addView(tvTitle);
+            infoCol.addView(tvSub);
+            row.addView(infoCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            row.setOnClickListener(v -> {
+                dialog.dismiss();
+                if (steps != 0 && t.webView != null && t.webView.canGoBackOrForward(steps)) {
+                    t.webView.goBackOrForward(steps);
+                }
+            });
+            list.addView(row, marginBottom(dp(5)));
+        }
+
+        scroll.addView(list);
+        int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.48f);
+        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH));
+
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> dialog.dismiss());
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+        clp.setMargins(0, dp(8), 0, 0);
+        box.addView(btnClose, clp);
+
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
     private boolean handleBottomBarGesture(MotionEvent ev) {
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
@@ -4490,6 +4657,10 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         if (btnTranslate != null && btnTranslate.getParent() != null) {
             btnTranslate.setTextColor(tab.isTranslated ? cOnPrimary() : accent);
             btnTranslate.setBackground(pillBg(tab.isTranslated ? accent : cSurfaceAlt(), tab.isTranslated ? accent : cBorder(), 1, 11));
+        }
+        if (btnTtsReader != null && btnTtsReader.getParent() != null) {
+            btnTtsReader.setTextColor(isArticleTtsSpeaking ? cOnPrimary() : cPrimary());
+            btnTtsReader.setBackground(pillBg(isArticleTtsSpeaking ? cMint() : cSurfaceAlt(), isArticleTtsSpeaking ? cMint() : cBorder(), 1, 11));
         }
         if (btnEmbeds != null && btnEmbeds.getParent() != null) {
             boolean embedsBlocked = TextUtils.isEmpty(host) ? globalBlockEmbeds : isSiteBlockEmbeds(host);
@@ -6753,6 +6924,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "embeds": return "⊞ Block applets/embeds";
             case "js": return "JS JavaScript toggle";
             case "translate": return "Aあ Google Translate";
+            case "tts_reader": return "🔊 Listen to page (TTS)";
             case "adblock": return "🛡 AdBlocker toggle";
             case "darken": return "◐ Force Dark (web)";
             case "googlebot": return "🤖 Googlebot (User-Agent)";
@@ -7769,6 +7941,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             backup.put("neverTranslateLangs", new JSONArray(neverTranslateLanguages));
             backup.put("alwaysTranslateLangs", new JSONArray(alwaysTranslateLanguages));
             backup.put("neverTranslateSites", new JSONArray(neverTranslateSites));
+            settings.put("showHomeNewsFeed", showHomeNewsFeed);
+            backup.put("rssNewsSources", getRssSourcesArray());
             settings.put("restoreLastSession", restoreLastSession);
             settings.put("customHomeUrl", customHomeUrl);
             settings.put("autoHideBottomBar", autoHideBottomBar);
@@ -7920,6 +8094,9 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             if (data.has("neverTranslateSites")) {
                 prefs.edit().putString("never_translate_sites_v1", data.getJSONArray("neverTranslateSites").toString()).apply();
             }
+            if (data.has("rssNewsSources")) {
+                saveRssSourcesArray(data.getJSONArray("rssNewsSources"));
+            }
             loadTranslateListsFromPrefs();
 
             if (data.has("adFiltersEnabled")) {
@@ -7981,6 +8158,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 globalBackgroundPlay = st.optBoolean("backgroundPlay", globalBackgroundPlay);
                 translateTargetLang = st.optString("translateTargetLang", translateTargetLang);
                 offerToTranslate = st.optBoolean("offerToTranslate", offerToTranslate);
+                showHomeNewsFeed = st.optBoolean("showHomeNewsFeed", showHomeNewsFeed);
                 restoreLastSession = st.optBoolean("restoreLastSession", restoreLastSession);
                 customHomeUrl = st.optString("customHomeUrl", customHomeUrl);
                 autoHideBottomBar = st.optBoolean("autoHideBottomBar", autoHideBottomBar);
@@ -8007,6 +8185,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                         .putBoolean("global_bg_play", globalBackgroundPlay)
                         .putString("translate_target_lang", translateTargetLang)
                         .putBoolean("offer_to_translate", offerToTranslate)
+                        .putBoolean("show_home_news_feed", showHomeNewsFeed)
                         .putBoolean("startup_restore_session", restoreLastSession)
                         .putString("custom_home_url", customHomeUrl)
                         .putBoolean("auto_hide_bottom_bar", autoHideBottomBar)
@@ -9621,6 +9800,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "js_enabled": return "JavaScript";
             case "save_offline": return "Save MHT";
             case "reader_mode": return "Reader";
+            case "tts_reader": return "Listen";
+            case "news_feed": return "News Feed";
             case "export_pdf": return "Export PDF";
             case "blocked_elements": return "Blocked";
             case "add_speed_dial": return "+ Dial";
@@ -9683,6 +9864,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "js_enabled": return "JS";
             case "save_offline": return "⇩";
             case "reader_mode": return "≡";
+            case "tts_reader": return "🔊";
+            case "news_feed": return "📰";
             case "export_pdf": return "◫";
             case "blocked_elements": return "⊘";
             case "add_speed_dial": return "⊕";
@@ -9739,6 +9922,8 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "js_enabled": return "JavaScript enabled";
             case "save_offline": return "Save for offline reading";
             case "reader_mode": return "Reader Mode";
+            case "tts_reader": return "Listen to this page (TTS)";
+            case "news_feed": return "RSS News Feed on Home";
             case "export_pdf": return "Export page to PDF";
             case "blocked_elements": return "Blocked elements";
             case "add_speed_dial": return "Add to Speed Dial";
@@ -10618,6 +10803,19 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                     tab.webView.evaluateJavascript("if(window.__hudToggleReader){window.__hudToggleReader();}", null);
                 });
                 break;
+            case "tts_reader":
+                addMinimalTopToggle(parent, icon, label, isArticleTtsSpeaking, v -> {
+                    dialog.dismiss();
+                    togglePageTtsReader();
+                });
+                break;
+            case "news_feed":
+                addMinimalTopAction(parent, icon, label, v -> {
+                    returnToMenuOnClose = true;
+                    dialog.dismiss();
+                    showRssNewsSourcesDialog();
+                });
+                break;
             case "export_pdf":
                 addMinimalTopAction(parent, icon, label, v -> { dialog.dismiss(); exportCurrentPageToPdf(); });
                 break;
@@ -11187,6 +11385,19 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 addMinimalListRow(list, "≡", lbl, null, v -> {
                     dialog.dismiss();
                     tab.webView.evaluateJavascript("if(window.__hudToggleReader){window.__hudToggleReader();}", null);
+                });
+                break;
+            case "tts_reader":
+                addMinimalListRow(list, "🔊", lbl, isArticleTtsSpeaking ? "PLAYING" : null, v -> {
+                    dialog.dismiss();
+                    togglePageTtsReader();
+                });
+                break;
+            case "news_feed":
+                addMinimalListRow(list, "📰", lbl, getRssSourcesArray().length() + " feeds", v -> {
+                    returnToMenuOnClose = true;
+                    dialog.dismiss();
+                    showRssNewsSourcesDialog();
                 });
                 break;
             case "export_pdf":
@@ -12266,6 +12477,84 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         }
 
         @JavascriptInterface
+        public void speakArticleChunk(final String text, final String langHint, final float rate, final String utteranceId) {
+            runOnUiThread(() -> {
+                ensureTimerTtsInitialized();
+                if (timerTts == null || !timerTtsReady) {
+                    Toast.makeText(MainActivity.this, "Initializing voice engine...", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                acquireVideoPlaybackKeepAlive();
+                activeTtsUtterancePrefix = utteranceId != null ? utteranceId : "";
+                String cleanLang = !TextUtils.isEmpty(langHint) ? langHint : translateTargetLang;
+                try {
+                    Locale loc = Locale.forLanguageTag(cleanLang);
+                    int avail = timerTts.isLanguageAvailable(loc);
+                    if (avail >= TextToSpeech.LANG_AVAILABLE) {
+                        timerTts.setLanguage(loc);
+                    } else {
+                        timerTts.setLanguage(Locale.getDefault());
+                    }
+                } catch (Exception ignored) {}
+                timerTts.setPitch(1.0f);
+                timerTts.setSpeechRate(Math.max(0.6f, Math.min(2.5f, rate)));
+
+                Bundle params = new Bundle();
+                params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
+                params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId);
+                timerTts.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId);
+            });
+        }
+
+        @JavascriptInterface
+        public void stopArticleTts() {
+            runOnUiThread(() -> {
+                isArticleTtsSpeaking = false;
+                activeTtsUtterancePrefix = "";
+                if (timerTts != null) {
+                    try { timerTts.stop(); } catch (Exception ignored) {}
+                }
+                releaseVideoPlaybackKeepAlive();
+                updateBottomBarUi();
+            });
+        }
+
+        @JavascriptInterface
+        public String getHomeNewsState() {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("enabled", showHomeNewsFeed);
+                o.put("sources", getRssSourcesArray());
+                o.put("articles", new JSONArray(prefs.getString("rss_cached_articles_v1", "[]")));
+                o.put("updatedAt", prefs.getLong("rss_last_updated_v1", 0L));
+                return o.toString();
+            } catch (Exception e) {
+                return "{\"enabled\":true,\"sources\":[],\"articles\":[],\"updatedAt\":0}";
+            }
+        }
+
+        @JavascriptInterface
+        public void setHomeNewsEnabled(final boolean enabled) {
+            runOnUiThread(() -> {
+                showHomeNewsFeed = enabled;
+                prefs.edit().putBoolean("show_home_news_feed", enabled).apply();
+            });
+        }
+
+        @JavascriptInterface
+        public void refreshHomeNews(final boolean force) {
+            refreshHomeNewsAsync(force);
+        }
+
+        @JavascriptInterface
+        public void openNewsSourcesManager() {
+            runOnUiThread(() -> {
+                returnToMenuOnClose = false;
+                showRssNewsSourcesDialog();
+            });
+        }
+
+        @JavascriptInterface
         public String getSpeedDial() {
             return getSpeedDialArray().toString();
         }
@@ -12309,6 +12598,379 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     // v16 TOOLS: VOICE TIMER, COUNTRY FLAG/WHOIS, CLEARURLS, NOTES,
     //            CONSENT-O-MATIC, SIDEBERY TREE TABS, SINGLEFILE HTML, STYLUS
     // =========================================================================
+    private void notifyArticleTtsEvent(final String utteranceId, final String state) {
+        runOnUiThread(() -> {
+            updateBottomBarUi();
+            for (BrowserTab t : tabs) {
+                if (t != null && t.webView != null && !BUILTIN_HOME_URL.equals(t.url)) {
+                    t.webView.evaluateJavascript(
+                            "if(window.__hudOnArticleTtsEvent){window.__hudOnArticleTtsEvent("
+                                    + JSONObject.quote(utteranceId) + "," + JSONObject.quote(state) + ");}",
+                            null
+                    );
+                }
+            }
+        });
+    }
+
+    private void togglePageTtsReader() {
+        BrowserTab tab = getCurrentTab();
+        if (tab == null || tab.webView == null || BUILTIN_HOME_URL.equals(tab.url)) {
+            Toast.makeText(this, "Open an article or web page to listen", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ensureTimerTtsInitialized();
+        tab.webView.evaluateJavascript("if(window.__hudToggleTtsReader){window.__hudToggleTtsReader();}", null);
+    }
+
+    private JSONArray getRssSourcesArray() {
+        try {
+            return new JSONArray(prefs.getString("rss_news_sources_v1", "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private void saveRssSourcesArray(JSONArray arr) {
+        prefs.edit().putString("rss_news_sources_v1", arr.toString()).apply();
+    }
+
+    private void pushHomeNewsToOpenHomeTabs() {
+        runOnUiThread(() -> {
+            for (BrowserTab t : tabs) {
+                if (t != null && t.webView != null && BUILTIN_HOME_URL.equals(t.url)) {
+                    t.webView.evaluateJavascript("if(window.__hudRenderHomeNews){window.__hudRenderHomeNews();}", null);
+                }
+            }
+        });
+    }
+
+    private void refreshHomeNewsAsync(final boolean force) {
+        if (isFetchingNews) return;
+        long lastTs = prefs.getLong("rss_last_updated_v1", 0L);
+        if (!force && (System.currentTimeMillis() - lastTs) < 20L * 60L * 1000L) {
+            pushHomeNewsToOpenHomeTabs();
+            return;
+        }
+        final JSONArray sources = getRssSourcesArray();
+        if (sources.length() == 0) {
+            prefs.edit().putString("rss_cached_articles_v1", "[]").apply();
+            pushHomeNewsToOpenHomeTabs();
+            return;
+        }
+        isFetchingNews = true;
+        bgExecutor.execute(() -> {
+            try {
+                List<JSONObject> collected = new ArrayList<>();
+                Set<String> seenLinks = new HashSet<>();
+                for (int i = 0; i < sources.length(); i++) {
+                    JSONObject src = sources.optJSONObject(i);
+                    if (src == null || !src.optBoolean("enabled", true)) continue;
+                    String feedUrl = src.optString("url", "").trim();
+                    String feedName = src.optString("name", extractHost(feedUrl));
+                    if (TextUtils.isEmpty(feedUrl)) continue;
+                    List<JSONObject> parsed = fetchAndParseSingleRssFeed(feedUrl, feedName);
+                    for (JSONObject art : parsed) {
+                        String link = art.optString("link", "");
+                        if (!TextUtils.isEmpty(link) && seenLinks.add(link)) {
+                            collected.add(art);
+                        }
+                    }
+                }
+                Collections.sort(collected, (a, b) -> Long.compare(b.optLong("pubTs", 0L), a.optLong("pubTs", 0L)));
+                JSONArray outArr = new JSONArray();
+                for (int i = 0; i < Math.min(80, collected.size()); i++) {
+                    outArr.put(collected.get(i));
+                }
+                prefs.edit()
+                        .putString("rss_cached_articles_v1", outArr.toString())
+                        .putLong("rss_last_updated_v1", System.currentTimeMillis())
+                        .apply();
+            } finally {
+                isFetchingNews = false;
+                pushHomeNewsToOpenHomeTabs();
+            }
+        });
+    }
+
+    private List<JSONObject> fetchAndParseSingleRssFeed(String feedUrl, String sourceName) {
+        List<JSONObject> items = new ArrayList<>();
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(feedUrl).openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(10000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", UA_ANDROID_CHROME);
+            if (conn.getResponseCode() != 200) return items;
+
+            StringBuilder xmlSb = new StringBuilder();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String ln;
+                while ((ln = br.readLine()) != null) {
+                    xmlSb.append(ln).append('\n');
+                    if (xmlSb.length() > 450000) break;
+                }
+            }
+            String xml = xmlSb.toString();
+            Matcher itemMatcher = Pattern.compile("<(item|entry)\\b[^>]*>(.*?)</\\1>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL).matcher(xml);
+            int count = 0;
+            while (itemMatcher.find() && count < 18) {
+                String block = itemMatcher.group(2);
+                if (block == null) continue;
+                String title = extractXmlTagText(block, "title");
+                String link = extractXmlTagText(block, "link");
+                if (TextUtils.isEmpty(link)) {
+                    Matcher hrefM = Pattern.compile("<link[^>]+href=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE).matcher(block);
+                    if (hrefM.find()) link = hrefM.group(1);
+                }
+                String pubDate = extractXmlTagText(block, "pubDate");
+                if (TextUtils.isEmpty(pubDate)) pubDate = extractXmlTagText(block, "published");
+                if (TextUtils.isEmpty(pubDate)) pubDate = extractXmlTagText(block, "updated");
+                if (TextUtils.isEmpty(pubDate)) pubDate = extractXmlTagText(block, "dc:date");
+
+                String img = "";
+                Matcher mediaM = Pattern.compile("<(?:media:content|media:thumbnail|enclosure)[^>]+url=[\"']([^\"']+\\.(?:jpg|jpeg|png|webp)[^\"']*)[\"']", Pattern.CASE_INSENSITIVE).matcher(block);
+                if (mediaM.find()) {
+                    img = mediaM.group(1);
+                } else {
+                    Matcher imgTagM = Pattern.compile("<img[^>]+src=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE).matcher(block);
+                    if (imgTagM.find()) img = imgTagM.group(1);
+                }
+
+                if (!TextUtils.isEmpty(title) && !TextUtils.isEmpty(link) && link.startsWith("http")) {
+                    JSONObject obj = new JSONObject();
+                    obj.put("title", title.trim());
+                    obj.put("link", link.trim());
+                    obj.put("source", sourceName);
+                    obj.put("pubDate", pubDate == null ? "" : pubDate.trim());
+                    obj.put("pubTs", parseRssDateMillis(pubDate));
+                    obj.put("image", img == null ? "" : img.trim());
+                    items.add(obj);
+                    count++;
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return items;
+    }
+
+    private String extractXmlTagText(String xmlBlock, String tag) {
+        Matcher m = Pattern.compile("<" + Pattern.quote(tag) + "\\b[^>]*>(.*?)</" + Pattern.quote(tag) + ">", Pattern.CASE_INSENSITIVE | Pattern.DOTALL).matcher(xmlBlock);
+        if (!m.find() || m.group(1) == null) return "";
+        String raw = m.group(1).trim();
+        if (raw.startsWith("<![CDATA[") && raw.endsWith("]]>")) {
+            raw = raw.substring(9, raw.length() - 3);
+        }
+        raw = raw.replaceAll("<[^>]+>", " ")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("&#8211;", "–")
+                .replace("&#8212;", "—")
+                .replace("&#8220;", "“")
+                .replace("&#8221;", "”")
+                .replaceAll("\\s+", " ")
+                .trim();
+        return raw;
+    }
+
+    private long parseRssDateMillis(String dateStr) {
+        if (TextUtils.isEmpty(dateStr)) return System.currentTimeMillis();
+        String[] patterns = new String[] {
+                "EEE, dd MMM yyyy HH:mm:ss Z",
+                "EEE, dd MMM yyyy HH:mm:ss z",
+                "yyyy-MM-dd'T'HH:mm:ssXXX",
+                "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                "yyyy-MM-dd HH:mm:ss"
+        };
+        for (String pat : patterns) {
+            try {
+                SimpleDateFormat sdf = new SimpleDateFormat(pat, Locale.US);
+                Date d = sdf.parse(dateStr.trim());
+                if (d != null) return d.getTime();
+            } catch (Exception ignored) {}
+        }
+        return System.currentTimeMillis();
+    }
+
+    private void showRssNewsSourcesDialog() {
+        JSONArray arr = getRssSourcesArray();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(bottomSheetBg());
+        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        TextView hdr = new TextView(this);
+        hdr.setText("HOME NEWS FEED (RSS SOURCES: " + arr.length() + ")");
+        hdr.setTextColor(cPrimary());
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        hdr.setPadding(0, 0, 0, dp(8));
+        box.addView(hdr);
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(box).create();
+
+        addSwitchRow(box, "Show News Feed on Home page", showHomeNewsFeed, checked -> {
+            showHomeNewsFeed = checked;
+            prefs.edit().putBoolean("show_home_news_feed", checked).apply();
+            pushHomeNewsToOpenHomeTabs();
+        });
+
+        LinearLayout addBox = new LinearLayout(this);
+        addBox.setOrientation(LinearLayout.VERTICAL);
+        addBox.setPadding(dp(10), dp(8), dp(10), dp(8));
+        addBox.setBackground(pillBg(cBg(), cBorder(), 1, 12));
+
+        EditText etName = styledDialogInput("Portal name (e.g. Index.hr, Bug.hr)", "", false);
+        addBox.addView(etName, marginBottom(dp(6)));
+
+        LinearLayout urlRow = new LinearLayout(this);
+        urlRow.setOrientation(LinearLayout.HORIZONTAL);
+        urlRow.setGravity(Gravity.CENTER_VERTICAL);
+        EditText etRssUrl = styledDialogInput("RSS / Atom feed URL (https://.../rss)", "", false);
+        urlRow.addView(etRssUrl, new LinearLayout.LayoutParams(0, dp(38), 1f));
+
+        Button btnAddFeed = makePillActionButton("+ Add", cPrimary(), cOnPrimary());
+        btnAddFeed.setOnClickListener(v -> {
+            String rawUrl = etRssUrl.getText().toString().trim();
+            if (TextUtils.isEmpty(rawUrl)) {
+                Toast.makeText(this, "Enter an RSS feed URL", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://")) {
+                rawUrl = "https://" + rawUrl;
+            }
+            String name = etName.getText().toString().trim();
+            if (TextUtils.isEmpty(name)) {
+                name = extractHost(rawUrl);
+            }
+            try {
+                JSONArray cur = getRssSourcesArray();
+                JSONObject o = new JSONObject();
+                o.put("id", UUID.randomUUID().toString());
+                o.put("name", name);
+                o.put("url", rawUrl);
+                o.put("enabled", true);
+                cur.put(o);
+                saveRssSourcesArray(cur);
+                dialog.dismiss();
+                refreshHomeNewsAsync(true);
+                showRssNewsSourcesDialog();
+            } catch (Exception ignored) {}
+        });
+        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+        aLp.setMargins(dp(6), 0, 0, 0);
+        urlRow.addView(btnAddFeed, aLp);
+        addBox.addView(urlRow);
+        box.addView(addBox, marginBottom(dp(10)));
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        if (arr.length() == 0) {
+            TextView empty = new TextView(this);
+            empty.setText("No RSS feeds added yet.\nPaste any portal's RSS URL above to display headlines on your Home page.");
+            empty.setTextColor(cMuted());
+            empty.setPadding(dp(4), dp(12), dp(4), dp(12));
+            list.addView(empty);
+        } else {
+            for (int i = 0; i < arr.length(); i++) {
+                final int idx = i;
+                JSONObject item = arr.optJSONObject(i);
+                if (item == null) continue;
+                String name = item.optString("name", "RSS Feed");
+                String u = item.optString("url", "");
+                boolean enabled = item.optBoolean("enabled", true);
+
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(10), dp(8), dp(6), dp(8));
+                row.setBackground(pillBg(cBg(), cBorder(), 1, 10));
+
+                LinearLayout infoCol = new LinearLayout(this);
+                infoCol.setOrientation(LinearLayout.VERTICAL);
+
+                TextView tvName = new TextView(this);
+                tvName.setText(name);
+                tvName.setTextColor(cText());
+                tvName.setTypeface(Typeface.DEFAULT_BOLD);
+                tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                tvName.setSingleLine(true);
+                tvName.setEllipsize(TextUtils.TruncateAt.END);
+
+                TextView tvUrl = new TextView(this);
+                tvUrl.setText(u);
+                tvUrl.setTextColor(cMuted());
+                tvUrl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                tvUrl.setSingleLine(true);
+                tvUrl.setEllipsize(TextUtils.TruncateAt.END);
+
+                infoCol.addView(tvName);
+                infoCol.addView(tvUrl);
+                row.addView(infoCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                Switch sw = new Switch(this);
+                styleGreenSwitch(sw);
+                sw.setChecked(enabled);
+                sw.setOnCheckedChangeListener((b, isOn) -> {
+                    try {
+                        item.put("enabled", isOn);
+                        saveRssSourcesArray(arr);
+                        refreshHomeNewsAsync(true);
+                    } catch (Exception ignored) {}
+                });
+                row.addView(sw);
+
+                TextView del = makeBarButton("×", 18, cDanger());
+                del.setOnClickListener(v -> {
+                    JSONArray next = new JSONArray();
+                    for (int k = 0; k < arr.length(); k++) {
+                        if (k != idx) next.put(arr.opt(k));
+                    }
+                    saveRssSourcesArray(next);
+                    dialog.dismiss();
+                    refreshHomeNewsAsync(true);
+                    showRssNewsSourcesDialog();
+                });
+                row.addView(del, new LinearLayout.LayoutParams(dp(32), dp(32)));
+                list.addView(row, marginBottom(dp(5)));
+            }
+        }
+
+        scroll.addView(list);
+        box.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setPadding(0, dp(8), 0, 0);
+
+        Button btnRefreshNow = makePillActionButton("↻ Refresh feed", cSurfaceAlt(), cMint());
+        btnRefreshNow.setOnClickListener(v -> {
+            Toast.makeText(this, "Refreshing news feeds...", Toast.LENGTH_SHORT).show();
+            refreshHomeNewsAsync(true);
+        });
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        rLp.setMargins(0, 0, dp(6), 0);
+        footer.addView(btnRefreshNow, rLp);
+
+        Button btnClose = makePillActionButton("Close", cSurfaceAlt(), cText());
+        btnClose.setOnClickListener(v -> closeSubDialogToMenuIfNeeded(dialog));
+        footer.addView(btnClose, new LinearLayout.LayoutParams(0, dp(38), 1f));
+
+        box.addView(footer);
+        attachReturnToMenuOnCancel(dialog);
+        dialog.show();
+        styleBottomSheetDialog(dialog);
+    }
+
     private void openVoiceTimerTab() {
         ensureTimerTtsInitialized();
         for (int i = 0; i < tabs.size(); i++) {

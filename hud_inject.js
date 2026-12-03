@@ -3991,4 +3991,149 @@
     };
     return true;
   };
+  // ---------------------------------------------------------------------------
+  // 11. TTS READER MINI-PLAYER (PARAGRAPH HIGHLIGHT + AUTO-SCROLL + SPEED)
+  // ---------------------------------------------------------------------------
+  let ttsBlocks = [];
+  let ttsIdx = 0;
+  let ttsPlaying = false;
+  let ttsRate = 1.0;
+  let ttsPlayerBar = null;
+  let ttsRunToken = '';
+  let ttsHighlightedNode = null;
+
+  function clearTtsHighlight() {
+    if (ttsHighlightedNode) {
+      try {
+        ttsHighlightedNode.style.removeProperty('background-color');
+        ttsHighlightedNode.style.removeProperty('outline');
+      } catch (e) {}
+      ttsHighlightedNode = null;
+    }
+  }
+
+  function updateTtsPlayerUi() {
+    if (!ttsPlayerBar) return;
+    const lbl = document.getElementById('__htts_info');
+    const playBtn = document.getElementById('__htts_play');
+    const rateBtn = document.getElementById('__htts_rate');
+    if (lbl) {
+      lbl.textContent = ttsBlocks.length
+        ? ((ttsIdx + 1) + ' / ' + ttsBlocks.length + '  •  ' + (ttsBlocks[ttsIdx].text || '').slice(0, 42))
+        : 'No text';
+    }
+    if (playBtn) playBtn.textContent = ttsPlaying ? '⏸' : '▶';
+    if (rateBtn) rateBtn.textContent = ttsRate.toFixed(2).replace(/\.00$/, '.0') + 'x';
+  }
+
+  function speakCurrentTtsBlock() {
+    if (!ttsPlaying || ttsIdx < 0 || ttsIdx >= ttsBlocks.length) {
+      ttsPlaying = false;
+      clearTtsHighlight();
+      updateTtsPlayerUi();
+      return;
+    }
+    clearTtsHighlight();
+    const item = ttsBlocks[ttsIdx];
+    if (item.el && item.el.isConnected) {
+      ttsHighlightedNode = item.el;
+      item.el.style.setProperty('background-color', 'rgba(52, 211, 153, 0.16)', 'important');
+      item.el.style.setProperty('outline', '1px solid rgba(52, 211, 153, 0.45)', 'important');
+      try { item.el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
+    }
+    updateTtsPlayerUi();
+    ttsRunToken = 'article_tts_' + Date.now() + '_' + ttsIdx;
+    const langHint = (document.documentElement.getAttribute('lang') || '').trim();
+    if (window.HudBridge && typeof window.HudBridge.speakArticleChunk === 'function') {
+      window.HudBridge.speakArticleChunk(item.text, langHint, ttsRate, ttsRunToken);
+    }
+  }
+
+  window.__hudOnArticleTtsEvent = function(utteranceId, state) {
+    if (!ttsPlaying || utteranceId !== ttsRunToken) return;
+    if (state === 'done') {
+      if (ttsIdx + 1 < ttsBlocks.length) {
+        ttsIdx++;
+        speakCurrentTtsBlock();
+      } else {
+        ttsPlaying = false;
+        clearTtsHighlight();
+        updateTtsPlayerUi();
+      }
+    }
+  };
+
+  window.__hudStopTtsReader = function() {
+    ttsPlaying = false;
+    ttsRunToken = '';
+    clearTtsHighlight();
+    if (window.HudBridge && typeof window.HudBridge.stopArticleTts === 'function') {
+      window.HudBridge.stopArticleTts();
+    }
+    if (ttsPlayerBar) { ttsPlayerBar.remove(); ttsPlayerBar = null; }
+  };
+
+  window.__hudToggleTtsReader = function() {
+    if (isInternal) return;
+    if (ttsPlayerBar) {
+      window.__hudStopTtsReader();
+      return;
+    }
+    const sel = window.getSelection ? window.getSelection().toString().trim() : '';
+    ttsBlocks = [];
+    if (sel.length >= 4) {
+      sel.split(/\n+/).forEach(s => { if (s.trim()) ttsBlocks.push({ el: null, text: s.trim() }); });
+    } else {
+      const root = document.querySelector('article, main, [role="main"], .post-content, .article-content, .entry-content') || document.body;
+      root.querySelectorAll('h1, h2, h3, p, blockquote, li').forEach(el => {
+        if (isHudOwnEl(el)) return;
+        const txt = (el.innerText || '').trim().replace(/\s+/g, ' ');
+        if (txt.length >= 18) ttsBlocks.push({ el: el, text: txt });
+      });
+    }
+    if (ttsBlocks.length === 0) {
+      if (window.HudBridge && window.HudBridge.showToast) window.HudBridge.showToast('No readable text found');
+      return;
+    }
+    ttsIdx = 0;
+    ttsPlaying = true;
+
+    ttsPlayerBar = document.createElement('div');
+    ttsPlayerBar.id = '__hud_tts_player';
+    ttsPlayerBar.style.cssText =
+      'position:fixed;left:8px;right:8px;bottom:8px;z-index:2147483647;' +
+      'background:#1f2228;border:1px solid #34d399;border-radius:14px;padding:8px 10px;' +
+      'display:flex;align-items:center;gap:6px;box-shadow:0 10px 28px rgba(0,0,0,0.9);' +
+      'font-family:-apple-system,Roboto,sans-serif;color:#d4d8dc;';
+    ttsPlayerBar.innerHTML =
+      '<button id="__htts_prev" type="button" style="width:32px;height:32px;border-radius:999px;border:1px solid #3c424d;background:#282c34;color:#d4d8dc;font-weight:800;">⏮</button>' +
+      '<button id="__htts_play" type="button" style="width:36px;height:34px;border-radius:999px;border:none;background:#34d399;color:#000;font-weight:900;">⏸</button>' +
+      '<button id="__htts_next" type="button" style="width:32px;height:32px;border-radius:999px;border:1px solid #3c424d;background:#282c34;color:#d4d8dc;font-weight:800;">⏭</button>' +
+      '<span id="__htts_info" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:#d4d8dc;padding:0 4px;"></span>' +
+      '<button id="__htts_rate" type="button" style="height:30px;padding:0 8px;border-radius:999px;border:1px solid #3c424d;background:#282c34;color:#34d399;font-size:11px;font-weight:800;">1.0x</button>' +
+      '<button id="__htts_close" type="button" style="width:30px;height:30px;border-radius:999px;border:none;background:transparent;color:#9aa0a6;font-size:17px;font-weight:800;">×</button>';
+    document.documentElement.appendChild(ttsPlayerBar);
+
+    document.getElementById('__htts_prev').onclick = () => { if (ttsIdx > 0) { ttsIdx--; ttsPlaying = true; speakCurrentTtsBlock(); } };
+    document.getElementById('__htts_next').onclick = () => { if (ttsIdx + 1 < ttsBlocks.length) { ttsIdx++; ttsPlaying = true; speakCurrentTtsBlock(); } };
+    document.getElementById('__htts_play').onclick = () => {
+      ttsPlaying = !ttsPlaying;
+      if (ttsPlaying) speakCurrentTtsBlock();
+      else {
+        ttsRunToken = '';
+        if (window.HudBridge && window.HudBridge.stopArticleTts) window.HudBridge.stopArticleTts();
+        updateTtsPlayerUi();
+      }
+    };
+    const rates = [1.0, 1.25, 1.5, 1.75, 2.0];
+    document.getElementById('__htts_rate').onclick = () => {
+      ttsRate = rates[(rates.indexOf(ttsRate) + 1) % rates.length];
+      if (ttsPlaying) speakCurrentTtsBlock();
+      else updateTtsPlayerUi();
+    };
+    document.getElementById('__htts_close').onclick = () => window.__hudStopTtsReader();
+
+    speakCurrentTtsBlock();
+  };
+
 })();
