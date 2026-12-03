@@ -170,7 +170,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private static final List<String> ALL_TOOLBAR_IDS = Arrays.asList(
             "back", "refresh", "home", "url", "embeds", "js", "bookmarks", "history", "downloads",
             "offline", "find", "translate", "adblock", "darken", "googlebot",
-            "fullscreen", "onehand", "timer", "ip_whois", "clear_urls", "site_notes",
+            "fullscreen", "onehand", "picker", "timer", "ip_whois", "clear_urls", "site_notes",
             "consent_matic", "single_file", "stylus", "tabs", "menu"
     );
 
@@ -315,6 +315,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
     private TextView btnGooglebot;
     private TextView btnFullScreen;
     private TextView btnOneHand;
+    private TextView btnPicker;
     private TextView btnTabsBadge;
     private TextView btnMenu;
 
@@ -1679,6 +1680,27 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         btnOneHand = makeBarButton("◱", 14.5f, cText());
         btnOneHand.setOnClickListener(v -> toggleOneHandMode());
 
+        btnPicker = makeBarButton("⌖", 15.5f, cText());
+        btnPicker.setOnClickListener(v -> {
+            BrowserTab ct = getCurrentTab();
+            String h = ct != null ? getEffectiveHostForTab(ct) : "";
+            if (ct == null || ct.webView == null || TextUtils.isEmpty(h)) {
+                Toast.makeText(this, "Open a web page first", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            ct.webView.evaluateJavascript("if(window.__hudStartPicker){window.__hudStartPicker();}", null);
+        });
+        btnPicker.setOnLongClickListener(v -> {
+            BrowserTab ct = getCurrentTab();
+            String h = ct != null ? getEffectiveHostForTab(ct) : "";
+            if (ct == null || TextUtils.isEmpty(h)) {
+                Toast.makeText(this, "Open a web page first", Toast.LENGTH_SHORT).show();
+                return true;
+            }
+            showBlockedElementsDialog(ct, h);
+            return true;
+        });
+
         btnTabsBadge = makeBarButton("1", 12, cText());
         btnTabsBadge.setOnClickListener(v -> showTabSwitcherDialog());
 
@@ -1841,6 +1863,11 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
             lp.setMargins(dp(2), 0, dp(3), 0);
             targetRow.addView(btnOneHand, lp);
+        } else if ("picker".equals(id)) {
+            detachFromParentSafe(btnPicker);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(34));
+            lp.setMargins(dp(2), 0, dp(3), 0);
+            targetRow.addView(btnPicker, lp);
         } else if ("timer".equals(id)) {
             detachFromParentSafe(btnTimer);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(34));
@@ -4454,6 +4481,11 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             btnOneHand.setTextColor(isOneHandMode ? cMint() : cText());
             btnOneHand.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
         }
+        if (btnPicker != null && btnPicker.getParent() != null) {
+            boolean hasBlockedRules = !TextUtils.isEmpty(host) && getSiteBlockedSelectors(host).length() > 0;
+            btnPicker.setTextColor(hasBlockedRules ? cMint() : cText());
+            btnPicker.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
+        }
         if (btnFullScreen != null && btnFullScreen.getParent() != null) {
             btnFullScreen.setBackground(pillBg(cSurfaceAlt(), cBorder(), 1, 11));
         }
@@ -6680,6 +6712,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             case "googlebot": return "🤖 Googlebot (User-Agent)";
             case "fullscreen": return "⛶ Full Screen";
             case "onehand": return "◱ One Hand mode";
+            case "picker": return "⌖ Element Picker";
             case "timer": return "⏱ Voice Timer";
             case "ip_whois": return "🌐 Country Flag / IP Whois";
             case "clear_urls": return "✂ ClearURLs";
