@@ -4136,4 +4136,159 @@
     speakCurrentTtsBlock();
   };
 
+  // ---------------------------------------------------------------------------
+  // 12. AUTOMATIC RSS NEWS FEED SECTION ON HOME PAGE (file:///.../home.html)
+  // ---------------------------------------------------------------------------
+  (function initHomeRssFeedWidget() {
+    const isHomePage = location.protocol === 'file:' && /home\.html$/i.test(location.pathname || '');
+    if (!isHomePage) return;
+
+    function formatNewsTime(ts) {
+      if (!ts || typeof ts !== 'number') return '';
+      const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60000));
+      if (diffMin < 1) return 'upravo';
+      if (diffMin < 60) return diffMin + ' min';
+      const hrs = Math.floor(diffMin / 60);
+      if (hrs < 24) return hrs + ' h';
+      const days = Math.floor(hrs / 24);
+      return days + ' d';
+    }
+
+    function ensureHomeNewsContainer() {
+      let wrap = document.getElementById('__hud_home_news_wrap');
+      if (wrap) return wrap;
+      if (!document.body) return null;
+
+      wrap = document.createElement('section');
+      wrap.id = '__hud_home_news_wrap';
+      wrap.style.cssText =
+        'margin:18px 12px 36px 12px;padding:12px;border-radius:16px;' +
+        'background:rgba(31,34,40,0.92);border:1px solid rgba(255,255,255,0.09);' +
+        'font-family:-apple-system,Roboto,sans-serif;color:#d4d8dc;box-sizing:border-box;';
+
+      wrap.innerHTML =
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">' +
+          '<div style="display:flex;align-items:center;gap:8px;">' +
+            '<span style="font-size:13px;font-weight:800;letter-spacing:0.04em;color:#34d399;">📰 VIJESTI (RSS)</span>' +
+            '<span id="__hud_news_meta" style="font-size:11px;color:#8a9099;"></span>' +
+          '</div>' +
+          '<div style="display:flex;align-items:center;gap:6px;">' +
+            '<button id="__hud_news_refresh" type="button" style="height:28px;padding:0 10px;border-radius:999px;border:1px solid #3c424d;background:#282c34;color:#d4d8dc;font-size:11.5px;font-weight:700;">↻</button>' +
+            '<button id="__hud_news_sources" type="button" style="height:28px;padding:0 10px;border-radius:999px;border:1px solid #3c424d;background:#282c34;color:#34d399;font-size:11.5px;font-weight:700;">+ Izvori</button>' +
+          '</div>' +
+        '</div>' +
+        '<div id="__hud_news_list" style="display:flex;flex-direction:column;gap:8px;"></div>';
+
+      document.body.appendChild(wrap);
+
+      document.getElementById('__hud_news_refresh').addEventListener('click', function(ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (window.HudBridge && typeof window.HudBridge.refreshHomeNews === 'function') {
+          window.HudBridge.refreshHomeNews(true);
+        }
+      }, true);
+
+      document.getElementById('__hud_news_sources').addEventListener('click', function(ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (window.HudBridge && typeof window.HudBridge.openNewsSourcesManager === 'function') {
+          window.HudBridge.openNewsSourcesManager();
+        }
+      }, true);
+
+      return wrap;
+    }
+
+    window.__hudRenderHomeNews = function() {
+      const wrap = ensureHomeNewsContainer();
+      if (!wrap) return;
+      const listEl = document.getElementById('__hud_news_list');
+      const metaEl = document.getElementById('__hud_news_meta');
+      if (!listEl) return;
+
+      let state = { enabled: true, sources: [], articles: [], updatedAt: 0 };
+      try {
+        if (window.HudBridge && typeof window.HudBridge.getHomeNewsState === 'function') {
+          state = JSON.parse(window.HudBridge.getHomeNewsState());
+        }
+      } catch (e) {}
+
+      if (state.enabled === false) {
+        wrap.style.display = 'none';
+        return;
+      }
+      wrap.style.display = 'block';
+
+      const articles = Array.isArray(state.articles) ? state.articles : [];
+      const sources = Array.isArray(state.sources) ? state.sources : [];
+      if (metaEl) {
+        const tStr = state.updatedAt ? formatNewsTime(Number(state.updatedAt)) : '';
+        metaEl.textContent = sources.length + ' izvora' + (tStr ? (' • ' + tStr) : '');
+      }
+
+      listEl.innerHTML = '';
+      if (articles.length === 0) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'padding:12px;border-radius:12px;background:#16181c;color:#9aa0a6;font-size:12.5px;line-height:1.45;';
+        empty.textContent = sources.length === 0
+          ? 'Nema dodanih RSS portala. Dodirni "+ Izvori" (ili SETTINGS → RSS News Feed on Home) i dodaj svoje RSS linkove.'
+          : 'Učitavanje ili nema novih članaka. Dodirni ↻ za osvježavanje.';
+        listEl.appendChild(empty);
+        return;
+      }
+
+      articles.slice(0, 35).forEach(function(art) {
+        if (!art || !art.link || !art.title) return;
+        const card = document.createElement('a');
+        card.href = art.link;
+        card.style.cssText =
+          'display:flex;align-items:flex-start;justify-content:space-between;gap:10px;' +
+          'padding:10px 12px;border-radius:12px;background:#16181c;border:1px solid #2a2f38;' +
+          'text-decoration:none;color:#d4d8dc;';
+
+        const textCol = document.createElement('div');
+        textCol.style.cssText = 'flex:1;min-width:0;';
+
+        const topMeta = document.createElement('div');
+        topMeta.style.cssText = 'font-size:10.5px;font-weight:700;color:#34d399;margin-bottom:3px;';
+        const timeLbl = formatNewsTime(Number(art.pubTs || 0));
+        topMeta.textContent = (art.source || 'RSS') + (timeLbl ? (' • ' + timeLbl) : '');
+
+        const titleEl = document.createElement('div');
+        titleEl.style.cssText = 'font-size:13px;font-weight:700;line-height:1.35;color:#e5e7eb;';
+        titleEl.textContent = art.title;
+
+        textCol.appendChild(topMeta);
+        textCol.appendChild(titleEl);
+        card.appendChild(textCol);
+
+        if (art.image && /^https?:\/\//i.test(art.image)) {
+          const thumb = document.createElement('img');
+          thumb.src = art.image;
+          thumb.loading = 'lazy';
+          thumb.style.cssText = 'width:68px;height:48px;object-fit:cover;border-radius:8px;flex:0 0 auto;background:#23272e;';
+          thumb.onerror = function() { thumb.style.display = 'none'; };
+          card.appendChild(thumb);
+        }
+
+        listEl.appendChild(card);
+      });
+    };
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', function() {
+        window.__hudRenderHomeNews();
+        if (window.HudBridge && typeof window.HudBridge.refreshHomeNews === 'function') {
+          window.HudBridge.refreshHomeNews(false);
+        }
+      }, { once: true });
+    } else {
+      window.__hudRenderHomeNews();
+      if (window.HudBridge && typeof window.HudBridge.refreshHomeNews === 'function') {
+        window.HudBridge.refreshHomeNews(false);
+      }
+    }
+  })();
+
 })();
