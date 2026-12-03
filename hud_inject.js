@@ -30,6 +30,25 @@
     document.open.__hudWrapped = true;
   }
 
+  // Capture Shadow DOM roots (including closed shadow roots used by poll/widget applets)
+  const __hudShadowRoots = new WeakMap();
+  try {
+    if (Element.prototype.attachShadow && !Element.prototype.attachShadow.__hudWrapped) {
+      const origAttachShadow = Element.prototype.attachShadow;
+      Element.prototype.attachShadow = function(init) {
+        const sr = origAttachShadow.apply(this, arguments);
+        try {
+          __hudShadowRoots.set(this, sr);
+          if (typeof window.__hudEnqueueShadow === 'function') {
+            setTimeout(function() { window.__hudEnqueueShadow(sr); }, 30);
+          }
+        } catch (e) {}
+        return sr;
+      };
+      Element.prototype.attachShadow.__hudWrapped = true;
+    }
+  } catch (e) {}
+
   // Track Web Audio API contexts so players routing audio via AudioContext never stay suspended
   const __hudAudioContexts = [];
   try {
@@ -1152,7 +1171,7 @@
   }
 
   function isVividBrandBackground(bg) {
-    return bg.a >= 0.72 && bg.chroma >= 45 && bg.l <= 0.64 && bg.minC < 140;
+    return bg.a >= 0.72 && bg.chroma >= 55 && bg.lum <= 155 && bg.l <= 0.56 && bg.minC < 120;
   }
 
   function isLightBackgroundToDarken(bg) {
@@ -1342,13 +1361,24 @@
   }
 
   function pushElementChildren(el, isColored, targetList) {
-    // Open Shadow DOM support (custom web components / applets)
-    if (el.shadowRoot && el.shadowRoot.children && el.shadowRoot.children.length > 0) {
-      const sChildren = el.shadowRoot.children;
-      for (let i = 0; i < sChildren.length; i++) {
-        const ch = sChildren[i];
-        if (ch && ch.nodeType === 1 && !SKIP_TAGS.has(ch.tagName)) {
-          targetList.push([ch, isColored]);
+    // Open & Captured Shadow DOM support (custom web components / poll applets)
+    const sr = el.shadowRoot || __hudShadowRoots.get(el);
+    if (sr) {
+      try {
+        if (!sr.querySelector('#__hud_shadow_dark')) {
+          const sst = document.createElement('style');
+          sst.id = '__hud_shadow_dark';
+          sst.textContent = ':host { color-scheme: dark !important; background-color: #16181c !important; color: #dde1e6 !important; }';
+          sr.appendChild(sst);
+        }
+      } catch (e) {}
+      if (sr.children && sr.children.length > 0) {
+        const sChildren = sr.children;
+        for (let i = 0; i < sChildren.length; i++) {
+          const ch = sChildren[i];
+          if (ch && ch.nodeType === 1 && !SKIP_TAGS.has(ch.tagName)) {
+            targetList.push([ch, isColored]);
+          }
         }
       }
     }
@@ -1516,6 +1546,21 @@
       darkQueueRaf = requestAnimationFrame(processDarkQueue);
     }
   }
+
+  window.__hudEnqueueShadow = function(sr) {
+    if (!hudDarkApplied || !sr || !sr.children) return;
+    try {
+      if (!sr.querySelector('#__hud_shadow_dark')) {
+        const sst = document.createElement('style');
+        sst.id = '__hud_shadow_dark';
+        sst.textContent = ':host { color-scheme: dark !important; background-color: #16181c !important; color: #dde1e6 !important; }';
+        sr.appendChild(sst);
+      }
+    } catch (e) {}
+    for (let i = 0; i < sr.children.length; i++) {
+      enqueueDarkSubtree(sr.children[i], false);
+    }
+  };
 
   function cancelDarkQueue() {
     if (darkQueueRaf) {
@@ -1849,9 +1894,11 @@
       'iframe[id*="poll" i]' + notVideoIframe,
       'iframe[class*="poll" i]' + notVideoIframe,
       'article iframe' + notVideoIframe,
+      'main iframe' + notVideoIframe,
       '.article-text iframe' + notVideoIframe,
       '.text iframe' + notVideoIframe,
       '[class*="article"] iframe' + notVideoIframe,
+      '[class*="content"] iframe' + notVideoIframe,
       '[class*="embed"] iframe' + notVideoIframe,
       '[class*="poll" i] iframe' + notVideoIframe,
       '[class*="anketa" i] iframe' + notVideoIframe
@@ -1964,12 +2011,14 @@
       window.__hudRefreshDark();
       setTimeout(function() {
         if (hudBlockEmbeds && document.body) sweepBlockedEmbeds(document.body);
-        if (hudDarkApplied && document.body) bumpDarkGenAndRescan(14, true);
+        if (hudDarkApplied && document.body) bumpDarkGenAndRescan(16, true);
       }, 650);
-      if (isSubFrame || isSocialOrPollHost) {
-        setTimeout(function() { if (hudDarkApplied && document.body) bumpDarkGenAndRescan(20, true); }, 1400);
-        setTimeout(function() { if (hudDarkApplied && document.body) bumpDarkGenAndRescan(20, true); }, 3000);
-      }
+      setTimeout(function() {
+        if (hudDarkApplied && document.body) bumpDarkGenAndRescan(18, true);
+      }, 1800);
+      setTimeout(function() {
+        if (hudDarkApplied && document.body) bumpDarkGenAndRescan(18, true);
+      }, 4200);
     }, { once: true });
   } else {
     removePreDarkShield();
@@ -2526,8 +2575,8 @@
   // ---------------------------------------------------------------------------
   let pickerActive = false;
   let pickedEl = null;
+  let highlightedEl = null;
   let pickerHistoryStack = [];
-  let pickerBox = null;
   let pickerBar = null;
   let pickerCss = null;
   let pickerTouchX = 0;
@@ -2535,24 +2584,32 @@
   let pickerTouchMoved = false;
   let pickerLastTouchTs = 0;
 
+  function clearPickedOutline() {
+    if (highlightedEl) {
+      try { highlightedEl.removeAttribute('data-hud-picked'); } catch (e) {}
+      highlightedEl = null;
+    }
+    try {
+      document.querySelectorAll('[data-hud-picked="1"]').forEach(function(el) {
+        el.removeAttribute('data-hud-picked');
+      });
+    } catch (e) {}
+  }
+
   function updatePickerHighlight() {
-    if (!pickerBox) return;
+    clearPickedOutline();
     const blockBtn = document.getElementById('__hp_block');
     if (blockBtn) {
       blockBtn.style.opacity = pickedEl ? '1' : '0.45';
     }
     if (!pickedEl || !pickedEl.isConnected) {
-      pickerBox.style.display = 'none';
       const infoEmpty = document.getElementById('__hud_picker_info');
       if (infoEmpty) infoEmpty.textContent = 'Tap element to highlight red';
       return;
     }
+    pickedEl.setAttribute('data-hud-picked', '1');
+    highlightedEl = pickedEl;
     const r = pickedEl.getBoundingClientRect();
-    pickerBox.style.display = 'block';
-    pickerBox.style.left = Math.max(0, r.left) + 'px';
-    pickerBox.style.top = Math.max(0, r.top) + 'px';
-    pickerBox.style.width = Math.max(4, r.width) + 'px';
-    pickerBox.style.height = Math.max(4, r.height) + 'px';
 
     const info = document.getElementById('__hud_picker_info');
     if (info) {
@@ -2660,6 +2717,7 @@
     pickerActive = false;
     pickedEl = null;
     pickerHistoryStack = [];
+    clearPickedOutline();
     document.removeEventListener('touchstart', onPickerDocTouchStart, true);
     document.removeEventListener('touchmove', onPickerDocTouchMove, true);
     document.removeEventListener('touchend', onPickerDocTouchEnd, true);
@@ -2670,7 +2728,6 @@
     document.removeEventListener('click', onPickerDocClick, true);
     window.removeEventListener('scroll', onPickerScroll, true);
     if (pickerCss) { pickerCss.remove(); pickerCss = null; }
-    if (pickerBox) { pickerBox.remove(); pickerBox = null; }
     if (pickerBar) { pickerBar.remove(); pickerBar = null; }
   };
 
@@ -2687,15 +2744,13 @@
       'iframe, embed, object, applet, video, canvas {' +
       ' pointer-events: none !important;' +
       ' outline: 1px dashed rgba(239, 68, 68, 0.55) !important;' +
+      '}\n' +
+      '[data-hud-picked="1"] {' +
+      ' outline: 3px solid #ef4444 !important;' +
+      ' outline-offset: -3px !important;' +
+      ' box-shadow: inset 0 0 0 3px #ef4444 !important;' +
       '}';
     (document.head || document.documentElement).appendChild(pickerCss);
-
-    pickerBox = document.createElement('div');
-    pickerBox.id = '__hud_picker_box';
-    pickerBox.style.cssText =
-      'position:fixed;z-index:2147483646;pointer-events:none;display:none;' +
-      'border:2.5px solid #ef4444;background:rgba(239,68,68,0.24);border-radius:4px;box-sizing:border-box;';
-    document.documentElement.appendChild(pickerBox);
 
     pickerBar = document.createElement('div');
     pickerBar.id = '__hud_picker_bar';
