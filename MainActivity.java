@@ -12121,6 +12121,110 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             final int savedScrollY,
             final Runnable onRefresh
     ) {
+        // Section A: Browser & Settings UI CSS Colors (directly inside Postavke layout)
+        addMinimalSectionLabel(content, "POSTAVKE & BROWSER CSS BOJE");
+
+        final JSONArray uiSchemes = getStylerSchemes(true);
+        int sCols = 3;
+        for (int rStart = 0; rStart < uiSchemes.length(); rStart += sCols) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(0, dp(2), 0, dp(3));
+            for (int c = 0; c < sCols; c++) {
+                int idx = rStart + c;
+                if (idx >= uiSchemes.length()) {
+                    View sp = new View(this);
+                    LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, dp(1), 1f);
+                    sLp.setMargins(dp(3), 0, dp(3), 0);
+                    row.addView(sp, sLp);
+                    continue;
+                }
+                final JSONObject sc = uiSchemes.optJSONObject(idx);
+                if (sc == null) continue;
+                final String scId = sc.optString("id", "");
+                final String scName = sc.optString("name", "Theme");
+                final String sBg = sc.optString("bg", "#16181c");
+                final String sCard = sc.optString("card", "#1f2228");
+                final String sText = sc.optString("text", "#d4d8dc");
+                final String sAcc = sc.optString("accent", "#34d399");
+                final String sBtn = sc.optString("btn", "#282c34");
+                boolean isSel = scId.equals(browserSchemeId);
+
+                LinearLayout tile = new LinearLayout(this);
+                tile.setOrientation(LinearLayout.HORIZONTAL);
+                tile.setGravity(Gravity.CENTER_VERTICAL);
+                tile.setPadding(dp(7), dp(6), dp(7), dp(6));
+                tile.setBackground(pillBg(isSel ? cSurfaceAlt() : cBg(), isSel ? cMint() : cBorder(), 1, 10));
+                tile.setClickable(true);
+                tile.setFocusable(true);
+
+                View dot = new View(this);
+                dot.setBackground(pillBg(parseHexColorSafe(sBg, Color.BLACK), parseHexColorSafe(sAcc, cMint()), 1, 6));
+                LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(14), dp(14));
+                dLp.setMargins(0, 0, dp(6), 0);
+                tile.addView(dot, dLp);
+
+                TextView tvNm = new TextView(this);
+                tvNm.setText(scName);
+                tvNm.setTextColor(isSel ? cMint() : cText());
+                tvNm.setTypeface(isSel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                tvNm.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                tvNm.setSingleLine(true);
+                tvNm.setEllipsize(TextUtils.TruncateAt.END);
+                tile.addView(tvNm, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                tile.setOnClickListener(v -> {
+                    applyBrowserUiColors(scId, sBg, sCard, sText, sAcc, sBtn);
+                    Toast.makeText(this, "✓ Boja sučelja: " + scName, Toast.LENGTH_SHORT).show();
+                    onRefresh.run();
+                });
+
+                LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                tLp.setMargins(dp(3), 0, dp(3), 0);
+                row.addView(tile, tLp);
+            }
+            content.addView(row);
+        }
+
+        final String[] uiBgHolder = { toHexColor(browserBgColor) };
+        final String[] uiCardHolder = { toHexColor(browserCardColor) };
+        final String[] uiTextHolder = { toHexColor(browserTextColor) };
+        final String[] uiAccentHolder = { toHexColor(browserAccentColor) };
+        final String[] uiBtnHolder = { toHexColor(browserBtnColor) };
+
+        final Runnable applyLiveUiColors = () -> {
+            int pBg = parseHexColorSafe(uiBgHolder[0], Color.TRANSPARENT);
+            int pCard = parseHexColorSafe(uiCardHolder[0], Color.TRANSPARENT);
+            int pText = parseHexColorSafe(uiTextHolder[0], Color.TRANSPARENT);
+            int pAcc = parseHexColorSafe(uiAccentHolder[0], Color.TRANSPARENT);
+            int pBtn = parseHexColorSafe(uiBtnHolder[0], Color.TRANSPARENT);
+            if (pBg != Color.TRANSPARENT && pCard != Color.TRANSPARENT && pText != Color.TRANSPARENT
+                    && pAcc != Color.TRANSPARENT && pBtn != Color.TRANSPARENT) {
+                applyBrowserUiColors("custom", uiBgHolder[0], uiCardHolder[0], uiTextHolder[0], uiAccentHolder[0], uiBtnHolder[0]);
+            }
+        };
+
+        addColorWithCubeRow(content, "Background (Pozadina)", uiBgHolder, applyLiveUiColors);
+        addColorWithCubeRow(content, "Cards / Bars (Kartice)", uiCardHolder, applyLiveUiColors);
+        addColorWithCubeRow(content, "Text (Tekst)", uiTextHolder, applyLiveUiColors);
+        addColorWithCubeRow(content, "Links / Accent (Naglasak)", uiAccentHolder, applyLiveUiColors);
+        addColorWithCubeRow(content, "Buttons (Gumbi)", uiBtnHolder, applyLiveUiColors);
+
+        LinearLayout colorFooter = new LinearLayout(this);
+        colorFooter.setOrientation(LinearLayout.HORIZONTAL);
+        colorFooter.setPadding(0, dp(4), 0, dp(8));
+
+        Button btnRefreshPaletteUi = makePillActionButton("✓ Primijeni na cijeli prozor", cSurfaceAlt(), cMint());
+        btnRefreshPaletteUi.setOnClickListener(v -> {
+            applyLiveUiColors.run();
+            onRefresh.run();
+        });
+        colorFooter.addView(btnRefreshPaletteUi, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        content.addView(colorFooter);
+
+        // Section B: Layout & Icon Order Controls
+        addMinimalSectionLabel(content, "RASPORED IKONA I STAVKI");
+
         LinearLayout topCtrl = new LinearLayout(this);
         topCtrl.setOrientation(LinearLayout.HORIZONTAL);
         topCtrl.setGravity(Gravity.CENTER_VERTICAL);
