@@ -8182,7 +8182,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
         try {
             JSONArray nSites = new JSONArray(prefs.getString("never_translate_sites_v1", "[]"));
             for (int i = 0; i < nSites.length(); i++) {
-                String s = nSites.optString(i, "").trim().toLowerCase(Locale.ROOT).replaceFirst("^www\.", "");
+                String s = nSites.optString(i, "").trim().toLowerCase(Locale.ROOT).replaceFirst("^www\\.", "");
                 if (!TextUtils.isEmpty(s)) neverTranslateSites.add(s);
             }
         } catch (Exception ignored) {}
@@ -8259,9 +8259,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
 
         if (!uncachedStrings.isEmpty()) {
             // Join texts with a rare numeric sentinel so 1 HTTP request translates up to 35 DOM segments at once
-            final String sepToken = " 
-[[[99173]]]
- ";
+            final String sepToken = " \n[[[99173]]]\n ";
             StringBuilder joined = new StringBuilder();
             for (int i = 0; i < uncachedStrings.size(); i++) {
                 if (i > 0) joined.append(sepToken);
@@ -8269,7 +8267,7 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
             }
             String translatedJoined = fetchGoogleTranslationRaw(joined.toString(), normTarget);
             if (translatedJoined != null) {
-                String[] parts = translatedJoined.split("\s*\[\[\[\s*99173\s*\]\]\]\s*", -1);
+                String[] parts = translatedJoined.split("\\s*\\[\\[\\[\\s*99173\\s*\\]\\]\\]\\s*", -1);
                 if (parts.length == uncachedStrings.size()) {
                     for (int i = 0; i < uncachedStrings.size(); i++) {
                         String tr = parts[i].trim();
