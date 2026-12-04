@@ -10,7 +10,8 @@
   }
   window.__hudInjected = true;
 
-  if (location.protocol === 'file:') return;
+  const isBuiltinHomeFile = (location.protocol === 'file:' && /home\.html$/i.test(location.pathname || ''));
+  if (location.protocol === 'file:' && !isBuiltinHomeFile) return;
 
   const isSubFrame = (function() {
     try { return window.self !== window.top; } catch (e) { return true; }
@@ -331,7 +332,12 @@
       '.ad-container:not(:has(video))',
       '.ad-wrapper:not(:has(video))',
       'div[id^="ad-slot-"]',
-      'div[id^="ad_slot_"]'
+      'div[id^="ad_slot_"]',
+      'iframe[src*="imasdk.googleapis.com"]',
+      '[class*="ima-ad-container"]',
+      '[id*="ima_ad"]',
+      '.brid-ad-container',
+      '.vjs-ima'
     ].join(', ') + ' { display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; max-height: 0 !important; overflow: hidden !important; pointer-events: none !important; }';
     (document.head || document.documentElement).appendChild(builtinAdCss);
 
@@ -988,6 +994,40 @@
         if (!video.paused) {
           unmuteVideoIfNotUserMuted(video);
           notifyNativeVideoPlaying();
+        }
+        const playerWrap = (video.closest && video.closest('.video-js, .jwplayer, .plyr, .brid, [class*="brid"], [class*="player"], [id*="brid"], [id*="player"], [class*="video-wrap"], [class*="video-container"]')) || video.parentElement;
+        if (playerWrap && cfg.adblockEnabled) {
+          const vRect = video.getBoundingClientRect();
+          const overlays = playerWrap.querySelectorAll('iframe, div, section, aside');
+          for (let i = 0; i < overlays.length; i++) {
+            const ov = overlays[i];
+            if (!ov || ov === video || (ov.contains && ov.contains(video))) continue;
+            const idCls = ((typeof ov.className === 'string' ? ov.className : '') + ' ' + (ov.id || '')).toLowerCase();
+            const srcAttr = (ov.getAttribute && (ov.getAttribute('src') || ov.getAttribute('data-src') || '') || '').toLowerCase();
+            const isControlBar = /(control|play|pause|volume|mute|fullscreen|progress|seek|timeline|caption|subtitle|quality|settings)/.test(idCls)
+              && !/(ad|ima|vast|vmap|banner|sponsor|promo|gpt|dfp)/.test(idCls);
+            if (isControlBar) continue;
+
+            const isAdNode = /(^|[-_\s])(ad|ads|ima|vast|vmap|banner|sponsor|promo|gpt|dfp|safeframe|doubleclick)([-_\s]|$)/.test(idCls)
+              || /(doubleclick|googlesyndication|imasdk|safeframe|adsystem|vast|vmap|prebid)/.test(srcAttr);
+
+            let coversVideo = false;
+            if (ov.tagName === 'IFRAME' && vRect.width > 40 && vRect.height > 40) {
+              const oRect = ov.getBoundingClientRect();
+              if (oRect.width >= vRect.width * 0.45 && oRect.height >= vRect.height * 0.45) {
+                coversVideo = true;
+              }
+            }
+
+            if (isAdNode || coversVideo) {
+              ov.style.setProperty('display', 'none', 'important');
+              ov.style.setProperty('visibility', 'hidden', 'important');
+              ov.style.setProperty('pointer-events', 'none', 'important');
+              if (ov.tagName === 'IFRAME') {
+                try { ov.setAttribute('src', 'about:blank'); } catch (e) {}
+              }
+            }
+          }
         }
         const p = video.parentElement;
         if (p) {

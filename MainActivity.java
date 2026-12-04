@@ -4260,10 +4260,14 @@ public class MainActivity extends AppCompatActivity implements TimerForegroundSe
                 }
 
                 if (BUILTIN_HOME_URL.equals(safeUrl)) {
-                    view.evaluateJavascript("if(window.__hudSetUiTheme){window.__hudSetUiTheme(" + isDarkTheme + ");}"
-                            + "if(window.__hudSetDarkStyle){window.__hudSetDarkStyle(" + JSONObject.quote(darkBgStyle) + ");}"
-                            + "if(window.__hudSetAdblockBadge){window.__hudSetAdblockBadge(" + globalAdblockEnabled + ");}"
-                            + "if(window.__hudRenderHomeNews){window.__hudRenderHomeNews();}", null);
+                    if (!TextUtils.isEmpty(injectedScriptSource)) {
+                        view.evaluateJavascript(injectedScriptSource, val -> {
+                            view.evaluateJavascript("if(window.__hudSetUiTheme){window.__hudSetUiTheme(" + isDarkTheme + ");}"
+                                    + "if(window.__hudSetDarkStyle){window.__hudSetDarkStyle(" + JSONObject.quote(darkBgStyle) + ");}"
+                                    + "if(window.__hudSetAdblockBadge){window.__hudSetAdblockBadge(" + globalAdblockEnabled + ");}"
+                                    + "if(window.__hudRenderHomeNews){window.__hudRenderHomeNews();}", null);
+                        });
+                    }
                     refreshHomeNewsAsync(false);
                     if (tab == getCurrentTab()) hidePageDarkCover(0L);
                 } else {
